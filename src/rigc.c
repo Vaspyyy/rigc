@@ -106,8 +106,7 @@ static u32 new_label(void) { labels[nlabels] = NONE; return nlabels++; }
 static void bind(u32 l) { labels[l] = out.len; }
 static void rel32(u32 l) { fixups[nfixups++] = (Fixup){out.len, l}; emit32(0); }
 static void jmp(u32 l) { emit8(0xE9); rel32(l); }
-static void jz(u32 l) { emit8(0x0F); emit8(0x84); rel32(l); }
-static void jnz(u32 l) { emit8(0x0F); emit8(0x85); rel32(l); }
+static void jcc(u8 cc, u32 l) { emit8(0x0F); emit8((u8)(0x80 | cc)); rel32(l); }
 static void call_l(u32 l) { emit8(0xE8); rel32(l); }
 
 typedef struct { u32 s, n; } Str;
@@ -117,7 +116,7 @@ typedef struct { Str name; u32 label; u8 np, pt[MAXP], defined; u32 params[MAXP]
 typedef struct { Str name; u32 label; u8 np, pt[MAXP], ret, defined; u32 off, size; } Fn;
 typedef struct { u32 target; u8 na, at[MAXP], ret; u32 s, e; } Ref;
 typedef struct { u32 blk, xa, s, e; u8 na, at[MAXP]; } Edge;
-typedef struct { u8 op, t, sub; u32 dst, a, b, c, aux, aux2, xa, nx; } Ins;
+typedef struct { u8 op, t, sub, fuse; u32 dst, a, b, c, aux, aux2, xa, nx; } Ins;
 typedef struct { Str name; u32 cap; u8 nf, ft[MAXP]; Str fname[MAXP]; u64 foff[MAXP], fbytes[MAXP], size; } Soa;
 typedef struct { u32 label, s, e; } Pstr;
 
@@ -670,7 +669,22 @@ static void emit_epilogue(void) {
   emit8(0xC3);
 }
 
-static void emit_ins(Ins *x, u32 next, Fn *F) {
+static u8 cmp_flags(Ins *x) {
+  if (x->t == TF) {
+    int swap = x->sub == 2 || x->sub == 3;
+    vload(swap ? 1 : 0, x->a);
+    vload(swap ? 0 : 1, x->b);
+    vex(0, 0, 0, 1, 1, 0, 0); emit8(0x2E); emit8(0xC1);
+    return x->sub == 2 || x->sub == 4 ? 0x7 : 0x3;
+  }
+  static const u8 cc[] = {0x4, 0x5, 0xC, 0xE, 0xF, 0xD};
+  u8 ra = RAX;
+  if (!vals[x->a].isconst && vals[x->a].reg >= 0) ra = (u8)vals[x->a].reg; else gload(RAX, x->a);
+  alu(0x39, 7, 0, ra, x->b);
+  return cc[x->sub];
+}
+
+static void emit_ins(Ins *x, u32 next, Fn *F, Ins *prev) {
   switch (x->op) {
   case O_BIN:
     if (isvec(x->t)) {
@@ -700,21 +714,14 @@ static void emit_ins(Ins *x, u32 next, Fn *F) {
     }
     break;
   case O_CMP:
-    if (x->t == TF) {
-      int swap = x->sub == 2 || x->sub == 3;
-      vload(swap ? 1 : 0, x->a);
-      vload(swap ? 0 : 1, x->b);
+    if (x->fuse) break;
+    if (x->t == TF && x->sub < 2) {
+      vload(0, x->a);
+      vload(1, x->b);
       vex(0, 0, 0, 1, 1, 0, 0); emit8(0x2E); emit8(0xC1);
       if (x->sub == 0) emitn("\x0F\x94\xC0\x0F\x9B\xC1\x20\xC8", 8);
-      else if (x->sub == 1) emitn("\x0F\x95\xC0\x0F\x9A\xC1\x08\xC8", 8);
-      else setcc(x->sub == 2 || x->sub == 4 ? 0x97 : 0x93);
-    } else {
-      static const u8 cc[] = {0x94, 0x95, 0x9C, 0x9E, 0x9F, 0x9D};
-      u8 ra = RAX;
-      if (!vals[x->a].isconst && vals[x->a].reg >= 0) ra = (u8)vals[x->a].reg; else gload(RAX, x->a);
-      alu(0x39, 7, 0, ra, x->b);
-      setcc(cc[x->sub]);
-    }
+      else emitn("\x0F\x95\xC0\x0F\x9A\xC1\x08\xC8", 8);
+    } else setcc((u8)(0x90 | cmp_flags(x)));
     movzx_eax_al();
     gstore(x->dst, RAX);
     break;
@@ -793,14 +800,15 @@ static void emit_ins(Ins *x, u32 next, Fn *F) {
     break;
   case O_BRC: {
     Edge *A = &edges[x->aux], *B = &edges[x->aux2];
-    gload(RAX, x->a);
-    emitn("\x48\x85\xC0", 3);
+    u8 c = 0x5;
+    if (prev && prev->fuse) c = cmp_flags(prev);
+    else { gload(RAX, x->a); emitn("\x48\x85\xC0", 3); }
     if (!A->na && !B->na) {
-      if (A->blk == next) jz(blks[B->blk].label);
-      else { jnz(blks[A->blk].label); if (B->blk != next) jmp(blks[B->blk].label); }
+      if (A->blk == next) jcc(c ^ 1, blks[B->blk].label);
+      else { jcc(c, blks[A->blk].label); if (B->blk != next) jmp(blks[B->blk].label); }
     } else {
       u32 lf = new_label();
-      jz(lf);
+      jcc(c ^ 1, lf);
       emit_jump(x->aux, NONE);
       bind(lf);
       emit_jump(x->aux2, next);
@@ -851,6 +859,7 @@ static void emit_fn(Fn *F, u32 *pids) {
   }
 
   u32 W = (nvals + 63) / 64;
+  u32 *nuse = arena_zalloc(4ull * nvals + 4);
   u64 *lin = arena_zalloc(8ull * nb * W), *lout = arena_zalloc(8ull * nb * W);
   u64 *use = arena_zalloc(8ull * nb * W), *def = arena_zalloc(8ull * nb * W);
   for (u32 i = 0; i < F->np; i++) { SETBIT(def, pids[i]); vals[pids[i]].live = 1; vals[pids[i]].start = vals[pids[i]].end = 0; }
@@ -871,6 +880,7 @@ static void emit_fn(Fn *F, u32 *pids) {
         if (V->isconst) continue;
         if (!BIT(D, us[j])) SETBIT(U, us[j]);
         if (ipos[i] > V->end) V->end = ipos[i];
+        nuse[us[j]]++;
       }
       if (ins[i].dst != NONE) {
         Val *V = &vals[ins[i].dst];
@@ -907,6 +917,13 @@ static void emit_fn(Fn *F, u32 *pids) {
     }
   }
 
+  for (u32 k = 0; k < nr; k++) {
+    Blk *B = &blks[rpo[k]];
+    for (u32 i = B->first; i + 1 < B->last; i++) {
+      Ins *c = &ins[i], *br = &ins[i + 1];
+      c->fuse = c->op == O_CMP && br->op == O_BRC && br->a == c->dst && nuse[c->dst] == 1 && !(c->t == TF && c->sub < 2);
+    }
+  }
   i64 until[16], vuntil[16];
   for (int r = 0; r < 16; r++) until[r] = vuntil[r] = -1;
   u32 spill = 0, csmask = 0, ci = 0;
@@ -915,7 +932,7 @@ static void emit_fn(Fn *F, u32 *pids) {
   for (u32 k = 0; k < nr; k++) {
     Blk *B = &blks[rpo[k]];
     for (u32 j = 0; j < B->np; j++) order[no++] = B->params[j];
-    for (u32 i = B->first; i < B->last; i++) if (ins[i].dst != NONE) order[no++] = ins[i].dst;
+    for (u32 i = B->first; i < B->last; i++) if (ins[i].dst != NONE && !ins[i].fuse) order[no++] = ins[i].dst;
   }
   for (u32 q = 0; q < no; q++) {
     Val *V = &vals[order[q]];
@@ -955,7 +972,7 @@ static void emit_fn(Fn *F, u32 *pids) {
     Blk *B = &blks[rpo[k]];
     bind(B->label);
     u32 next = k + 1 < nr ? rpo[k + 1] : NONE;
-    for (u32 i = B->first; i < B->last; i++) emit_ins(&ins[i], next, F);
+    for (u32 i = B->first; i < B->last; i++) emit_ins(&ins[i], next, F, i > B->first ? &ins[i - 1] : 0);
   }
   F->size = out.len - F->off;
   arena_top = mark;

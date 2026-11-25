@@ -40,7 +40,7 @@ readelf -l "$T/exit42" | grep -q 'LOAD' && ok exit42:load || bad exit42:load rea
 ops exit42 'push +rbp' 'mov +rbp,rsp' 'mov +rax,0x2a' 'leave' 'ret' 'mov +eax,0x3c' 'syscall'
 
 run fib 1
-ops fib 'push +rbx' 'pop +rbx' 'mov +rbx,rax' 'call' 'cmp +r(bx|1[2-5]),0x2' 'setl +al' 'movzx +eax,al' 'test +rax,rax' 'je ' 'sub +r[a-z0-9]+,0x1' 'add +r[a-z0-9]+,r[a-z0-9]+' 'sete +al'
+ops fib 'push +rbx' 'pop +rbx' 'mov +rbx,rax' 'call' 'cmp +r(bx|1[2-5]),0x2' 'jge ' 'sub +r[a-z0-9]+,0x1' 'add +r[a-z0-9]+,r[a-z0-9]+' 'sete +al'
 
 run arith 87
 ops arith 'imul +r[a-z0-9]+,r[a-z0-9]+,0x6' 'cqo' 'idiv +rcx' 'mov +rax,rdx' 'shl +rax,cl' 'shr +rax,cl' 'sar +rax,cl' \
@@ -86,6 +86,10 @@ ops vecswap 'vmovaps +ymm0,ymm(8|9|1[0-5])' 'vmovaps +ymm(8|9|1[0-5]),ymm0'
 
 run aluregs 34
 ops aluregs 'imul +r[a-z0-9]+,r[a-z0-9]+$' 'xor +r[a-z0-9]+,r[a-z0-9]+$' 'and +r[a-z0-9]+,r[a-z0-9]+$' 'or +r[a-z0-9]+,r[a-z0-9]+$' 'sub +r[a-z0-9]+,r[a-z0-9]+$'
+
+run fcmpbr 20
+ops fcmpbr 'vucomisd' 'ja ' 'jae ' 'jb ' 'jbe '
+objdump -D -b binary -m i386:x86-64 -M intel --start-address=120 "$T/fcmpbr" | grep -qE '\s(set[a-z]+|test)\s' && bad fcmpbr:fused "setcc/test left" || ok fcmpbr:fused
 
 for e in use_not_dominated undef_value type_mismatch missing_terminator call_sig block_args no_main undef_soa undef_field bad_op_type; do err "$e"; done
 

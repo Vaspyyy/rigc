@@ -1,0 +1,26 @@
+fn main() -> i64 {
+entry:
+  %nan: f64 = div.f64 0.0:f64, 0.0:f64
+  %c: bool = lt.f64 %nan, 1.0:f64
+  br %c, bad, l2
+l2:
+  %c2: bool = ge.f64 %nan, 1.0:f64
+  br %c2, bad, l3
+l3:
+  %c3: bool = gt.f64 %nan, 1.0:f64
+  br %c3, bad, l4
+l4:
+  %c4: bool = le.f64 %nan, 1.0:f64
+  br %c4, bad, l5
+l5:
+  br loop(0.0:f64, 0:i64)
+loop(%x: f64, %n: i64):
+  %x2: f64 = add.f64 %x, 0.5:f64
+  %n2: i64 = add.i64 %n, 1:i64
+  %more: bool = lt.f64 %x2, 10.0:f64
+  br %more, loop(%x2, %n2), done(%n2)
+done(%r: i64):
+  ret %r
+bad:
+  ret 255:i64
+}

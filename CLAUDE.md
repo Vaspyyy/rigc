@@ -29,7 +29,8 @@ No human reads, edits, or formats this code. Only LLMs. Optimize for: LLM token 
   - No free reg -> spill current value to its own stack slot `[rbp - csave - off]` (slots never reused).
   - Block args = parallel move at the branch (cycle temp: rax / ymm0; mem-mem temp: r11 / ymm1). Fn params are staged via push/pop in the prologue.
   - int add/sub/mul/and/or/xor/cmp operate directly on allocated regs with imm32 when the constant fits. div/rem/shifts still go through rax/rcx.
-- Perf TODO (in order): fuse cmp+br (skip setcc/test), drop `mov d,a` when a dies here and can be reused, spill-furthest-end heuristic, addressing modes for load/store.
+- cmp+br fusion: an O_CMP whose bool is used only by the very next O_BRC emits `cmp`/`vucomisd` + `jcc` (no setcc/test, no reg for the bool). f64 eq/ne are not fused (need ZF+PF).
+- Perf TODO (in order): drop `mov d,a` when a dies here and can be reused, spill-furthest-end heuristic, addressing modes for load/store.
 - Goal: self-host rigc in rigc ASAP.
 
 ## Language: `.rig` = typed SSA source
