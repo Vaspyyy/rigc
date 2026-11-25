@@ -1,0 +1,39 @@
+fn six(%a: i64, %b: i64, %c: i64, %d: i64, %e: i64, %f: i64) -> i64 {
+entry:
+  %b2: i64 = mul.i64 %b, 2:i64
+  %c3: i64 = mul.i64 %c, 3:i64
+  %d4: i64 = mul.i64 %d, 4:i64
+  %e5: i64 = mul.i64 %e, 5:i64
+  %f6: i64 = mul.i64 %f, 6:i64
+  %s1: i64 = add.i64 %a, %b2
+  %s2: i64 = add.i64 %s1, %c3
+  %s3: i64 = add.i64 %s2, %d4
+  %s4: i64 = add.i64 %s3, %e5
+  %s5: i64 = add.i64 %s4, %f6
+  ret %s5
+}
+
+fn mix(%a: i64, %x: f64, %b: i64, %y: f64) -> f64 {
+entry:
+  %af: f64 = sitofp.f64 %a
+  %bf: f64 = sitofp.f64 %b
+  %p: f64 = mul.f64 %af, %x
+  %q: f64 = mul.f64 %bf, %y
+  %r: f64 = add.f64 %p, %q
+  ret %r
+}
+
+fn nothing() -> void {
+entry:
+  ret
+}
+
+fn main() -> i64 {
+entry:
+  call nothing()
+  %s: i64 = call six(1:i64, 2:i64, 3:i64, 4:i64, 5:i64, 6:i64)
+  %m: f64 = call mix(2:i64, 1.5:f64, 3:i64, 2.0:f64)
+  %mi: i64 = fptosi.i64 %m
+  %r: i64 = add.i64 %s, %mi
+  ret %r
+}

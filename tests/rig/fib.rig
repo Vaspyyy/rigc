@@ -1,0 +1,22 @@
+fn fib(%n: i64) -> i64 {
+entry:
+  %c: bool = lt.i64 %n, 2:i64
+  br %c, base, rec
+base:
+  ret %n
+rec:
+  %n1: i64 = sub.i64 %n, 1:i64
+  %a: i64 = call fib(%n1)
+  %n2: i64 = sub.i64 %n, 2:i64
+  %b: i64 = call fib(%n2)
+  %r: i64 = add.i64 %a, %b
+  ret %r
+}
+
+fn main() -> i64 {
+entry:
+  %f: i64 = call fib(35:i64)
+  %ok: bool = eq.i64 %f, 9227465:i64
+  %r: i64 = zext.i64 %ok
+  ret %r
+}

@@ -1,0 +1,36 @@
+fn sum(%n: i64) -> i64 {
+entry:
+  br loop(1:i64, 0:i64)
+loop(%i: i64, %acc: i64):
+  %acc2: i64 = add.i64 %acc, %i
+  %i2: i64 = add.i64 %i, 1:i64
+  %more: bool = le.i64 %i2, %n
+  br %more, loop(%i2, %acc2), done(%acc2)
+done(%r: i64):
+  ret %r
+}
+
+fn swap3() -> i64 {
+entry:
+  br loop(1:i64, 2:i64, 3:i64)
+loop(%x: i64, %y: i64, %k: i64):
+  %k2: i64 = sub.i64 %k, 1:i64
+  %go: bool = gt.i64 %k2, 0:i64
+  br %go, loop(%y, %x, %k2), done
+done:
+  %t: i64 = mul.i64 %y, 10:i64
+  %r: i64 = add.i64 %t, %x
+  ret %r
+}
+
+fn main() -> i64 {
+entry:
+  %s: i64 = call sum(100:i64)
+  %ok: bool = eq.i64 %s, 5050:i64
+  br %ok, good, bad
+good:
+  %w: i64 = call swap3()
+  ret %w
+bad:
+  ret 0:i64
+}

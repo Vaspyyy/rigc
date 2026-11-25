@@ -1,0 +1,34 @@
+fn main() -> i64 {
+entry:
+  %c0: bool = lt.i64 1:i64, 2:i64
+  %c1: bool = le.i64 2:i64, 2:i64
+  %c2: bool = gt.i64 1:i64, 2:i64
+  %c3: bool = ge.i64 3:i64, 2:i64
+  %c4: bool = eq.i64 5:i64, 5:i64
+  %c5: bool = ne.i64 5:i64, 5:i64
+  %c6: bool = lt.i64 -1:i64, 0:i64
+  %c7: bool = and.bool %c0, %c2
+  %w0: i64 = zext.i64 %c0
+  %w1: i64 = zext.i64 %c1
+  %w2: i64 = zext.i64 %c2
+  %w3: i64 = zext.i64 %c3
+  %w4: i64 = zext.i64 %c4
+  %w5: i64 = zext.i64 %c5
+  %w6: i64 = zext.i64 %c6
+  %w7: i64 = zext.i64 %c7
+  %s1: i64 = shl.i64 %w1, 1:i64
+  %s2: i64 = shl.i64 %w2, 2:i64
+  %s3: i64 = shl.i64 %w3, 3:i64
+  %s4: i64 = shl.i64 %w4, 4:i64
+  %s5: i64 = shl.i64 %w5, 5:i64
+  %s6: i64 = shl.i64 %w6, 6:i64
+  %s7: i64 = shl.i64 %w7, 7:i64
+  %t1: i64 = or.i64 %w0, %s1
+  %t2: i64 = or.i64 %t1, %s2
+  %t3: i64 = or.i64 %t2, %s3
+  %t4: i64 = or.i64 %t3, %s4
+  %t5: i64 = or.i64 %t4, %s5
+  %t6: i64 = or.i64 %t5, %s6
+  %t7: i64 = or.i64 %t6, %s7
+  ret %t7
+}

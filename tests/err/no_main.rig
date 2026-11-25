@@ -1,0 +1,4 @@
+fn f() -> i64 {
+entry:
+  ret 0:i64
+}

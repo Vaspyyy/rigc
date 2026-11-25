@@ -1,0 +1,11 @@
+fn main() -> i64 {
+entry:
+  %pid: i64 = syscall 39:i64
+  %ok: bool = gt.i64 %pid, 0:i64
+  br %ok, yes, no
+yes:
+  %x: i64 = syscall 60:i64, 33:i64
+  ret 1:i64
+no:
+  ret 2:i64
+}

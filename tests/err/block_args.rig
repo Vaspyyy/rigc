@@ -1,0 +1,6 @@
+fn main() -> i64 {
+entry:
+  br l(1:i64)
+l:
+  ret 0:i64
+}

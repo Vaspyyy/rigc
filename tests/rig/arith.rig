@@ -1,0 +1,23 @@
+fn main() -> i64 {
+entry:
+  %a: i64 = mul.i64 7:i64, 6:i64
+  %b: i64 = sub.i64 %a, 2:i64
+  %c: i64 = div.i64 %b, 3:i64
+  %d: i64 = rem.i64 %b, 3:i64
+  %e: i64 = shl.i64 %c, 2:i64
+  %f: i64 = add.i64 %e, %d
+  %g: i64 = xor.i64 %f, 0xff:i64
+  %h: i64 = and.i64 %g, 0xf0:i64
+  %i: i64 = or.i64 %h, 5:i64
+  %j: i64 = shr.i64 %i, 1:i64
+  %k: i64 = sar.i64 -8:i64, 1:i64
+  %l: i64 = add.i64 %j, %k
+  %m: i64 = div.i64 -7:i64, 2:i64
+  %n: i64 = rem.i64 -7:i64, 2:i64
+  %o: i64 = add.i64 %l, %m
+  %p: i64 = add.i64 %o, %n
+  %big: i64 = mul.i64 0x100000000:i64, 3:i64
+  %q: i64 = shr.i64 %big, 32:i64
+  %r: i64 = sub.i64 %p, %q
+  ret %r
+}
