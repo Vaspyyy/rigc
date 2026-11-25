@@ -1,0 +1,58 @@
+fn id(%x: i64) -> i64 {
+entry:
+  ret %x
+}
+
+fn many() -> i64 {
+entry:
+  %v1: i64 = add.i64 1:i64, 0:i64
+  %v2: i64 = add.i64 2:i64, 0:i64
+  %v3: i64 = add.i64 3:i64, 0:i64
+  %v4: i64 = add.i64 4:i64, 0:i64
+  %v5: i64 = add.i64 5:i64, 0:i64
+  %v6: i64 = add.i64 6:i64, 0:i64
+  %v7: i64 = add.i64 7:i64, 0:i64
+  %v8: i64 = add.i64 8:i64, 0:i64
+  %v9: i64 = add.i64 9:i64, 0:i64
+  %v10: i64 = add.i64 10:i64, 0:i64
+  %v11: i64 = add.i64 11:i64, 0:i64
+  %v12: i64 = add.i64 12:i64, 0:i64
+  %s1: i64 = add.i64 %v1, %v2
+  %s2: i64 = add.i64 %s1, %v3
+  %s3: i64 = add.i64 %s2, %v4
+  %s4: i64 = add.i64 %s3, %v5
+  %s5: i64 = add.i64 %s4, %v6
+  %s6: i64 = add.i64 %s5, %v7
+  %s7: i64 = add.i64 %s6, %v8
+  %s8: i64 = add.i64 %s7, %v9
+  %s9: i64 = add.i64 %s8, %v10
+  %s10: i64 = add.i64 %s9, %v11
+  %s11: i64 = add.i64 %s10, %v12
+  ret %s11
+}
+
+fn across() -> i64 {
+entry:
+  %k: i64 = add.i64 40:i64, 2:i64
+  %f: f64 = add.f64 1.5:f64, 1.5:f64
+  %z: f32 = add.f32 0.5:f32, 0.5:f32
+  %v: f32x8 = splat.f32x8 %z
+  %r: i64 = call id(100:i64)
+  %m: ptr = alloca 32:i64
+  storeu.f32x8 %m, %v
+  %l0: f32 = load.f32 %m
+  %l0d: f64 = fpext.f64 %l0
+  %fi: f64 = add.f64 %f, %l0d
+  %fii: i64 = fptosi.i64 %fi
+  %s: i64 = add.i64 %k, %r
+  %t: i64 = add.i64 %s, %fii
+  ret %t
+}
+
+fn main() -> i64 {
+entry:
+  %a: i64 = call many()
+  %b: i64 = call across()
+  %c: i64 = add.i64 %a, %b
+  ret %c
+}

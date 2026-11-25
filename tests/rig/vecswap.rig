@@ -1,0 +1,19 @@
+fn main() -> i64 {
+entry:
+  %one: f32x8 = splat.f32x8 1.0:f32
+  %two: f32x8 = splat.f32x8 2.0:f32
+  br loop(%one, %two, 1.0:f64, 2.0:f64, 3:i64)
+loop(%a: f32x8, %b: f32x8, %x: f64, %y: f64, %k: i64):
+  %k2: i64 = sub.i64 %k, 1:i64
+  %go: bool = gt.i64 %k2, 0:i64
+  br %go, loop(%b, %a, %y, %x, %k2), done(%a, %y)
+done(%r: f32x8, %q: f64):
+  %m: ptr = alloca 32:i64
+  store.f32x8 %m, %r
+  %l: f32 = load.f32 %m
+  %ld: f64 = fpext.f64 %l
+  %t: f64 = mul.f64 %ld, 10.0:f64
+  %u: f64 = add.f64 %t, %q
+  %r2: i64 = fptosi.i64 %u
+  ret %r2
+}

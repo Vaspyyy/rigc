@@ -40,24 +40,24 @@ readelf -l "$T/exit42" | grep -q 'LOAD' && ok exit42:load || bad exit42:load rea
 ops exit42 'push +rbp' 'mov +rbp,rsp' 'mov +rax,0x2a' 'leave' 'ret' 'mov +eax,0x3c' 'syscall'
 
 run fib 1
-ops fib 'call' 'cmp +rax,rcx' 'setl +al' 'movzx +eax,al' 'test +rax,rax' 'je ' 'sub +rax,rcx' 'add +rax,rcx' 'sete +al'
+ops fib 'push +rbx' 'pop +rbx' 'mov +rbx,rax' 'call' 'cmp +r(bx|1[2-5]),0x2' 'setl +al' 'movzx +eax,al' 'test +rax,rax' 'je ' 'sub +r[a-z0-9]+,0x1' 'add +r[a-z0-9]+,r[a-z0-9]+' 'sete +al'
 
 run arith 87
-ops arith 'imul +rax,rcx' 'cqo' 'idiv +rcx' 'mov +rax,rdx' 'shl +rax,cl' 'shr +rax,cl' 'sar +rax,cl' \
-  'xor +rax,rcx' 'and +rax,rcx' 'or +rax,rcx' 'movabs +rax,0x100000000'
+ops arith 'imul +r[a-z0-9]+,r[a-z0-9]+,0x6' 'cqo' 'idiv +rcx' 'mov +rax,rdx' 'shl +rax,cl' 'shr +rax,cl' 'sar +rax,cl' \
+  'xor +r[a-z0-9]+,0xff' 'and +r[a-z0-9]+,0xf0' 'or +r[a-z0-9]+,0x5' 'movabs +r[a-z0-9]+,0x100000000'
 
 run cmp 91
 ops cmp 'setl' 'setle' 'setg' 'setge' 'sete' 'setne'
 
 run f64 175
 ops f64 'vaddsd +xmm0,xmm0,xmm1' 'vsubsd' 'vmulsd' 'vdivsd' 'vucomisd +xmm0,xmm1' 'vcvttsd2si +rax,xmm0' \
-  'vcvtsi2sd +xmm0,xmm0,rax' 'vmovq +xmm[01],rax' 'vmovsd +QWORD PTR \[rbp-0x' 'seta' 'setae' 'setnp' 'setp'
+  'vcvtsi2sd +xmm0,xmm0,rax' 'vmovq +xmm[01],r11' 'vmovaps +xmm(8|9|1[0-5]),xmm0' 'seta' 'setae' 'setnp' 'setp'
 
 run loop 21
-ops loop 'push +rax' 'pop +rax' 'jmp'
+ops loop 'jmp' 'cmp +r[a-z0-9]+,r[a-z0-9]+' 'mov +rax,r[a-z0-9]+' 'mov +r[a-z0-9]+,rax'
 
 run calls 100
-ops calls 'mov +r8,' 'mov +r9,' 'mov +rdi,' 'mov +rsi,' 'mov +rdx,' 'mov +rcx,' 'vmovsd +xmm1,QWORD PTR'
+ops calls 'mov +r8,' 'mov +r9,' 'mov +rdi,' 'mov +rsi,' 'mov +rdx,' 'mov +rcx,' 'vmovq +xmm1,r11'
 
 run syscall 33
 ops syscall 'mov +r?ax,0x27' 'syscall'
@@ -70,15 +70,24 @@ ops mmap 'mov +r10,' 'mov +r8,' 'mov +r9,' 'mov +rax,QWORD PTR \[rcx\]' 'mov +QW
 
 run soa_fma 136
 ops soa_fma 'vmovaps +ymm0,YMMWORD PTR \[rcx\]' 'vmovaps +YMMWORD PTR \[rcx\],ymm0' 'vfmadd231ps +ymm0,ymm1,ymm2' \
-  'vbroadcastss +ymm0,xmm0' 'vaddps +ymm0,ymm0,ymm1' 'vmovups +ymm0,YMMWORD PTR \[rcx\]' 'vmovups +YMMWORD PTR \[rcx\],ymm0' \
-  'vmovups +YMMWORD PTR \[rsp\],ymm0' 'vmovups +ymm0,YMMWORD PTR \[rsp\]' 'lea +rax,\[rsp\+0x' 'and +rax,0xffffffffffffffc0' \
-  'add +rax,0x40' 'vmovss +DWORD PTR \[rcx\],xmm0' 'vmovss +xmm0,DWORD PTR \[rcx\]' 'vcvtsd2ss +xmm0,xmm0,xmm0' 'vcvtss2sd +xmm0,xmm0,xmm0'
+  'vbroadcastss +ymm0,xmm0' 'vaddps +ymm0,ymm0,ymm1' 'vmovups +ymm0,YMMWORD PTR \[rcx\]' 'vmovups +YMMWORD PTR \[rcx\],ymm0' 'lea +rax,\[rsp\+0x' 'and +rax,0xffffffffffffffc0' \
+  'add +rax,0x40' 'vmovaps +ymm(8|9|1[0-5]),ymm0' 'vmovaps +ymm[012],ymm(8|9|1[0-5])' 'vmovss +DWORD PTR \[rcx\],xmm0' 'vmovss +xmm0,DWORD PTR \[rcx\]' 'vcvtsd2ss +xmm0,xmm0,xmm0' 'vcvtss2sd +xmm0,xmm0,xmm0'
 
 run scalar_vec 40
 ops scalar_vec 'vfmadd231sd +xmm0,xmm1,xmm2' 'vfmadd231ss +xmm0,xmm1,xmm2' 'vsubss' 'vmulss' 'vdivss' 'vdivps +ymm0,ymm0,ymm1' \
   'vmulps +ymm0,ymm0,ymm1' 'vsubps +ymm0,ymm0,ymm1'
 
-for e in undef_value type_mismatch missing_terminator call_sig block_args no_main undef_soa undef_field bad_op_type; do err "$e"; done
+run regalloc 224
+ops regalloc 'push +r1[2-5]' 'mov +QWORD PTR \[rbp-0x' 'vmovsd +QWORD PTR \[rbp-0x' 'vmovups +YMMWORD PTR \[rbp-0x' \
+  'mov +r(si|di|8|9|10),rax'
+
+run vecswap 12
+ops vecswap 'vmovaps +ymm0,ymm(8|9|1[0-5])' 'vmovaps +ymm(8|9|1[0-5]),ymm0'
+
+run aluregs 34
+ops aluregs 'imul +r[a-z0-9]+,r[a-z0-9]+$' 'xor +r[a-z0-9]+,r[a-z0-9]+$' 'and +r[a-z0-9]+,r[a-z0-9]+$' 'or +r[a-z0-9]+,r[a-z0-9]+$' 'sub +r[a-z0-9]+,r[a-z0-9]+$'
+
+for e in use_not_dominated undef_value type_mismatch missing_terminator call_sig block_args no_main undef_soa undef_field bad_op_type; do err "$e"; done
 
 map=$($R tests/rig/fib.rig --map)
 echo "$map" | grep -q '"name":"fib","params":\["i64"\],"ret":"i64"' && ok map:fib || bad map:fib "$map"

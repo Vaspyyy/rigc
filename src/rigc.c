@@ -20,7 +20,7 @@ typedef int64_t i64;
 #define EHDR_SIZE 64u
 #define PHDR_SIZE 56u
 #define MAXP 16
-#define NOLABEL 0xFFFFFFFFu
+#define NONE 0xFFFFFFFFu
 
 enum { TV, TB, TI, TF, TP, TF32, TV8, NTYPES };
 static const char *tname[] = {"void", "bool", "i64", "f64", "ptr", "f32", "f32x8"};
@@ -28,9 +28,13 @@ static int isvec(u8 t) { return t == TF || t == TF32 || t == TV8; }
 static u8 vpp(u8 t) { return t == TF ? 3 : t == TF32 ? 2 : 0; }
 static u32 elem_size(u8 t) { return t == TF32 ? 4 : 8; }
 
-enum { RAX, RCX, RDX, RBX, RSP, RBP, RSI, RDI, R8, R9, R10 };
+enum { RAX, RCX, RDX, RBX, RSP, RBP, RSI, RDI, R8, R9, R10, R11, R12, R13, R14, R15 };
 static const u8 int_arg_regs[6] = {RDI, RSI, RDX, RCX, R8, R9};
 static const u8 sys_regs[7] = {RAX, RDI, RSI, RDX, R10, R8, R9};
+static const u8 pool_callee[5] = {RBX, R12, R13, R14, R15};
+static const u8 pool_caller[5] = {RSI, RDI, R8, R9, R10};
+
+enum { O_BIN, O_CMP, O_CAST, O_FMA, O_LOAD, O_STORE, O_PTRADD, O_CALL, O_SYS, O_ALLOCA, O_STR, O_BR, O_BRC, O_RET };
 
 static u8 *arena;
 static u64 arena_top;
@@ -47,6 +51,7 @@ static void *arena_alloc(u64 n, u64 align) {
   if (arena_top > ARENA_RESERVE) die("arena_full", "");
   return p;
 }
+static void *arena_zalloc(u64 n) { void *p = arena_alloc(n, 64); memset(p, 0, n); return p; }
 
 static const char *src;
 static u32 srclen, pos;
@@ -97,28 +102,35 @@ static u32 nfixups;
 static u32 *labels;
 static u32 nlabels;
 
-static u32 new_label(void) { labels[nlabels] = NOLABEL; return nlabels++; }
+static u32 new_label(void) { labels[nlabels] = NONE; return nlabels++; }
 static void bind(u32 l) { labels[l] = out.len; }
 static void rel32(u32 l) { fixups[nfixups++] = (Fixup){out.len, l}; emit32(0); }
 static void jmp(u32 l) { emit8(0xE9); rel32(l); }
 static void jz(u32 l) { emit8(0x0F); emit8(0x84); rel32(l); }
+static void jnz(u32 l) { emit8(0x0F); emit8(0x85); rel32(l); }
 static void call_l(u32 l) { emit8(0xE8); rel32(l); }
 
 typedef struct { u32 s, n; } Str;
-typedef struct { u8 type, isconst; u32 slot; u64 bits; u32 s, e; } Opnd;
-typedef struct { Str name; u8 type; u32 off; } Val;
-typedef struct { Str name; u32 label; u8 np, pt[MAXP], defined; } Blk;
+typedef struct { u8 type; u32 id, s, e; } Opnd;
+typedef struct { Str name; u8 type, isconst, live; i32 reg; u64 bits; u32 off, start, end; } Val;
+typedef struct { Str name; u32 label; u8 np, pt[MAXP], defined; u32 params[MAXP], first, last; } Blk;
 typedef struct { Str name; u32 label; u8 np, pt[MAXP], ret, defined; u32 off, size; } Fn;
 typedef struct { u32 target; u8 na, at[MAXP], ret; u32 s, e; } Ref;
+typedef struct { u32 blk, xa, s, e; u8 na, at[MAXP]; } Edge;
+typedef struct { u8 op, t, sub; u32 dst, a, b, c, aux, aux2, xa, nx; } Ins;
 typedef struct { Str name; u32 cap; u8 nf, ft[MAXP]; Str fname[MAXP]; u64 foff[MAXP], fbytes[MAXP], size; } Soa;
 typedef struct { u32 label, s, e; } Pstr;
 
 static Val *vals;
-static u32 nvals, frame_cur, alloca_cur;
+static u32 nvals, alloca_cur, cur_csave, cur_csmask;
 static Blk *blks;
 static u32 nblks;
-static Ref *brefs;
-static u32 nbrefs;
+static Ins *ins;
+static u32 nins;
+static u32 *xargs;
+static u32 nxargs;
+static Edge *edges;
+static u32 nedges;
 static Fn *fns;
 static u32 nfns;
 static Ref *crefs;
@@ -128,27 +140,122 @@ static u32 nsoas;
 static Pstr *pstrs;
 static u32 npstrs;
 
-static void modrm_rbp(u8 reg, u32 slot) { emit8((u8)(0x80 | ((reg & 7) << 3) | 5)); emit32((u32)-(i32)vals[slot].off); }
-static void ld(u8 reg, u32 slot) { emit8((u8)(0x48 | ((reg >> 3) << 2))); emit8(0x8B); modrm_rbp(reg, slot); }
-static void st(u32 slot, u8 reg) { emit8((u8)(0x48 | ((reg >> 3) << 2))); emit8(0x89); modrm_rbp(reg, slot); }
+static void modrm_rbp(u8 reg, u32 v) {
+  emit8((u8)(0x80 | ((reg & 7) << 3) | 5));
+  emit32((u32)-(i32)(cur_csave + vals[v].off));
+}
+static void ld(u8 reg, u32 v) { emit8((u8)(0x48 | ((reg >> 3) << 2))); emit8(0x8B); modrm_rbp(reg, v); }
+static void st(u32 v, u8 reg) { emit8((u8)(0x48 | ((reg >> 3) << 2))); emit8(0x89); modrm_rbp(reg, v); }
 static void movimm(u8 reg, u64 v) {
   emit8((u8)(0x48 | (reg >> 3)));
   if ((i64)v == (i64)(i32)v) { emit8(0xC7); emit8((u8)(0xC0 | (reg & 7))); emit32((u32)v); }
   else { emit8((u8)(0xB8 + (reg & 7))); emit64(v); }
 }
-static void vex(u8 w, u8 vvvv, u8 l, u8 pp, u8 map) {
+static void mov_rr(u8 d, u8 s) {
+  if (d == s) return;
+  emit8((u8)(0x48 | ((s >> 3) << 2) | (d >> 3)));
+  emit8(0x89);
+  emit8((u8)(0xC0 | ((s & 7) << 3) | (d & 7)));
+}
+static void push_r(u8 r) { if (r >= 8) emit8(0x41); emit8((u8)(0x50 + (r & 7))); }
+static void pop_r(u8 r) { if (r >= 8) emit8(0x41); emit8((u8)(0x58 + (r & 7))); }
+static void vex(u8 w, u8 vvvv, u8 l, u8 pp, u8 map, u8 r, u8 b) {
   emit8(0xC4);
-  emit8((u8)(0xE0 | map));
+  emit8((u8)((!r << 7) | 0x40 | (!b << 5) | map));
   emit8((u8)((w << 7) | ((~vvvv & 15) << 3) | (l << 2) | pp));
 }
-static void vmem(u8 op, u8 t, u8 x, int via_rcx, u32 slot) {
-  vex(0, 0, t == TV8, vpp(t), 1);
+static void vmem(u8 op, u8 t, u8 x, int via_rcx, u32 v) {
+  vex(0, 0, t == TV8, vpp(t), 1, x >> 3, 0);
   emit8(op);
-  if (via_rcx) emit8((u8)((x << 3) | 1)); else modrm_rbp(x, slot);
+  if (via_rcx) emit8((u8)(((x & 7) << 3) | 1)); else modrm_rbp(x, v);
 }
-static void vmovq_x_rax(u8 x) { vex(1, 0, 0, 1, 1); emit8(0x6E); emit8((u8)(0xC0 | (x << 3))); }
+static void vmov_rr(u8 d, u8 s, u8 l) {
+  if (d == s) return;
+  vex(0, 0, l, 0, 1, d >> 3, s >> 3);
+  emit8(0x28);
+  emit8((u8)(0xC0 | ((d & 7) << 3) | (s & 7)));
+}
+static void vmovq_x_r(u8 x, u8 r) { vex(1, 0, 0, 1, 1, x >> 3, r >> 3); emit8(0x6E); emit8((u8)(0xC0 | ((x & 7) << 3) | (r & 7))); }
 static void setcc(u8 cc) { emit8(0x0F); emit8(cc); emit8(0xC0); }
 static void movzx_eax_al(void) { emit8(0x0F); emit8(0xB6); emit8(0xC0); }
+
+static void gload(u8 r, u32 v) {
+  Val *V = &vals[v];
+  if (V->isconst) movimm(r, V->bits);
+  else if (V->reg >= 0) mov_rr(r, (u8)V->reg);
+  else ld(r, v);
+}
+static void gstore(u32 v, u8 r) { if (vals[v].reg >= 0) mov_rr((u8)vals[v].reg, r); else st(v, r); }
+static void vload(u8 x, u32 v) {
+  Val *V = &vals[v];
+  if (V->isconst) { movimm(R11, V->bits); vmovq_x_r(x, R11); }
+  else if (V->reg >= 0) vmov_rr(x, (u8)V->reg, V->type == TV8);
+  else vmem(0x10, V->type, x, 0, v);
+}
+static void vstore(u32 v, u8 x) {
+  Val *V = &vals[v];
+  if (V->reg >= 0) vmov_rr((u8)V->reg, x, V->type == TV8);
+  else vmem(0x11, V->type, x, 0, v);
+}
+static void valload(u32 v) { if (isvec(vals[v].type)) vload(0, v); else gload(RAX, v); }
+static void valstore(u32 v) { if (isvec(vals[v].type)) vstore(v, 0); else gstore(v, RAX); }
+
+static u32 tmpg, tmpv;
+
+static int same_loc(u32 a, u32 b) {
+  Val *A = &vals[a], *B = &vals[b];
+  if (A->isconst || B->isconst || isvec(A->type) != isvec(B->type)) return 0;
+  if (A->reg >= 0 || B->reg >= 0) return A->reg == B->reg;
+  return A->off == B->off;
+}
+
+static void move_val(u32 d, u32 s) {
+  Val *D = &vals[d];
+  if (isvec(D->type)) {
+    if (D->reg >= 0) vload((u8)D->reg, s);
+    else { vload(1, s); vmem(0x11, D->type, 1, 0, d); }
+  } else {
+    if (D->reg >= 0) gload((u8)D->reg, s);
+    else { gload(R11, s); st(d, R11); }
+  }
+}
+
+static void par_move(u32 *dst, u32 *srcv, u32 n0) {
+  u32 n = 0;
+  for (u32 j = 0; j < n0; j++) if (!same_loc(dst[j], srcv[j])) { dst[n] = dst[j]; srcv[n++] = srcv[j]; }
+  while (n) {
+    int done = 0;
+    for (u32 i = 0; i < n && !done; i++) {
+      int blocked = 0;
+      for (u32 k = 0; k < n; k++) if (k != i && same_loc(srcv[k], dst[i])) blocked = 1;
+      if (blocked) continue;
+      move_val(dst[i], srcv[i]);
+      dst[i] = dst[n - 1];
+      srcv[i] = srcv[n - 1];
+      n--;
+      done = 1;
+    }
+    if (done) continue;
+    u32 s = srcv[0], tmp = isvec(vals[s].type) ? tmpv : tmpg;
+    vals[tmp].type = vals[s].type;
+    move_val(tmp, s);
+    for (u32 k = 0; k < n; k++) if (same_loc(srcv[k], s)) srcv[k] = tmp;
+  }
+}
+
+static void alu(u8 opc, u8 digit, int imul, u8 d, u32 b) {
+  Val *B = &vals[b];
+  if (B->isconst && (i64)B->bits == (i64)(i32)B->bits) {
+    if (imul) { emit8((u8)(0x48 | ((d >> 3) << 2) | (d >> 3))); emit8(0x69); emit8((u8)(0xC0 | ((d & 7) << 3) | (d & 7))); }
+    else { emit8((u8)(0x48 | (d >> 3))); emit8(0x81); emit8((u8)(0xC0 | (digit << 3) | (d & 7))); }
+    emit32((u32)B->bits);
+    return;
+  }
+  u8 r = RCX;
+  if (!B->isconst && B->reg >= 0) r = (u8)B->reg; else gload(RCX, b);
+  if (imul) { emit8((u8)(0x48 | ((d >> 3) << 2) | (r >> 3))); emit8(0x0F); emit8(0xAF); emit8((u8)(0xC0 | ((d & 7) << 3) | (r & 7))); }
+  else { emit8((u8)(0x48 | ((r >> 3) << 2) | (d >> 3))); emit8(opc); emit8((u8)(0xC0 | ((r & 7) << 3) | (d & 7))); }
+}
 
 static char peek(void) { return pos < srclen ? src[pos] : 0; }
 static void ws(void) {
@@ -165,7 +272,7 @@ static Str ident(const char *what) {
 }
 static int str_is(Str a, const char *b) { return strlen(b) == a.n && !memcmp(src + a.s, b, a.n); }
 static int str_eq(Str a, Str b) { return a.n == b.n && !memcmp(src + a.s, src + b.s, a.n); }
-static int str_in(Str a, const char *const *set) { for (; *set; set++) if (str_is(a, *set)) return 1; return 0; }
+static int str_idx(Str a, const char *const *set) { for (int i = 0; set[i]; i++) if (str_is(a, set[i])) return i; return -1; }
 
 static u8 parse_type(void) {
   Str t = ident("type");
@@ -194,8 +301,11 @@ static Val *val_find(Str n) {
 }
 static u32 val_def(Str n, u8 t) {
   if (val_find(n)) fail("redefined_value", n.s - 1, n.s + n.n, "unique SSA name");
-  frame_cur += t == TV8 ? 32 : 8;
-  vals[nvals] = (Val){n, t, frame_cur};
+  vals[nvals] = (Val){.name = n, .type = t, .reg = -1};
+  return nvals++;
+}
+static u32 const_val(u8 t, u64 bits) {
+  vals[nvals] = (Val){.type = t, .isconst = 1, .bits = bits, .reg = -1};
   return nvals++;
 }
 static u32 blk_get(Str n) {
@@ -229,7 +339,7 @@ static Opnd operand(void) {
     Val *v = val_find(n);
     if (!v) fail("undef_value", o.s, pos, "%value defined earlier in this fn");
     o.type = v->type;
-    o.slot = (u32)(v - vals);
+    o.id = (u32)(v - vals);
   } else {
     while (pos < srclen && (isid(src[pos]) || src[pos] == '-' || src[pos] == '+' || src[pos] == '.')) pos++;
     u32 e = pos;
@@ -237,42 +347,29 @@ static Opnd operand(void) {
     if (peek() != ':') fail("syntax", pos, pos, ":type after literal");
     pos++;
     o.type = parse_type();
-    o.isconst = 1;
     char buf[64];
     if (e - o.s >= sizeof buf) fail("bad_literal", o.s, e, "literal under 64 chars");
     memcpy(buf, src + o.s, e - o.s);
     buf[e - o.s] = 0;
     char *end = buf;
-    if (o.type == TF) { double d = strtod(buf, &end); memcpy(&o.bits, &d, 8); }
-    else if (o.type == TF32) { float f = strtof(buf, &end); u32 b; memcpy(&b, &f, 4); o.bits = b; }
-    else if (o.type == TI || o.type == TP) o.bits = buf[0] == '-' ? (u64)strtoll(buf, &end, 0) : strtoull(buf, &end, 0);
-    else if (o.type == TB) { o.bits = strtoull(buf, &end, 10); if (o.bits > 1) end = buf; }
+    u64 bits = 0;
+    if (o.type == TF) { double d = strtod(buf, &end); memcpy(&bits, &d, 8); }
+    else if (o.type == TF32) { float f = strtof(buf, &end); u32 b; memcpy(&b, &f, 4); bits = b; }
+    else if (o.type == TI || o.type == TP) bits = buf[0] == '-' ? (u64)strtoll(buf, &end, 0) : strtoull(buf, &end, 0);
+    else if (o.type == TB) { bits = strtoull(buf, &end, 10); if (bits > 1) end = buf; }
     if (o.type == TV || o.type == TV8 || *end || end == buf)
       fail("bad_literal", o.s, e, "valid i64|f64|f32|ptr|bool(0/1) literal; f32x8 via splat");
+    o.id = const_val(o.type, bits);
   }
   o.e = pos;
   return o;
 }
 
 static void need(Opnd o, u8 t) { if (o.type != t) fail("type_mismatch", o.s, o.e, tname[t]); }
-static void raw64(u8 reg, Opnd o) { if (o.isconst) movimm(reg, o.bits); else ld(reg, o.slot); }
-static void load_val(u8 reg, Opnd o) {
-  if (!isvec(o.type)) raw64(reg, o);
-  else if (o.isconst) { movimm(RAX, o.bits); vmovq_x_rax(reg); }
-  else vmem(0x10, o.type, reg, 0, o.slot);
-}
-static void store_val(u32 slot, u8 reg, u8 t) { if (isvec(t)) vmem(0x11, t, reg, 0, slot); else st(slot, reg); }
+static Ins mk(u8 op, u8 t) { return (Ins){.op = op, .t = t, .dst = NONE, .a = NONE, .b = NONE, .c = NONE}; }
+static void push_ins(Ins x) { ins[nins++] = x; }
 
-static void push_arg(Opnd o) {
-  if (o.type == TV8) { load_val(0, o); emitn("\x48\x83\xEC\x20\xC5\xFC\x11\x04\x24", 9); }
-  else { raw64(RAX, o); emit8(0x50); }
-}
-static void pop_param(u32 slot, u8 t) {
-  if (t == TV8) { emitn("\xC5\xFC\x10\x04\x24\x48\x83\xC4\x20", 9); store_val(slot, 0, t); }
-  else { emit8(0x58); st(slot, RAX); }
-}
-
-static u8 parse_params(u8 *pt, u32 *slots, int fn_style) {
+static u8 parse_params(u8 *pt, u32 *ids, int fn_style) {
   u8 np = 0, ni = 0, nv = 0;
   expect('(');
   if (accept(')')) return 0;
@@ -288,66 +385,65 @@ static u8 parse_params(u8 *pt, u32 *slots, int fn_style) {
     if (np == MAXP) fail("too_many_params", s, pos, "<=16 params");
     if (fn_style && (isvec(t) ? ++nv > 8 : ++ni > 6)) fail("too_many_params", s, pos, "<=6 int/ptr and <=8 float/vector params");
     pt[np] = t;
-    slots[np++] = val_def(n, t);
+    ids[np++] = val_def(n, t);
   } while (accept(','));
   expect(')');
   return np;
 }
 
-static void parse_branch_target(void) {
+static u32 parse_edge(void) {
   Str n = ident("block label");
-  u32 b = blk_get(n);
-  Ref r = {.target = b, .s = n.s};
+  Edge E = {.blk = blk_get(n), .xa = nxargs, .s = n.s};
   if (accept('(') && !accept(')')) {
     do {
       Opnd o = operand();
-      if (r.na == MAXP) fail("too_many_args", o.s, o.e, "<=16 args");
-      push_arg(o);
-      r.at[r.na++] = o.type;
+      if (E.na == MAXP) fail("too_many_args", o.s, o.e, "<=16 args");
+      xargs[nxargs++] = o.id;
+      E.at[E.na++] = o.type;
     } while (accept(','));
     expect(')');
   }
-  r.e = pos;
-  brefs[nbrefs++] = r;
-  jmp(blks[b].label);
+  E.e = pos;
+  edges[nedges] = E;
+  return nedges++;
 }
 
 static void parse_br(void) {
   ws();
-  if (peek() != '%' && !(peek() >= '0' && peek() <= '9')) { parse_branch_target(); return; }
+  if (peek() != '%' && !(peek() >= '0' && peek() <= '9')) { Ins x = mk(O_BR, TV); x.aux = parse_edge(); push_ins(x); return; }
   Opnd c = operand();
   need(c, TB);
   expect(',');
-  raw64(RAX, c);
-  emitn("\x48\x85\xC0", 3);
-  u32 lf = new_label();
-  jz(lf);
-  parse_branch_target();
+  Ins x = mk(O_BRC, TV);
+  x.a = c.id;
+  x.aux = parse_edge();
   expect(',');
-  bind(lf);
-  parse_branch_target();
+  x.aux2 = parse_edge();
+  push_ins(x);
 }
 
-static u8 parse_call(u8 declret, u32 s) {
+static Ins parse_call(u8 declret, u32 s) {
   Str n = ident("fn name");
-  u32 f = fn_get(n);
-  Ref r = {.target = f, .ret = declret, .s = s};
+  Ins x = mk(O_CALL, declret);
+  x.aux = fn_get(n);
+  x.xa = nxargs;
+  Ref r = {.target = x.aux, .ret = declret, .s = s};
   u8 ni = 0, nv = 0;
   expect('(');
   if (!accept(')')) {
     do {
       Opnd o = operand();
       if (r.na == MAXP) fail("too_many_args", o.s, o.e, "<=16 args");
-      if (isvec(o.type)) { if (nv == 8) fail("too_many_args", o.s, o.e, "<=8 float/vector args"); load_val(nv++, o); }
-      else { if (ni == 6) fail("too_many_args", o.s, o.e, "<=6 int/ptr args"); raw64(int_arg_regs[ni++], o); }
+      if (isvec(o.type) ? ++nv > 8 : ++ni > 6) fail("too_many_args", o.s, o.e, "<=6 int/ptr and <=8 float/vector args");
+      xargs[nxargs++] = o.id;
       r.at[r.na++] = o.type;
     } while (accept(','));
     expect(')');
   }
+  x.nx = r.na;
   r.e = pos;
   crefs[ncrefs++] = r;
-  call_l(fns[f].label);
-  return declret;
+  return x;
 }
 
 static void parse_store(Str w) {
@@ -360,58 +456,23 @@ static void parse_store(Str w) {
   Opnd v = operand();
   need(v, t);
   if (t == TV || (unaligned && t != TV8)) fail("bad_op_type", w.s, pos, "store.{i64|f64|f32|ptr|bool|f32x8} | storeu.f32x8");
-  raw64(RCX, p);
-  load_val(isvec(t) ? 0 : RAX, v);
-  if (t == TV8) vmem(unaligned ? 0x11 : 0x29, t, 0, 1, 0);
-  else if (isvec(t)) vmem(0x11, t, 0, 1, 0);
-  else emitn("\x48\x89\x01", 3);
+  Ins x = mk(O_STORE, t);
+  x.sub = (u8)unaligned;
+  x.a = p.id;
+  x.b = v.id;
+  push_ins(x);
 }
 
 static const char *const int_bin[] = {"add", "sub", "mul", "div", "rem", "and", "or", "xor", "shl", "shr", "sar", 0};
-static const char *const bool_bin[] = {"and", "or", "xor", 0};
-static const char *const f_bin[] = {"add", "sub", "mul", "div", 0};
 static const char *const cmp_ops[] = {"eq", "ne", "lt", "le", "gt", "ge", 0};
-static const char *const eq_ops[] = {"eq", "ne", 0};
 
 typedef struct { const char *name; u8 from, to; } Cast;
+enum { C_SITOFP, C_FPTOSI, C_ZEXT, C_FPEXT, C_FPTRUNC, C_SPLAT, C_INTTOPTR, C_PTRTOINT };
 static const Cast casts[] = {
     {"sitofp", TI, TF}, {"fptosi", TF, TI}, {"zext", TB, TI}, {"fpext", TF32, TF}, {"fptrunc", TF, TF32},
     {"splat", TF32, TV8}, {"inttoptr", TI, TP}, {"ptrtoint", TP, TI}, {0, 0, 0}};
 
-static void emit_int_bin(Str op) {
-  static const char *const names[] = {"add", "sub", "and", "or", "xor", 0};
-  static const u8 codes[] = {0x01, 0x29, 0x21, 0x09, 0x31};
-  for (u32 i = 0; names[i]; i++)
-    if (str_is(op, names[i])) { emit8(0x48); emit8(codes[i]); emit8(0xC8); return; }
-  if (str_is(op, "mul")) { emitn("\x48\x0F\xAF\xC1", 4); return; }
-  if (str_is(op, "div") || str_is(op, "rem")) {
-    emitn("\x48\x99\x48\xF7\xF9", 5);
-    if (str_is(op, "rem")) emitn("\x48\x89\xD0", 3);
-    return;
-  }
-  emit8(0x48); emit8(0xD3);
-  emit8(str_is(op, "shl") ? 0xE0 : str_is(op, "shr") ? 0xE8 : 0xF8);
-}
-
-static void emit_int_cmp(Str op) {
-  static const u8 cc[] = {0x94, 0x95, 0x9C, 0x9E, 0x9F, 0x9D};
-  emitn("\x48\x39\xC8", 3);
-  for (u32 i = 0; cmp_ops[i]; i++) if (str_is(op, cmp_ops[i])) setcc(cc[i]);
-  movzx_eax_al();
-}
-
-static void emit_f_cmp(Str op, Opnd a, Opnd b) {
-  int swap = str_is(op, "lt") || str_is(op, "le");
-  load_val(swap ? 1 : 0, a);
-  load_val(swap ? 0 : 1, b);
-  vex(0, 0, 0, 1, 1); emit8(0x2E); emit8(0xC1);
-  if (str_is(op, "eq")) emitn("\x0F\x94\xC0\x0F\x9B\xC1\x20\xC8", 8);
-  else if (str_is(op, "ne")) emitn("\x0F\x95\xC0\x0F\x9A\xC1\x08\xC8", 8);
-  else setcc(str_is(op, "lt") || str_is(op, "gt") ? 0x97 : 0x93);
-  movzx_eax_al();
-}
-
-static void parse_str_lit(void) {
+static u32 parse_str_lit(void) {
   ws();
   u32 s = pos;
   if (peek() != '"') fail("syntax", s, s, "\"string\"");
@@ -428,8 +489,7 @@ static void parse_str_lit(void) {
   pos++;
   u32 l = new_label();
   pstrs[npstrs++] = (Pstr){l, s + 1, pos - 1};
-  emitn("\x48\x8D\x05", 3);
-  rel32(l);
+  return l;
 }
 
 static void parse_def(void) {
@@ -441,34 +501,43 @@ static void parse_def(void) {
   u32 te = pos;
   expect('=');
   Str op = ident("op");
+  Ins x = mk(O_BIN, t);
   u8 rt;
+  int is_const = 0;
+  u64 const_bits = 0;
   if (str_is(op, "call")) {
-    rt = parse_call(t, s);
+    x = parse_call(t, s);
+    rt = t;
     if (t == TV) fail("type_mismatch", s, te, "non-void result; use bare call for void");
   } else if (str_is(op, "syscall")) {
-    u32 na = 0;
+    x = mk(O_SYS, TI);
+    x.xa = nxargs;
     do {
       Opnd o = operand();
       if (o.type != TI && o.type != TP) fail("type_mismatch", o.s, o.e, "i64|ptr");
-      if (na == 7) fail("too_many_args", o.s, o.e, "syscall nr + <=6 args");
-      raw64(sys_regs[na++], o);
+      if (x.nx == 7) fail("too_many_args", o.s, o.e, "syscall nr + <=6 args");
+      xargs[nxargs++] = o.id;
+      x.nx++;
     } while (accept(','));
-    emit8(0x0F); emit8(0x05);
     rt = TI;
   } else if (str_is(op, "alloca")) {
     ws();
     u64 bytes;
     if (isid0(peek())) bytes = soa_need()->size;
-    else { Opnd o = operand(); need(o, TI); if (!o.isconst || (i64)o.bits <= 0) fail("bad_literal", o.s, o.e, "positive i64 literal"); bytes = o.bits; }
+    else {
+      Opnd o = operand();
+      need(o, TI);
+      bytes = vals[o.id].bits;
+      if ((i64)bytes <= 0) fail("bad_literal", o.s, o.e, "positive i64 literal");
+    }
     if (bytes + alloca_cur > (1u << 30)) fail("alloca_too_big", s, pos, "<=1 GiB of alloca per fn; use mmap");
-    u32 off = alloca_cur;
+    x = mk(O_ALLOCA, TP);
+    x.aux = alloca_cur;
     alloca_cur += (u32)bytes + 63;
-    emitn("\x48\x8D\x84\x24", 4);
-    emit32(off + 63);
-    emitn("\x48\x83\xE0\xC0", 4);
     rt = TP;
   } else if (str_is(op, "sizeof")) {
-    movimm(RAX, soa_need()->size);
+    is_const = 1;
+    const_bits = soa_need()->size;
     rt = TI;
   } else if (str_is(op, "field")) {
     Soa *S = soa_need();
@@ -480,37 +549,33 @@ static void parse_def(void) {
     expect(',');
     Opnd p = operand();
     need(p, TP);
-    raw64(RAX, p);
-    if (S->foff[k] > 0x7FFFFFFF) { movimm(RCX, S->foff[k]); emitn("\x48\x01\xC8", 3); }
-    else if (S->foff[k]) { emitn("\x48\x05", 2); emit32((u32)S->foff[k]); }
+    x = mk(O_PTRADD, TP);
+    x.a = p.id;
+    x.b = const_val(TI, S->foff[k]);
     rt = TP;
   } else if (str_is(op, "str")) {
-    parse_str_lit();
+    x = mk(O_STR, TP);
+    x.aux = parse_str_lit();
     rt = TP;
   } else {
     expect('.');
     u8 sfx = parse_type();
     Opnd a = operand();
-    const Cast *c = casts;
-    while (c->name && !str_is(op, c->name)) c++;
-    if (c->name) {
-      if (sfx != c->to) fail("bad_op_type", op.s, pos, tname[c->to]);
-      need(a, c->from);
-      if (!strcmp(c->name, "sitofp")) { raw64(RAX, a); vex(1, 0, 0, 3, 1); emitn("\x2A\xC0", 2); }
-      else if (!strcmp(c->name, "fptosi")) { load_val(0, a); vex(1, 0, 0, 3, 1); emitn("\x2C\xC0", 2); }
-      else if (!strcmp(c->name, "fpext")) { load_val(0, a); vex(0, 0, 0, 2, 1); emitn("\x5A\xC0", 2); }
-      else if (!strcmp(c->name, "fptrunc")) { load_val(0, a); vex(0, 0, 0, 3, 1); emitn("\x5A\xC0", 2); }
-      else if (!strcmp(c->name, "splat")) { load_val(0, a); vex(0, 0, 1, 1, 2); emitn("\x18\xC0", 2); }
-      else raw64(RAX, a);
-      rt = c->to;
+    int ci = 0;
+    while (casts[ci].name && !str_is(op, casts[ci].name)) ci++;
+    x.t = sfx;
+    x.a = a.id;
+    if (casts[ci].name) {
+      if (sfx != casts[ci].to) fail("bad_op_type", op.s, pos, tname[casts[ci].to]);
+      need(a, casts[ci].from);
+      x.op = O_CAST;
+      x.sub = (u8)ci;
+      rt = sfx;
     } else if (str_is(op, "load") || str_is(op, "loadu")) {
-      int unaligned = str_is(op, "loadu");
+      x.op = O_LOAD;
+      x.sub = (u8)str_is(op, "loadu");
       need(a, TP);
-      if (sfx == TV || (unaligned && sfx != TV8)) fail("bad_op_type", op.s, pos, "load.{i64|f64|f32|ptr|bool|f32x8} | loadu.f32x8");
-      raw64(RCX, a);
-      if (sfx == TV8) vmem(unaligned ? 0x10 : 0x28, sfx, 0, 1, 0);
-      else if (isvec(sfx)) vmem(0x10, sfx, 0, 1, 0);
-      else emitn("\x48\x8B\x01", 3);
+      if (sfx == TV || (x.sub && sfx != TV8)) fail("bad_op_type", op.s, pos, "load.{i64|f64|f32|ptr|bool|f32x8} | loadu.f32x8");
       rt = sfx;
     } else if (str_is(op, "ptradd")) {
       if (sfx != TP) fail("bad_op_type", op.s, pos, "ptradd.ptr");
@@ -518,56 +583,382 @@ static void parse_def(void) {
       expect(',');
       Opnd b = operand();
       need(b, TI);
-      raw64(RAX, a);
-      raw64(RCX, b);
-      emitn("\x48\x01\xC8", 3);
+      x.op = O_PTRADD;
+      x.b = b.id;
       rt = TP;
     } else if (str_is(op, "fma")) {
       if (!isvec(sfx)) fail("bad_op_type", op.s, pos, "fma.{f64|f32|f32x8}");
       expect(',');
       Opnd b = operand();
       expect(',');
-      Opnd c3 = operand();
+      Opnd c = operand();
       need(a, sfx);
       need(b, sfx);
-      need(c3, sfx);
-      load_val(1, a);
-      load_val(2, b);
-      load_val(0, c3);
-      vex(sfx == TF, 1, sfx == TV8, 1, 2);
-      emit8(sfx == TV8 ? 0xB8 : 0xB9);
-      emit8(0xC2);
+      need(c, sfx);
+      x.op = O_FMA;
+      x.b = b.id;
+      x.c = c.id;
       rt = sfx;
     } else {
       expect(',');
       Opnd b = operand();
       need(a, sfx);
       need(b, sfx);
-      int is_cmp = str_in(op, cmp_ops);
-      int ok = is_cmp ? (sfx == TI || sfx == TF || ((sfx == TB || sfx == TP) && str_in(op, eq_ops)))
-                      : (sfx == TI && str_in(op, int_bin)) || (sfx == TB && str_in(op, bool_bin)) ||
-                            (isvec(sfx) && str_in(op, f_bin));
+      x.b = b.id;
+      int ci2 = str_idx(op, cmp_ops), bi = str_idx(op, int_bin);
+      int ok = ci2 >= 0 ? (sfx == TI || sfx == TF || ((sfx == TB || sfx == TP) && ci2 < 2))
+                        : bi >= 0 && ((sfx == TI) || (sfx == TB && bi >= 5 && bi <= 7) || (isvec(sfx) && bi < 4));
       if (!ok) fail("bad_op_type", op.s, pos, "op not defined for this type");
-      if (sfx == TF && is_cmp) { emit_f_cmp(op, a, b); rt = TB; }
-      else if (isvec(sfx)) {
-        static const u8 codes[] = {0x58, 0x5C, 0x59, 0x5E};
-        load_val(0, a);
-        load_val(1, b);
-        vex(0, 0, sfx == TV8, vpp(sfx), 1);
-        for (u32 i = 0; f_bin[i]; i++) if (str_is(op, f_bin[i])) emit8(codes[i]);
-        emit8(0xC1);
-        rt = sfx;
-      } else {
-        raw64(RAX, a);
-        raw64(RCX, b);
-        if (is_cmp) { emit_int_cmp(op); rt = TB; }
-        else { emit_int_bin(op); rt = sfx; }
-      }
+      if (ci2 >= 0) { x.op = O_CMP; x.sub = (u8)ci2; rt = TB; }
+      else { x.op = O_BIN; x.sub = (u8)bi; rt = sfx; }
     }
   }
   if (rt != t) fail("type_mismatch", s, te, tname[rt]);
-  u32 slot = val_def(n, t);
-  store_val(slot, isvec(t) ? 0 : RAX, t);
+  u32 id = val_def(n, t);
+  if (is_const) { vals[id].isconst = 1; vals[id].bits = const_bits; return; }
+  x.dst = id;
+  push_ins(x);
+}
+
+static u32 succs(u32 b, u32 *o) {
+  Ins *t = &ins[blks[b].last - 1];
+  if (t->op == O_BR) { o[0] = edges[t->aux].blk; return 1; }
+  if (t->op == O_BRC) { o[0] = edges[t->aux].blk; o[1] = edges[t->aux2].blk; return 2; }
+  return 0;
+}
+
+static u32 uses_of(Ins *x, u32 *o) {
+  u32 n = 0;
+  if (x->a != NONE) o[n++] = x->a;
+  if (x->b != NONE) o[n++] = x->b;
+  if (x->c != NONE) o[n++] = x->c;
+  if (x->op == O_CALL || x->op == O_SYS) for (u32 j = 0; j < x->nx; j++) o[n++] = xargs[x->xa + j];
+  if (x->op == O_BR || x->op == O_BRC) {
+    Edge *E = &edges[x->aux];
+    for (u32 j = 0; j < E->na; j++) o[n++] = xargs[E->xa + j];
+  }
+  if (x->op == O_BRC) {
+    Edge *E = &edges[x->aux2];
+    for (u32 j = 0; j < E->na; j++) o[n++] = xargs[E->xa + j];
+  }
+  return n;
+}
+
+static void emit_int_bin(u8 op) {
+  static const u8 codes[] = {0x01, 0x29, 0, 0, 0, 0x21, 0x09, 0x31};
+  if (op == 2) { emitn("\x48\x0F\xAF\xC1", 4); return; }
+  if (op == 3 || op == 4) { emitn("\x48\x99\x48\xF7\xF9", 5); if (op == 4) emitn("\x48\x89\xD0", 3); return; }
+  if (op < 8) { emit8(0x48); emit8(codes[op]); emit8(0xC8); return; }
+  emit8(0x48); emit8(0xD3);
+  emit8(op == 8 ? 0xE0 : op == 9 ? 0xE8 : 0xF8);
+}
+
+static void emit_jump(u32 e, u32 next) {
+  Edge *E = &edges[e];
+  u32 d[MAXP], sv[MAXP];
+  for (u32 j = 0; j < E->na; j++) { d[j] = blks[E->blk].params[j]; sv[j] = xargs[E->xa + j]; }
+  par_move(d, sv, E->na);
+  if (E->blk != next) jmp(blks[E->blk].label);
+}
+
+static void emit_epilogue(void) {
+  if (!cur_csave) { emit8(0xC9); emit8(0xC3); return; }
+  emitn("\x48\x8D\xA5", 3);
+  emit32((u32)-(i32)cur_csave);
+  for (int i = 4; i >= 0; i--) if (cur_csmask & (1u << i)) pop_r(pool_callee[i]);
+  emit8(0x5D);
+  emit8(0xC3);
+}
+
+static void emit_ins(Ins *x, u32 next, Fn *F) {
+  switch (x->op) {
+  case O_BIN:
+    if (isvec(x->t)) {
+      static const u8 codes[] = {0x58, 0x5C, 0x59, 0x5E};
+      vload(0, x->a);
+      vload(1, x->b);
+      vex(0, 0, x->t == TV8, vpp(x->t), 1, 0, 0);
+      emit8(codes[x->sub]);
+      emit8(0xC1);
+      vstore(x->dst, 0);
+    } else if (x->sub <= 2 || (x->sub >= 5 && x->sub <= 7)) {
+      static const u8 opc[] = {0x01, 0x29, 0, 0, 0, 0x21, 0x09, 0x31}, dig[] = {0, 5, 0, 0, 0, 4, 1, 6};
+      u32 a = x->a, b = x->b;
+      Val *Dv = &vals[x->dst];
+      u8 d = Dv->reg >= 0 ? (u8)Dv->reg : RAX;
+      if (!vals[b].isconst && vals[b].reg == d) {
+        if (x->sub != 1) { u32 t = a; a = b; b = t; } else d = RAX;
+      }
+      gload(d, a);
+      alu(opc[x->sub], dig[x->sub], x->sub == 2, d, b);
+      if (Dv->reg != d) gstore(x->dst, d);
+    } else {
+      gload(RAX, x->a);
+      gload(RCX, x->b);
+      emit_int_bin(x->sub);
+      gstore(x->dst, RAX);
+    }
+    break;
+  case O_CMP:
+    if (x->t == TF) {
+      int swap = x->sub == 2 || x->sub == 3;
+      vload(swap ? 1 : 0, x->a);
+      vload(swap ? 0 : 1, x->b);
+      vex(0, 0, 0, 1, 1, 0, 0); emit8(0x2E); emit8(0xC1);
+      if (x->sub == 0) emitn("\x0F\x94\xC0\x0F\x9B\xC1\x20\xC8", 8);
+      else if (x->sub == 1) emitn("\x0F\x95\xC0\x0F\x9A\xC1\x08\xC8", 8);
+      else setcc(x->sub == 2 || x->sub == 4 ? 0x97 : 0x93);
+    } else {
+      static const u8 cc[] = {0x94, 0x95, 0x9C, 0x9E, 0x9F, 0x9D};
+      u8 ra = RAX;
+      if (!vals[x->a].isconst && vals[x->a].reg >= 0) ra = (u8)vals[x->a].reg; else gload(RAX, x->a);
+      alu(0x39, 7, 0, ra, x->b);
+      setcc(cc[x->sub]);
+    }
+    movzx_eax_al();
+    gstore(x->dst, RAX);
+    break;
+  case O_CAST:
+    switch (x->sub) {
+    case C_SITOFP: gload(RAX, x->a); vex(1, 0, 0, 3, 1, 0, 0); emitn("\x2A\xC0", 2); break;
+    case C_FPTOSI: vload(0, x->a); vex(1, 0, 0, 3, 1, 0, 0); emitn("\x2C\xC0", 2); break;
+    case C_FPEXT: vload(0, x->a); vex(0, 0, 0, 2, 1, 0, 0); emitn("\x5A\xC0", 2); break;
+    case C_FPTRUNC: vload(0, x->a); vex(0, 0, 0, 3, 1, 0, 0); emitn("\x5A\xC0", 2); break;
+    case C_SPLAT: vload(0, x->a); vex(0, 0, 1, 1, 2, 0, 0); emitn("\x18\xC0", 2); break;
+    default: gload(RAX, x->a); break;
+    }
+    valstore(x->dst);
+    break;
+  case O_FMA:
+    vload(1, x->a);
+    vload(2, x->b);
+    vload(0, x->c);
+    vex(x->t == TF, 1, x->t == TV8, 1, 2, 0, 0);
+    emit8(x->t == TV8 ? 0xB8 : 0xB9);
+    emit8(0xC2);
+    vstore(x->dst, 0);
+    break;
+  case O_LOAD:
+    gload(RCX, x->a);
+    if (x->t == TV8) vmem(x->sub ? 0x10 : 0x28, x->t, 0, 1, 0);
+    else if (isvec(x->t)) vmem(0x10, x->t, 0, 1, 0);
+    else emitn("\x48\x8B\x01", 3);
+    valstore(x->dst);
+    break;
+  case O_STORE:
+    gload(RCX, x->a);
+    valload(x->b);
+    if (x->t == TV8) vmem(x->sub ? 0x11 : 0x29, x->t, 0, 1, 0);
+    else if (isvec(x->t)) vmem(0x11, x->t, 0, 1, 0);
+    else emitn("\x48\x89\x01", 3);
+    break;
+  case O_PTRADD:
+    gload(RAX, x->a);
+    if (vals[x->b].isconst && (i64)vals[x->b].bits == (i64)(i32)vals[x->b].bits) {
+      if (vals[x->b].bits) { emitn("\x48\x05", 2); emit32((u32)vals[x->b].bits); }
+    } else {
+      gload(RCX, x->b);
+      emitn("\x48\x01\xC8", 3);
+    }
+    gstore(x->dst, RAX);
+    break;
+  case O_CALL: {
+    u8 ni = 0, nv = 0;
+    for (u32 j = 0; j < x->nx; j++) {
+      u32 v = xargs[x->xa + j];
+      if (isvec(vals[v].type)) vload(nv++, v); else gload(int_arg_regs[ni++], v);
+    }
+    call_l(fns[x->aux].label);
+    if (x->dst != NONE) valstore(x->dst);
+    break;
+  }
+  case O_SYS:
+    for (u32 j = 0; j < x->nx; j++) gload(sys_regs[j], xargs[x->xa + j]);
+    emit8(0x0F); emit8(0x05);
+    gstore(x->dst, RAX);
+    break;
+  case O_ALLOCA:
+    emitn("\x48\x8D\x84\x24", 4);
+    emit32(x->aux + 63);
+    emitn("\x48\x83\xE0\xC0", 4);
+    gstore(x->dst, RAX);
+    break;
+  case O_STR:
+    emitn("\x48\x8D\x05", 3);
+    rel32(x->aux);
+    gstore(x->dst, RAX);
+    break;
+  case O_BR:
+    emit_jump(x->aux, next);
+    break;
+  case O_BRC: {
+    Edge *A = &edges[x->aux], *B = &edges[x->aux2];
+    gload(RAX, x->a);
+    emitn("\x48\x85\xC0", 3);
+    if (!A->na && !B->na) {
+      if (A->blk == next) jz(blks[B->blk].label);
+      else { jnz(blks[A->blk].label); if (B->blk != next) jmp(blks[B->blk].label); }
+    } else {
+      u32 lf = new_label();
+      jz(lf);
+      emit_jump(x->aux, NONE);
+      bind(lf);
+      emit_jump(x->aux2, next);
+    }
+    break;
+  }
+  case O_RET:
+    if (x->a != NONE) valload(x->a);
+    (void)F;
+    emit_epilogue();
+    break;
+  }
+}
+
+#define BIT(set, v) ((set)[(v) >> 6] >> ((v) & 63) & 1)
+#define SETBIT(set, v) ((set)[(v) >> 6] |= 1ull << ((v) & 63))
+
+static void emit_fn(Fn *F, u32 *pids) {
+  u64 mark = arena_top;
+  u32 nb = nblks, s2[2];
+  u32 *rpo = arena_zalloc(4ull * nb), *post = arena_zalloc(4ull * nb), *stk = arena_zalloc(4ull * nb);
+  u8 *seen = arena_zalloc(nb), *it = arena_zalloc(nb);
+  u32 nr = 0, sp = 0;
+  stk[sp++] = 0;
+  seen[0] = 1;
+  while (sp) {
+    u32 b = stk[sp - 1], ns = succs(b, s2);
+    if (it[b] < ns) {
+      u32 nx = s2[ns - 1 - it[b]++];
+      if (!seen[nx]) { seen[nx] = 1; stk[sp++] = nx; }
+    } else { post[nr++] = b; sp--; }
+  }
+  for (u32 i = 0; i < nr; i++) rpo[i] = post[nr - 1 - i];
+
+  u32 *hdr = arena_zalloc(4ull * nb), *bend = arena_zalloc(4ull * nb);
+  u32 *ipos = arena_zalloc(4ull * nins + 4), *calls = arena_zalloc(4ull * nins + 4);
+  u32 ncalls = 0, p = 0, us[64];
+  for (u32 k = 0; k < nr; k++) {
+    Blk *B = &blks[rpo[k]];
+    hdr[rpo[k]] = p;
+    p += 2;
+    for (u32 i = B->first; i < B->last; i++) {
+      ipos[i] = p;
+      if (ins[i].op == O_CALL || ins[i].op == O_SYS) calls[ncalls++] = p;
+      p += 2;
+    }
+    bend[rpo[k]] = p - 2;
+  }
+
+  u32 W = (nvals + 63) / 64;
+  u64 *lin = arena_zalloc(8ull * nb * W), *lout = arena_zalloc(8ull * nb * W);
+  u64 *use = arena_zalloc(8ull * nb * W), *def = arena_zalloc(8ull * nb * W);
+  for (u32 i = 0; i < F->np; i++) { SETBIT(def, pids[i]); vals[pids[i]].live = 1; vals[pids[i]].start = vals[pids[i]].end = 0; }
+  for (u32 k = 0; k < nr; k++) {
+    u32 b = rpo[k];
+    Blk *B = &blks[b];
+    u64 *U = use + (u64)b * W, *D = def + (u64)b * W;
+    for (u32 j = 0; j < B->np; j++) {
+      Val *V = &vals[B->params[j]];
+      SETBIT(D, B->params[j]);
+      V->live = 1;
+      V->start = V->end = hdr[b];
+    }
+    for (u32 i = B->first; i < B->last; i++) {
+      u32 n = uses_of(&ins[i], us);
+      for (u32 j = 0; j < n; j++) {
+        Val *V = &vals[us[j]];
+        if (V->isconst) continue;
+        if (!BIT(D, us[j])) SETBIT(U, us[j]);
+        if (ipos[i] > V->end) V->end = ipos[i];
+      }
+      if (ins[i].dst != NONE) {
+        Val *V = &vals[ins[i].dst];
+        SETBIT(D, ins[i].dst);
+        V->live = 1;
+        V->start = V->end = ipos[i] + (ins[i].op == O_CALL || ins[i].op == O_SYS);
+      }
+    }
+  }
+  for (int changed = 1; changed;) {
+    changed = 0;
+    for (u32 k = nr; k-- > 0;) {
+      u32 b = rpo[k], ns = succs(b, s2);
+      for (u32 w = 0; w < W; w++) {
+        u64 o = 0;
+        for (u32 j = 0; j < ns; j++) o |= lin[(u64)s2[j] * W + w];
+        u64 nv = use[(u64)b * W + w] | (o & ~def[(u64)b * W + w]);
+        if (nv != lin[(u64)b * W + w]) changed = 1;
+        lin[(u64)b * W + w] = nv;
+        lout[(u64)b * W + w] = o;
+      }
+    }
+  }
+  for (u32 w = 0; w < W; w++)
+    if (lin[w]) {
+      Val *V = &vals[w * 64 + (u32)__builtin_ctzll(lin[w])];
+      fail("use_not_dominated", V->name.s - 1, V->name.s + V->name.n, "def on every path from entry");
+    }
+  for (u32 k = 0; k < nr; k++) {
+    u32 b = rpo[k];
+    for (u32 w = 0; w < W; w++) {
+      for (u64 m = lout[(u64)b * W + w]; m; m &= m - 1) { Val *V = &vals[w * 64 + (u32)__builtin_ctzll(m)]; if (bend[b] > V->end) V->end = bend[b]; }
+      for (u64 m = lin[(u64)b * W + w]; m; m &= m - 1) { Val *V = &vals[w * 64 + (u32)__builtin_ctzll(m)]; if (hdr[b] > V->end) V->end = hdr[b]; }
+    }
+  }
+
+  i64 until[16], vuntil[16];
+  for (int r = 0; r < 16; r++) until[r] = vuntil[r] = -1;
+  u32 spill = 0, csmask = 0, ci = 0;
+  u32 *order = arena_zalloc(4ull * nvals + 4), no = 0;
+  for (u32 i = 0; i < F->np; i++) order[no++] = pids[i];
+  for (u32 k = 0; k < nr; k++) {
+    Blk *B = &blks[rpo[k]];
+    for (u32 j = 0; j < B->np; j++) order[no++] = B->params[j];
+    for (u32 i = B->first; i < B->last; i++) if (ins[i].dst != NONE) order[no++] = ins[i].dst;
+  }
+  for (u32 q = 0; q < no; q++) {
+    Val *V = &vals[order[q]];
+    while (ci < ncalls && calls[ci] < V->start) ci++;
+    int touch = ci < ncalls && calls[ci] <= V->end;
+    V->reg = -1;
+    if (isvec(V->type)) {
+      if (!touch) for (int r = 8; r < 16; r++) if (vuntil[r] < (i64)V->start) { V->reg = r; vuntil[r] = V->end; break; }
+    } else {
+      if (!touch) for (int i = 0; i < 5 && V->reg < 0; i++) if (until[pool_caller[i]] < (i64)V->start) V->reg = pool_caller[i];
+      for (int i = 0; i < 5 && V->reg < 0; i++)
+        if (until[pool_callee[i]] < (i64)V->start) { V->reg = pool_callee[i]; csmask |= 1u << i; }
+      if (V->reg >= 0) until[V->reg] = V->end;
+    }
+    if (V->reg < 0) { spill += V->type == TV8 ? 32 : 8; V->off = spill; }
+  }
+  tmpg = nvals;
+  tmpv = nvals + 1;
+  vals[tmpg] = (Val){.type = TI, .reg = RAX};
+  vals[tmpv] = (Val){.type = TV8, .reg = 0};
+  u32 ncs = (u32)__builtin_popcount(csmask);
+  cur_csave = 8 * ncs;
+  cur_csmask = csmask;
+
+  F->off = out.len;
+  bind(F->label);
+  emitn("\x55\x48\x89\xE5", 4);
+  for (int i = 0; i < 5; i++) if (csmask & (1u << i)) push_r(pool_callee[i]);
+  u32 cs = 8 * ncs;
+  u32 frame = ((cs + spill + alloca_cur + 15) & ~15u) - cs;
+  if (frame) { emitn("\x48\x81\xEC", 3); emit32(frame); }
+  u8 ni = 0, nv = 0;
+  for (u32 i = 0; i < F->np; i++) if (!isvec(F->pt[i])) push_r(int_arg_regs[ni++]);
+  for (u32 i = F->np; i-- > 0;) if (!isvec(F->pt[i])) { emit8(0x58); gstore(pids[i], RAX); }
+  for (u32 i = 0; i < F->np; i++) if (isvec(F->pt[i])) vstore(pids[i], nv++);
+  for (u32 k = 0; k < nr; k++) {
+    Blk *B = &blks[rpo[k]];
+    bind(B->label);
+    u32 next = k + 1 < nr ? rpo[k + 1] : NONE;
+    for (u32 i = B->first; i < B->last; i++) emit_ins(&ins[i], next, F);
+  }
+  F->size = out.len - F->off;
+  arena_top = mark;
 }
 
 static void parse_fn(void) {
@@ -576,24 +967,16 @@ static void parse_fn(void) {
   Fn *F = &fns[f];
   if (F->defined) fail("redefined_fn", n.s, n.s + n.n, "unique fn name");
   F->defined = 1;
-  nvals = nblks = nbrefs = frame_cur = alloca_cur = 0;
-  u32 pslots[MAXP];
-  F->np = parse_params(F->pt, pslots, 1);
+  nvals = nblks = nins = nxargs = nedges = alloca_cur = 0;
+  u32 pids[MAXP];
+  F->np = parse_params(F->pt, pids, 1);
   ws();
   if (pos + 1 >= srclen || src[pos] != '-' || src[pos + 1] != '>') fail("syntax", pos, pos, "->");
   pos += 2;
   F->ret = parse_type();
   expect('{');
-  F->off = out.len;
-  bind(F->label);
-  emitn("\x55\x48\x89\xE5\x48\x81\xEC", 7);
-  u32 frame_at = out.len;
-  emit32(0);
-  for (u8 i = 0, ni = 0, nv = 0; i < F->np; i++) {
-    if (isvec(F->pt[i])) store_val(pslots[i], nv++, F->pt[i]);
-    else st(pslots[i], int_arg_regs[ni++]);
-  }
-  int term = 1, first = 1;
+  int term = 1;
+  u32 cur = NONE;
   for (;;) {
     if (accept('}')) break;
     ws();
@@ -608,45 +991,44 @@ static void parse_fn(void) {
     if (str_is(w, "br") || str_is(w, "ret") || str_is(w, "call") || str_is(w, "store") || str_is(w, "storeu")) {
       if (term) fail("unreachable", s, s, "block label before instruction");
       if (str_is(w, "br")) { parse_br(); term = 1; }
-      else if (str_is(w, "call")) parse_call(TV, s);
+      else if (str_is(w, "call")) push_ins(parse_call(TV, s));
       else if (w.n >= 5 && !memcmp(src + w.s, "store", 5)) parse_store(w);
       else {
+        Ins x = mk(O_RET, F->ret);
         ws();
         if (peek() == '%' || peek() == '-' || (peek() >= '0' && peek() <= '9')) {
           Opnd o = operand();
           need(o, F->ret);
-          load_val(isvec(o.type) ? 0 : RAX, o);
+          x.a = o.id;
         } else if (F->ret != TV) fail("type_mismatch", s, pos, tname[F->ret]);
-        emit8(0xC9); emit8(0xC3);
+        push_ins(x);
         term = 1;
       }
       continue;
     }
     if (!term) fail("missing_terminator", s, s, "br|ret before next block");
-    u32 b = blk_get(w);
-    Blk *B = &blks[b];
+    if (cur != NONE) blks[cur].last = nins;
+    cur = blk_get(w);
+    Blk *B = &blks[cur];
     if (B->defined) fail("redefined_block", w.s, w.s + w.n, "unique block label");
     B->defined = 1;
-    bind(B->label);
-    u32 bslots[MAXP];
-    B->np = peek() == '(' ? parse_params(B->pt, bslots, 0) : 0;
-    if (first && B->np) fail("entry_params", w.s, pos, "entry block without params");
+    B->np = peek() == '(' ? parse_params(B->pt, B->params, 0) : 0;
+    if (cur == 0 && B->np) fail("entry_params", w.s, pos, "entry block without params");
     expect(':');
-    for (u32 i = B->np; i-- > 0;) pop_param(bslots[i], B->pt[i]);
-    first = 0;
+    B->first = nins;
     term = 0;
   }
-  if (first) fail("empty_fn", n.s, n.s + n.n, "at least one block");
+  if (cur == NONE) fail("empty_fn", n.s, n.s + n.n, "at least one block");
   if (!term) fail("missing_terminator", pos - 1, pos, "br|ret before }");
-  put32(frame_at, (frame_cur + alloca_cur + 15) & ~15u);
+  blks[cur].last = nins;
   for (u32 i = 0; i < nblks; i++)
     if (!blks[i].defined) fail("undef_block", blks[i].name.s, blks[i].name.s + blks[i].name.n, "defined block label");
-  for (u32 i = 0; i < nbrefs; i++) {
-    Ref r = brefs[i];
-    Blk *B = &blks[r.target];
-    if (r.na != B->np || memcmp(r.at, B->pt, r.na)) fail("block_args", r.s, r.e, "args matching block params");
+  for (u32 i = 0; i < nedges; i++) {
+    Edge *E = &edges[i];
+    Blk *B = &blks[E->blk];
+    if (E->na != B->np || memcmp(E->at, B->pt, E->na)) fail("block_args", E->s, E->e, "args matching block params");
   }
-  F->size = out.len - F->off;
+  emit_fn(F, pids);
 }
 
 static void parse_soa(void) {
@@ -669,6 +1051,7 @@ static void parse_soa(void) {
     u8 t = parse_type();
     if (t != TI && t != TF && t != TF32) fail("bad_field_type", ts, pos, "i64|f64|f32");
     u64 bytes = ((u64)S->cap * elem_size(t) + 63) & ~63ull;
+    if (S->size + bytes > 0x7FFFFFFF) fail("soa_too_big", n.s, pos, "soa size < 2 GiB");
     S->fname[S->nf] = f;
     S->ft[S->nf] = t;
     S->foff[S->nf] = S->size;
@@ -708,7 +1091,7 @@ static void emit_strings(void) {
 static void finish_elf(void) {
   for (u32 i = 0; i < nfixups; i++) {
     Fixup f = fixups[i];
-    if (labels[f.label] == NOLABEL) die("internal_unbound_label", "");
+    if (labels[f.label] == NONE) die("internal_unbound_label", "");
     put32(f.at, (u32)((i32)labels[f.label] - (i32)(f.at + 4)));
   }
   put64(EHDR_SIZE + 32, out.len);
@@ -807,7 +1190,9 @@ int main(int argc, char **argv) {
   labels = arena_alloc(sizeof(u32) * (1u << 22), 64);
   vals = arena_alloc(sizeof(Val) * (1u << 20), 64);
   blks = arena_alloc(sizeof(Blk) * (1u << 18), 64);
-  brefs = arena_alloc(sizeof(Ref) * (1u << 18), 64);
+  ins = arena_alloc(sizeof(Ins) * (1u << 20), 64);
+  xargs = arena_alloc(sizeof(u32) * (1u << 21), 64);
+  edges = arena_alloc(sizeof(Edge) * (1u << 19), 64);
   fns = arena_alloc(sizeof(Fn) * (1u << 18), 64);
   crefs = arena_alloc(sizeof(Ref) * (1u << 20), 64);
   soas = arena_alloc(sizeof(Soa) * (1u << 14), 64);

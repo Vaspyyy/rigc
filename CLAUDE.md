@@ -21,7 +21,15 @@ No human reads, edits, or formats this code. Only LLMs. Optimize for: LLM token 
 - C11, zero external deps. Single file `src/rigc.c` until it hurts.
 - Memory: one 4 GiB `mmap` reserved arena (MAP_NORESERVE), bump allocation, flat arrays indexed by `u32`. Never `free()`.
 - Emit static ELF64 directly into a RAM buffer: ELF header, PT_LOAD headers, code, rodata, data. One linear fixup loop patches rel32 displacements. `write()` + `chmod +x`. No `.o`, no linker, no libc in the output.
-- Pipeline target (from slice 2): parse `.rig` (flat typed SSA) -> one analysis pass (RPO block layout, linear live ranges) -> single-pass x86-64 emit (TPDE style). No AST, no visitor classes, no LLVM.
+- Pipeline per fn: parse -> flat `Ins[]` IR (values = u32 ids, literals are const values) -> RPO block order -> positions (2 per ins) -> bitset liveness (also rejects uses not dominated by a def: `use_not_dominated`) -> interval hull per value -> linear scan -> single-pass emit. No AST, no visitor classes, no LLVM.
+- Regalloc rules:
+  - GPR scratch (never allocated): rax rcx rdx r11. Pool: rsi rdi r8 r9 r10 (only for values whose interval touches no call/syscall) + rbx r12-r15 (callee-saved, pushed in prologue if used).
+  - Vector scratch: xmm/ymm0-2. Pool: ymm8-15, only for values that touch no call (SysV has no callee-saved vector regs); else spill.
+  - Call/syscall args are always sourced from callee-saved/stack/const, so loading arg regs never clobbers a source. Call result defined at pos+1 so it does not "touch" its own call.
+  - No free reg -> spill current value to its own stack slot `[rbp - csave - off]` (slots never reused).
+  - Block args = parallel move at the branch (cycle temp: rax / ymm0; mem-mem temp: r11 / ymm1). Fn params are staged via push/pop in the prologue.
+  - int add/sub/mul/and/or/xor/cmp operate directly on allocated regs with imm32 when the constant fits. div/rem/shifts still go through rax/rcx.
+- Perf TODO (in order): fuse cmp+br (skip setcc/test), drop `mov d,a` when a dies here and can be reused, spill-furthest-end heuristic, addressing modes for load/store.
 - Goal: self-host rigc in rigc ASAP.
 
 ## Language: `.rig` = typed SSA source
@@ -69,7 +77,6 @@ CAST     = sitofp.f64(i64) fptosi.i64(f64) zext.i64(bool) fpext.f64(f32) fptrunc
 ## Vertical slices (do one at a time, each ends in a running binary)
 1. [x] Raw ELF64 hello: `_start` -> write "hello\n" -> exit(42). Binary < 2 KB.
 2. [x] Typed SSA parser + i64/f64 arithmetic, blocks, branches, calls, stack frames. `fib(35)` runs native. Add `rigc --map`.
-   - Debt: codegen is v0 stack-slot (every value in `[rbp-8*(slot+1)]`, operands via rax/rcx/xmm0/xmm1). Replace with RPO layout + linear-scan regalloc before slice 4 benchmarks.
    - Debt: `effects`/`require`/`ensure`/`perf_budget`, `mod`, imports not parsed yet.
 3. [x] Pointers, slices, `soa`, `f32x8` with VEX `vmovaps`/`vfmadd231ps`. Zero legacy SSE in objdump.
    - Debt: no i32/u32/u8/i32x8/f64x4/u8x32 yet; no f32 compares; no byte loads; slices = ptr + i64 by convention (no slice type); soa capacity is compile-time only.

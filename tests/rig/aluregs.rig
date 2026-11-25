@@ -1,0 +1,19 @@
+fn f(%a: i64, %b: i64) -> i64 {
+entry:
+  %m: i64 = mul.i64 %a, %b
+  %x: i64 = xor.i64 %m, %a
+  %n: i64 = and.i64 %x, %b
+  %o: i64 = or.i64 %n, %a
+  %s: i64 = sub.i64 %b, %o
+  %s2: i64 = sub.i64 %s, %s
+  %t: i64 = add.i64 %m, %s
+  %u: i64 = add.i64 %t, %s2
+  %w: i64 = add.i64 %u, %u
+  ret %w
+}
+
+fn main() -> i64 {
+entry:
+  %r: i64 = call f(7:i64, 3:i64)
+  ret %r
+}
