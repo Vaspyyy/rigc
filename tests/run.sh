@@ -9,10 +9,11 @@ ok() { echo "{\"test\":\"$1\",\"ok\":true}"; }
 bad() { echo "{\"test\":\"$1\",\"ok\":false,\"got\":\"$2\"}"; fail=1; }
 
 run() {
-  name=$1 want=$2
+  name=$1 want=$2 wantout=${3-}
   if ! $R "tests/rig/$name.rig" -o "$T/$name" 2>"$T/$name.err"; then bad "$name:compile" "$(cat "$T/$name.err")"; return; fi
-  "$T/$name" >/dev/null; code=$?
+  got=$("$T/$name"); code=$?
   [ "$code" = "$want" ] && ok "$name:exit" || bad "$name:exit" "$code"
+  [ -z "$wantout" ] || { [ "$got" = "$wantout" ] && ok "$name:stdout" || bad "$name:stdout" "$got"; }
 }
 
 ops() {
@@ -21,7 +22,7 @@ ops() {
   for want in "$@"; do
     echo "$dis" | grep -qE "$want" && ok "$name:op:$want" || bad "$name:op:$want" "missing"
   done
-  echo "$dis" | grep -qE '\s(addsd|subsd|mulsd|divsd|movsd|ucomisd|cvtsi2sd|cvttsd2si|movq)\s' \
+  echo "$dis" | grep -qE '\s((add|sub|mul|div)(sd|ss|ps)|movsd|movss|movaps|movups|ucomisd|cvtsi2sd|cvttsd2si|cvtss2sd|cvtsd2ss|movq|movd|broadcastss)\s' \
     && bad "$name:no_legacy_sse" "legacy SSE found" || ok "$name:no_legacy_sse"
 }
 
@@ -61,10 +62,29 @@ ops calls 'mov +r8,' 'mov +r9,' 'mov +rdi,' 'mov +rsi,' 'mov +rdx,' 'mov +rcx,' 
 run syscall 33
 ops syscall 'mov +r?ax,0x27' 'syscall'
 
-for e in undef_value type_mismatch missing_terminator call_sig block_args no_main; do err "$e"; done
+run hello 0 hello
+ops hello 'lea +rax,\[rip\+0x' 'syscall'
+
+run mmap 48
+ops mmap 'mov +r10,' 'mov +r8,' 'mov +r9,' 'mov +rax,QWORD PTR \[rcx\]' 'mov +QWORD PTR \[rcx\],rax'
+
+run soa_fma 136
+ops soa_fma 'vmovaps +ymm0,YMMWORD PTR \[rcx\]' 'vmovaps +YMMWORD PTR \[rcx\],ymm0' 'vfmadd231ps +ymm0,ymm1,ymm2' \
+  'vbroadcastss +ymm0,xmm0' 'vaddps +ymm0,ymm0,ymm1' 'vmovups +ymm0,YMMWORD PTR \[rcx\]' 'vmovups +YMMWORD PTR \[rcx\],ymm0' \
+  'vmovups +YMMWORD PTR \[rsp\],ymm0' 'vmovups +ymm0,YMMWORD PTR \[rsp\]' 'lea +rax,\[rsp\+0x' 'and +rax,0xffffffffffffffc0' \
+  'add +rax,0x40' 'vmovss +DWORD PTR \[rcx\],xmm0' 'vmovss +xmm0,DWORD PTR \[rcx\]' 'vcvtsd2ss +xmm0,xmm0,xmm0' 'vcvtss2sd +xmm0,xmm0,xmm0'
+
+run scalar_vec 40
+ops scalar_vec 'vfmadd231sd +xmm0,xmm1,xmm2' 'vfmadd231ss +xmm0,xmm1,xmm2' 'vsubss' 'vmulss' 'vdivss' 'vdivps +ymm0,ymm0,ymm1' \
+  'vmulps +ymm0,ymm0,ymm1' 'vsubps +ymm0,ymm0,ymm1'
+
+for e in undef_value type_mismatch missing_terminator call_sig block_args no_main undef_soa undef_field bad_op_type; do err "$e"; done
 
 map=$($R tests/rig/fib.rig --map)
 echo "$map" | grep -q '"name":"fib","params":\["i64"\],"ret":"i64"' && ok map:fib || bad map:fib "$map"
+
+map=$($R tests/rig/soa_fma.rig --map)
+echo "$map" | grep -q '"soa":\[{"name":"Bodies","cap":16,"size":128,"fields":\[{"name":"px","type":"f32","off":0,"bytes":64},{"name":"vx","type":"f32","off":64,"bytes":64}\]}\]' && ok map:soa || bad map:soa "$map"
 
 start=$(date +%s%N); "$T/fib"; end=$(date +%s%N)
 echo "{\"bench\":\"fib35\",\"ms\":$(( (end - start) / 1000000 ))}"

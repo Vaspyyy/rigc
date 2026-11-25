@@ -1,0 +1,82 @@
+soa Bodies[16] { px: f32, vx: f32 }
+
+fn fill(%b: ptr) -> void {
+entry:
+  %px: ptr = field Bodies.px, %b
+  %vx: ptr = field Bodies.vx, %b
+  br loop(0:i64)
+loop(%i: i64):
+  %off: i64 = mul.i64 %i, 4:i64
+  %pp: ptr = ptradd.ptr %px, %off
+  %vp: ptr = ptradd.ptr %vx, %off
+  %fd: f64 = sitofp.f64 %i
+  %f: f32 = fptrunc.f32 %fd
+  store.f32 %pp, %f
+  store.f32 %vp, 2.0:f32
+  %i2: i64 = add.i64 %i, 1:i64
+  %more: bool = lt.i64 %i2, 16:i64
+  br %more, loop(%i2), done
+done:
+  ret
+}
+
+fn step(%b: ptr, %dt: f32) -> void {
+entry:
+  %px: ptr = field Bodies.px, %b
+  %vx: ptr = field Bodies.vx, %b
+  %vdt: f32x8 = splat.f32x8 %dt
+  br loop(0:i64)
+loop(%i: i64):
+  %off: i64 = mul.i64 %i, 4:i64
+  %pp: ptr = ptradd.ptr %px, %off
+  %vp: ptr = ptradd.ptr %vx, %off
+  %p: f32x8 = load.f32x8 %pp
+  %v: f32x8 = load.f32x8 %vp
+  %n: f32x8 = fma.f32x8 %v, %vdt, %p
+  store.f32x8 %pp, %n
+  %i2: i64 = add.i64 %i, 8:i64
+  %more: bool = lt.i64 %i2, 16:i64
+  br %more, loop(%i2), done
+done:
+  ret
+}
+
+fn vsum(%b: ptr) -> f32x8 {
+entry:
+  %px: ptr = field Bodies.px, %b
+  %z: f32x8 = splat.f32x8 0.0:f32
+  br loop(0:i64, %z)
+loop(%i: i64, %acc: f32x8):
+  %off: i64 = mul.i64 %i, 4:i64
+  %pp: ptr = ptradd.ptr %px, %off
+  %p: f32x8 = loadu.f32x8 %pp
+  %acc2: f32x8 = add.f32x8 %acc, %p
+  %i2: i64 = add.i64 %i, 8:i64
+  %more: bool = lt.i64 %i2, 16:i64
+  br %more, loop(%i2, %acc2), done(%acc2)
+done(%r: f32x8):
+  ret %r
+}
+
+fn main() -> i64 {
+entry:
+  %b: ptr = alloca Bodies
+  call fill(%b)
+  call step(%b, 0.5:f32)
+  %acc: f32x8 = call vsum(%b)
+  %tmp: ptr = alloca 32:i64
+  storeu.f32x8 %tmp, %acc
+  br loop(0:i64, 0.0:f32)
+loop(%i: i64, %s: f32):
+  %off: i64 = mul.i64 %i, 4:i64
+  %q: ptr = ptradd.ptr %tmp, %off
+  %x: f32 = load.f32 %q
+  %s2: f32 = add.f32 %s, %x
+  %i2: i64 = add.i64 %i, 1:i64
+  %more: bool = lt.i64 %i2, 8:i64
+  br %more, loop(%i2, %s2), done(%s2)
+done(%t: f32):
+  %d: f64 = fpext.f64 %t
+  %r: i64 = fptosi.i64 %d
+  ret %r
+}

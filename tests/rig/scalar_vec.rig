@@ -1,0 +1,24 @@
+fn main() -> i64 {
+entry:
+  %a: f64 = fma.f64 3.0:f64, 4.0:f64, 5.0:f64
+  %b: f32 = fma.f32 2.0:f32, 3.0:f32, 1.0:f32
+  %c0: f32 = sub.f32 10.0:f32, 2.0:f32
+  %c1: f32 = mul.f32 %c0, 3.0:f32
+  %c: f32 = div.f32 %c1, 4.0:f32
+  %e8: f32x8 = splat.f32x8 8.0:f32
+  %e2: f32x8 = splat.f32x8 2.0:f32
+  %v0: f32x8 = div.f32x8 %e8, %e2
+  %e3: f32x8 = splat.f32x8 3.0:f32
+  %v1: f32x8 = mul.f32x8 %v0, %e3
+  %v: f32x8 = sub.f32x8 %v1, %e2
+  %m: ptr = alloca 32:i64
+  store.f32x8 %m, %v
+  %l7: ptr = ptradd.ptr %m, 28:i64
+  %d: f32 = load.f32 %l7
+  %bc: f32 = add.f32 %b, %c
+  %bcd: f32 = add.f32 %bc, %d
+  %x: f64 = fpext.f64 %bcd
+  %y: f64 = add.f64 %a, %x
+  %r: i64 = fptosi.i64 %y
+  ret %r
+}

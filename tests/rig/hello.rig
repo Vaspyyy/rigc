@@ -1,0 +1,9 @@
+fn main() -> i64 {
+entry:
+  %s: ptr = str "hello\n"
+  %n: i64 = syscall 1:i64, 1:i64, %s, 6:i64
+  %ok: bool = eq.i64 %n, 6:i64
+  %r: i64 = zext.i64 %ok
+  %x: i64 = sub.i64 1:i64, %r
+  ret %x
+}

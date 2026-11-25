@@ -36,33 +36,43 @@ No human reads, edits, or formats this code. Only LLMs. Optimize for: LLM token 
 - `syscall(num, a1..a6)` is a builtin. No glibc ever.
 - No build files: `rigc main.rig` follows imports.
 
-## Grammar as implemented (slice 2)
+## Grammar as implemented (slice 3)
 ```
-program  = fn*
+program  = (fn | soa)*
+soa      = "soa" NAME "[" CAP "]" "{" FIELD ":" (i64|f64|f32) ("," ...)* "}"
 fn       = "fn" NAME "(" params? ")" "->" TYPE "{" block+ "}"
 params   = "%"NAME ":" TYPE ("," ...)*
 block    = LABEL ("(" params ")")? ":" inst* term
-inst     = "%"NAME ":" TYPE "=" rhs | "call" NAME "(" args? ")"
-rhs      = OP "." TYPE opnd "," opnd | CAST "." TYPE opnd | "call" NAME "(" args? ")" | "syscall" opnd ("," opnd)*
+inst     = "%"NAME ":" TYPE "=" rhs | "call" NAME "(" args? ")" | ("store"|"storeu") "." TYPE opnd(ptr) "," opnd
+rhs      = OP "." TYPE opnd "," opnd | "fma." VT opnd "," opnd "," opnd | CAST "." TYPE opnd
+         | ("load"|"loadu") "." TYPE opnd(ptr) | "ptradd.ptr" opnd(ptr) "," opnd(i64)
+         | "call" NAME "(" args? ")" | "syscall" opnd ("," opnd)*
+         | "alloca" (LITERAL:i64 | SOANAME) | "sizeof" SOANAME | "field" SOANAME "." FIELD "," opnd(ptr) | "str" "\"...\""
 term     = "ret" opnd? | "br" target | "br" opnd "," target "," target
 target   = LABEL ("(" args ")")?
 opnd     = "%"NAME | LITERAL ":" TYPE
-TYPE     = i64 | f64 | bool | void
-OP       = add sub mul div rem and or xor shl shr sar (i64) | and or xor (bool) | add sub mul div (f64)
-         | eq ne lt le gt ge (i64, f64; eq ne also bool) -> bool
-CAST     = sitofp.f64 (i64) | fptosi.i64 (f64) | zext.i64 (bool)
+TYPE     = i64 | f64 | f32 | f32x8 | ptr | bool | void        VT = f64 | f32 | f32x8
+OP       = add sub mul div rem and or xor shl shr sar (i64) | and or xor (bool) | add sub mul div (f64 f32 f32x8)
+         | eq ne lt le gt ge (i64, f64; eq ne also bool, ptr) -> bool
+CAST     = sitofp.f64(i64) fptosi.i64(f64) zext.i64(bool) fpext.f64(f32) fptrunc.f32(f64)
+           splat.f32x8(f32) inttoptr.ptr(i64) ptrtoint.i64(ptr)
 ```
-- Values must be defined textually before use. Entry block has no params. Every block ends in `br`/`ret`; no fallthrough.
-- ABI: int args rdi rsi rdx rcx r8 r9 (max 6), f64 args xmm0-7 (max 8), return rax/xmm0. Block args passed by push/pop.
-- `main() -> i64` is required; its return value is the process exit code. Literals: `42:i64`, `0xff:i64`, `1.5:f64`, `1:bool`.
-- f64 uses VEX scalar only (`vaddsd` etc.). Tests assert zero legacy SSE.
+- Values must be defined textually before use. soa must be declared before use. Entry block has no params. Every block ends in `br`/`ret`; no fallthrough.
+- `fma.T a, b, c` = a*b + c (vfmadd231). `load/store.f32x8` = aligned `vmovaps` (32B alignment required, faults otherwise); `loadu/storeu.f32x8` = `vmovups`.
+- `alloca` is static per instruction (same address every loop iteration), 64B aligned, lives until fn returns. Max 1 GiB per fn; use mmap via `syscall 9` beyond that.
+- `soa NAME[CAP]`: field k is a 64B-aligned array at `field` offset = sum of previous fields' `round64(CAP*elem_size)`. `sizeof` = total bytes.
+- `str` = pointer to bytes in the code segment (read-only, no NUL added). Escapes: `\n \t \0 \\ \"`.
+- ABI: int/ptr/bool args rdi rsi rdx rcx r8 r9 (max 6), f64/f32/f32x8 args xmm/ymm0-7 (max 8), return rax/xmm0/ymm0. Block args via push/pop (f32x8 = 32B on stack).
+- `main() -> i64` is required; its return value is the process exit code. Literals: `42:i64`, `0xff:i64`, `1.5:f64`, `1.5:f32`, `0:ptr`, `1:bool`. No f32x8 literals: use `splat`.
+- Float/vector code is VEX only. Tests assert zero legacy SSE.
 
 ## Vertical slices (do one at a time, each ends in a running binary)
 1. [x] Raw ELF64 hello: `_start` -> write "hello\n" -> exit(42). Binary < 2 KB.
 2. [x] Typed SSA parser + i64/f64 arithmetic, blocks, branches, calls, stack frames. `fib(35)` runs native. Add `rigc --map`.
    - Debt: codegen is v0 stack-slot (every value in `[rbp-8*(slot+1)]`, operands via rax/rcx/xmm0/xmm1). Replace with RPO layout + linear-scan regalloc before slice 4 benchmarks.
    - Debt: `effects`/`require`/`ensure`/`perf_budget`, `mod`, imports not parsed yet.
-3. [ ] Pointers, slices, `soa`, `f32x8` with VEX `vmovaps`/`vfmadd231ps`. Zero legacy SSE in objdump.
+3. [x] Pointers, slices, `soa`, `f32x8` with VEX `vmovaps`/`vfmadd231ps`. Zero legacy SSE in objdump.
+   - Debt: no i32/u32/u8/i32x8/f64x4/u8x32 yet; no f32 compares; no byte loads; slices = ptr + i64 by convention (no slice type); soa capacity is compile-time only.
 4. [ ] 100k-LOC synthetic generator + per-phase timings JSON (lex, parse, check, codegen, elf) in microseconds.
 5. [ ] Stdlib: io_uring, 16-thread pinned pool (clone3, futex, sched_setaffinity), `--profile-json` via perf_event_open, SPIR-V hooks.
 
@@ -70,7 +80,7 @@ CAST     = sitofp.f64 (i64) | fptosi.i64 (f64) | zext.i64 (bool)
 - `make` -> builds `build/rigc`
 - `make test` -> runs all oracle tests
 - `build/rigc file.rig -o out` -> compile to static ELF
-- `build/rigc file.rig --map` -> one-line JSON manifest of fns (name, params, ret, addr, size)
+- `build/rigc file.rig --map` -> one-line JSON manifest of fns (name, params, ret, addr, size) and soa layouts (cap, size, field offsets/bytes)
 - Tests: `tests/rig/*.rig` (run + exit code + objdump opcodes), `tests/err/<err_code>.rig` (must fail with that code). Wire new ones into `tests/run.sh`.
 
 ## Git

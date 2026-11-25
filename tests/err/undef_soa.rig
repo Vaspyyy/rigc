@@ -1,0 +1,5 @@
+fn main() -> i64 {
+entry:
+  %p: ptr = alloca Nope
+  ret 0:i64
+}

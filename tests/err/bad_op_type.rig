@@ -1,0 +1,6 @@
+fn main() -> i64 {
+entry:
+  %p: ptr = alloca 8:i64
+  %v: i64 = loadu.i64 %p
+  ret %v
+}
