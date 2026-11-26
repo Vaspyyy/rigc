@@ -93,7 +93,7 @@ enum { C_EQ, C_NE, C_LT, C_LE, C_GT, C_GE };
 enum { K_SITOFP, K_FPTOSI, K_ZEXT, K_FPEXT, K_FPTRUNC, K_SPLAT, K_INTTOPTR, K_PTRTOINT };
 enum { KW_NONE, KW_BIN, KW_CMP, KW_CAST, KW_FMA, KW_LOAD, KW_STORE, KW_PTRADD, KW_CALL, KW_SYS, KW_ALLOCA, KW_SIZEOF, KW_FIELD, KW_STR,
        KW_BR, KW_BRP, KW_RET };
-enum { F_FUSE = 1, F_MEM = 2, F_DEAD = 4, F_UNAL = 8, F_SWAP = 16 };
+enum { F_FUSE = 1, F_MEM = 2, F_RMW = 4, F_UNAL = 8 };
 enum { VF_CONST = 1, VF_REDUCE = 2 };
 enum { PH_READ, PH_SCAN, PH_LEX, PH_PARSE, PH_ANALYZE, PH_CODEGEN, PH_LINK, PH_WRITE, NPH };
 static const char *const phname[] = {"read", "scan", "lex", "parse", "analyze", "codegen", "link", "write"};
@@ -1455,10 +1455,23 @@ static void prep(void) {
         fold_addr(x, na, nb, ni);
         if (V[x->dst].nuse == 1 && !x->pf) lep[x->dst] = ep;
         break;
-      case O_STORE:
+      case O_STORE: {
         fold_addr(x, na, nb, ni);
+        Val *S = &V[x->b];
+        if (!(S->fl & VF_CONST) && S->nuse == 1 && S->def != NONE && lep[x->b] == ep) {
+          Ins *D = &I[S->def];
+          if (D->op == O_BIN && D->dst == x->b && D->t == TI && (D->fl & F_MEM) && D->sub != B_SUB && D->sub != B_MUL && D->aux == x->a && D->aux2 == x->c &&
+              D->scale == x->scale && D->disp == x->disp) {
+            x->fl |= F_RMW;
+            x->sub = D->sub;
+            x->b = D->a;
+            D->op = O_NOP;
+            D->dst = NONE;
+          }
+        }
         ep++;
         break;
+      }
       case O_CALL:
       case O_SYS:
         ep++;
@@ -1468,6 +1481,7 @@ static void prep(void) {
         if (isvec(x->t) ? x->sub > B_DIV : (x->sub == B_DIV || x->sub == B_REM || x->sub > B_XOR)) break;
         if (fusable(x->b, ep, lep)) { do_fuse(x, x->b, 1, lep); x->b = NONE; }
         else if (x->sub != B_SUB && x->sub != B_DIV && fusable(x->a, ep, lep)) { u32 a = x->a; x->a = x->b; do_fuse(x, a, 1, lep); x->b = NONE; }
+        if ((x->fl & F_MEM) && x->t == TI) lep[x->dst] = ep;
         break;
       case O_FMA:
         if (!na || x->a == x->b || x->a == x->c || x->b == x->c) break;
@@ -2409,7 +2423,10 @@ static void emit_ins(Ins *x, u32 next) {
   case O_STORE: {
     Rm m = mem_of(x, x->a, x->c);
     Val *S = &V[x->b];
-    if (S->fl & VF_CONST) imm_store(m, S->bits, x->t != TF32);
+    if (x->fl & F_RMW) {
+      if ((S->fl & VF_CONST) && (i64)S->bits == (i32)(i64)S->bits) alu_ri(alu_dg[x->sub], m, (i32)S->bits);
+      else rx(1, alu_rm[x->sub] - 2u, greg(x->b), m);
+    } else if (S->fl & VF_CONST) imm_store(m, S->bits, x->t != TF32);
     else if (!isvec(x->t)) rx(1, 0x89, greg(x->b), m);
     else {
       u8 r = S->reg >= 0 ? (u8)S->reg : (vld(VTMP, SL(S->off), x->t), VTMP);

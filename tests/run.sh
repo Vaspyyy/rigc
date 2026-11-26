@@ -163,6 +163,11 @@ for want in 'lea +rsp,\[rsp-0x20\]' 'lea +rsp,\[rsp\+0x20\]' 'vmovups +ymm15,YMM
   echo "$d" | grep -qE "$want" && ok "fmaforms:regs0:op:$want" || bad "fmaforms:regs0:op:$want" missing
 done
 
+run edge 18
+
+run rmw 208
+ops rmw 'add +QWORD PTR \[rdi\+r10\*8\],r10' 'xor +QWORD PTR \[rdi\+r10\*8\],0x5' 'or +QWORD PTR \[rdi\+r10\*8\],rsi'
+
 run vecmem 3
 ops vecmem 'vmovaps +YMMWORD PTR \[r10\],ymm0' 'vmovups +YMMWORD PTR \[r10\+0x24\],ymm0' 'vmovaps +ymm0,YMMWORD PTR \[r10\]' \
   'vmovups +ymm1,YMMWORD PTR \[r10\+0x24\]' 'c5 fc 58 d1 +\svaddps +ymm2,ymm0,ymm1' 'vmulps +ymm2,ymm2,ymm0' 'vsubps +ymm2,ymm2,ymm1' 'vmovss +xmm0,DWORD PTR \[r10\]'

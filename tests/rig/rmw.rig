@@ -1,0 +1,42 @@
+soa R[16] { a: i64 }
+
+fn bump(%p: ptr, %k: i64) -> void {
+entry:
+  br loop(0:i64)
+loop(%i: i64):
+  %off: i64 = mul.i64 %i, 8:i64
+  %q: ptr = ptradd.ptr %p, %off
+  %v: i64 = load.i64 %q
+  %v2: i64 = add.i64 %v, %i
+  store.i64 %q, %v2
+  %w: i64 = load.i64 %q
+  %w2: i64 = xor.i64 %w, 5:i64
+  store.i64 %q, %w2
+  %u: i64 = load.i64 %q
+  %u2: i64 = or.i64 %k, %u
+  store.i64 %q, %u2
+  %i2: i64 = add.i64 %i, 1:i64
+  %more: bool = lt.i64 %i2, 16:i64
+  br %more, loop(%i2), done
+done:
+  ret
+}
+
+fn main() -> i64 {
+entry:
+  %b: ptr = alloca R
+  br zero(0:i64)
+zero(%i: i64):
+  %off: i64 = mul.i64 %i, 8:i64
+  %q: ptr = ptradd.ptr %b, %off
+  store.i64 %q, 0:i64
+  %i2: i64 = add.i64 %i, 1:i64
+  %more: bool = lt.i64 %i2, 16:i64
+  br %more, zero(%i2), go
+go:
+  call bump(%b, 64:i64)
+  call bump(%b, 128:i64)
+  %l: ptr = ptradd.ptr %b, 104:i64
+  %v: i64 = load.i64 %l
+  ret %v
+}

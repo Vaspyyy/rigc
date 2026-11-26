@@ -1,0 +1,28 @@
+soa Long_soa_name_with_many_chars[4] { field_name_longer_than_sixteen: i64, b: f32 }
+
+fn a_function_name_longer_than_sixteen_chars(%a_very_long_parameter_name_here: i64, %b: i64) -> i64 {
+entry_block_with_long_label_name:
+	%some_really_long_value_name_0123456789: i64 = add.i64 %a_very_long_parameter_name_here, %b
+  %p: ptr = alloca Long_soa_name_with_many_chars
+  %q: ptr = field Long_soa_name_with_many_chars.field_name_longer_than_sixteen, %p
+  store.i64 %q, %some_really_long_value_name_0123456789
+  %v: i64 = load.i64 %q
+  br another_quite_long_block_label(%v, 1:i64, 2:i64, 3:i64, 4:i64, 5:i64, 6:i64, 7:i64, 8:i64, 9:i64, 10:i64, 11:i64, 12:i64, 13:i64, 14:i64, 15:i64)
+another_quite_long_block_label(%x0: i64, %x1: i64, %x2: i64, %x3: i64, %x4: i64, %x5: i64, %x6: i64, %x7: i64, %x8: i64, %x9: i64, %x10: i64, %x11: i64, %x12: i64, %x13: i64, %x14: i64, %x15: i64):
+  %s1: i64 = add.i64 %x0, %x15
+  %s2: i64 = add.i64 %s1, %x7
+  %c: bool = lt.i64 %s2, 1000:i64
+  br %c, another_quite_long_block_label(%s2, %x2, %x1, %x4, %x3, %x6, %x5, %x8, %x7, %x10, %x9, %x12, %x11, %x14, %x13, %x15), done
+done:
+  ret %s2
+}
+
+fn main() -> i64 {
+entry:
+  %s: ptr = str "a(b)[c]{d} \"q\" \\ tab\t nl\n"
+  %n: i64 = syscall 1:i64, 1:i64, %s, 23:i64
+  %r: i64 = call a_function_name_longer_than_sixteen_chars(3:i64, 4:i64)
+  %o: i64 = add.i64 %r, %n
+  %m: i64 = and.i64 %o, 255:i64
+  ret %m
+}
