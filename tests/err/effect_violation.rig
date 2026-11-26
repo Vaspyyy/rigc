@@ -1,0 +1,19 @@
+fn noisy() -> i64 {
+entry:
+  %p: i64 = syscall 39:i64
+  ret %p
+}
+
+fn quiet() -> i64
+  effects [no_syscall]
+{
+entry:
+  %v: i64 = call noisy()
+  ret %v
+}
+
+fn main() -> i64 {
+entry:
+  %v: i64 = call quiet()
+  ret 0:i64
+}

@@ -110,6 +110,23 @@ fails=0
 for i in 1 2 3 4 5 6 7 8 9 10; do "$T/uring" >/dev/null; [ $? = 0 ] || fails=$((fails+1)); done
 [ "$fails" = 0 ] && ok uring:stress10 || bad uring:stress10 "$fails failures"
 
+run contracts 156
+ops contracts 'mov +rdi,0x86' 'mov +rax,0xe7'
+for t in contract_req_fail:require:safe_div contract_ens_fail:ensure:bad_abs; do
+  n=${t%%:*}; rest=${t#*:}; kind=${rest%%:*}; fn=${rest#*:}
+  $R "tests/rig/$n.rig" -o "$T/$n" 2>/dev/null
+  e=$("$T/$n" 2>&1 >/dev/null); c=$?
+  [ "$c" = 134 ] && [ "$e" = "{\"contract\":\"$kind\",\"fn\":\"$fn\",\"check\":0}" ] && ok "contract:$n" || bad "contract:$n" "exit $c $e"
+done
+$R tests/rig/contract_ens_fail.rig -o "$T/nocontracts" --no-contracts && "$T/nocontracts"; c=$?
+[ "$c" = 251 ] && ok contract:no_contracts || bad contract:no_contracts "exit $c"
+map=$($R tests/rig/contracts.rig --map)
+echo "$map" | grep -q '"name":"safe_div"[^}]*"effects":\["pure","no_syscall","no_alloc","leaf"\],"does":\[\],"require":1,"ensure":1' && ok map:effects || bad map:effects "$map"
+echo "$map" | grep -q '"name":"main"[^}]*"does":\["call"\]' && ok map:does || bad map:does "$map"
+err effect_violation
+err effect_violation_pure effect_violation
+err unknown_effect
+
 prof() {
   name=$1 want=$2
   out=$($R "tests/rig/$name.rig" -o "$T/prof_$name" --profile-json 2>&1)

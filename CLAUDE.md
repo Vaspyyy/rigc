@@ -50,7 +50,10 @@ No human reads, edits, or formats this code. Only LLMs. Optimize for: LLM token 
 program  = (import | fn | soa)*
 import   = "import" "\"" PATH "\""          (std/x.rig -> <rigc>/../std/x.rig, else relative to importing file; deduped)
 soa      = "soa" NAME "[" CAP "]" "{" FIELD ":" (i64|f64|f32) ("," ...)* "}"
-fn       = "fn" NAME "(" params? ")" "->" TYPE "{" block+ "}"
+fn       = "fn" NAME "(" params? ")" "->" TYPE clause* "{" block+ "}"
+clause   = "effects" "[" EFFECT ("," EFFECT)* "]"                 EFFECT = pure | no_syscall | no_alloc | leaf
+         | "require" "{" (inst | "check" opnd(bool))* "}"
+         | "ensure" ("(" "%"NAME ")")? "{" (inst | "check" opnd(bool))* "}"   (name binds the return value; omit for void)
 params   = "%"NAME ":" TYPE ("," ...)*
 block    = LABEL ("(" params ")")? ":" inst* term
 inst     = "%"NAME ":" TYPE "=" rhs | "call" NAME "(" args? ")" | "icall" opnd(ptr) "(" args? ")"
@@ -76,6 +79,8 @@ CAST     = sitofp.f64(i64) fptosi.i64(f64) zext.i64(bool) fpext.f64(f32) fptrunc
 - `alloca` is static per instruction (same address every loop iteration), 64B aligned, lives until fn returns. Max 1 GiB per fn; use mmap via `syscall 9` beyond that.
 - `soa NAME[CAP]`: field k is a 64B-aligned array at `field` offset = sum of previous fields' `round64(CAP*elem_size)`. `sizeof` = total bytes.
 - `load8/load32.i64` zero-extend 1/4 bytes into i64; `store8/store32.i64` write only the low 1/4 bytes (needed for u32 ring indices next to kernel-written fields). For signed i32: `shl 32` then `sar 32`.
+- Contracts: `require` runs before the entry block (can use params). `ensure` runs on every `ret` (every `ret v` becomes `br __post(v)`), can use params + the bound return value, not body values. A failed `check` writes `{"contract":"require|ensure","fn":NAME,"check":K}\n` to fd 2 and exit_group(134). K counts checks per clause from 0. `--no-contracts` compiles checks away (clause values still computed).
+- Effects (checked at compile time, transitively through direct calls): `pure` = no store/atomic write/fence/syscall/spawn/icall (loads allowed); `no_syscall` = no syscall/spawn/icall; `no_alloc` = no alloca/icall; `leaf` = no calls in this fn. Violation -> `effect_violation` at the clause. `--map` shows declared `effects`, inferred `does` (syscall, alloc, write, indirect, call) and require/ensure counts.
 - Atomics: `atomic_add` = lock xadd, `atomic_cas` = lock cmpxchg, `atomic_store` = xchg (seq_cst), `atomic_load` = mov (x86 acquire), `fence` = mfence. i64 only. Futex words are the low 32 bits of an i64 slot.
 - `icall` = indirect call through a `fnaddr` ptr. Signature is NOT checked: caller must match the target fn exactly.
 - `spawn F, top, arg, tidp` = raw `clone` (VM|FS|FILES|SIGHAND|THREAD|SYSVSEM|PARENT_SETTID|CHILD_CLEARTID). F must be `(ptr) -> void`. `top` must be 16B aligned. Child runs F(arg) then exits the thread. Kernel writes tid to `*tidp` and zeroes + futex-wakes it on exit (use for join). Returns tid or -errno.
@@ -118,6 +123,7 @@ CAST     = sitofp.f64(i64) fptosi.i64(f64) zext.i64(bool) fpext.f64(f32) fptrunc
 - `make test` -> runs all oracle tests
 - `build/rigc file.rig -o out` -> compile to static ELF
 - `make bench` -> generate 100k lines, compile 5x, print best timing, fail if >= 100 ms or binary wrong
+- `build/rigc file.rig --no-contracts` -> drop require/ensure checks
 - `build/rigc file.rig -o out --profile-json` -> compile, run `out` under perf counters, print profile JSON (stdout)
 - `build/rigc file.rig --time` -> stderr `{"us":{"read","parse","analyze","codegen","elf","write","total"},"lines","fns","ins","bytes"}`
 - Hard limits (`MAX_*` macros) fail with `{"err":"limit_exceeded","got":"<what>"}` instead of overflowing.

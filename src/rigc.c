@@ -53,7 +53,11 @@ static const u8 pool_callee[5] = {RBX, R12, R13, R14, R15};
 static const u8 pool_caller[5] = {RSI, RDI, R8, R9, R10};
 
 enum { O_BIN, O_CMP, O_CAST, O_FMA, O_LOAD, O_STORE, O_PTRADD, O_CALL, O_SYS, O_ALLOCA, O_STR, O_BR, O_BRC, O_RET,
-       O_ICALL, O_SPAWN, O_FNADDR, O_ATOM, O_FENCE };
+       O_ICALL, O_SPAWN, O_FNADDR, O_ATOM, O_FENCE, O_TRAP };
+enum { E_SYS = 1, E_ALLOC = 2, E_WRITE = 4, E_IND = 8, E_CALL = 16 };
+enum { D_PURE = 1, D_NOSYS = 2, D_NOALLOC = 4, D_LEAF = 8 };
+static const char *const decl_names[] = {"pure", "no_syscall", "no_alloc", "leaf", 0};
+static const char *const does_names[] = {"syscall", "alloc", "write", "indirect", "call", 0};
 enum { A_ADD, A_CAS, A_LOAD, A_STORE };
 static int is_call(u8 op) { return op == O_CALL || op == O_SYS || op == O_ICALL || op == O_SPAWN; }
 #define MAX_FILES 1024u
@@ -157,12 +161,12 @@ typedef struct { u32 s, n; } Str;
 typedef struct { u8 type; u32 id, s, e; } Opnd;
 typedef struct { Str name; u8 type, isconst, live; i32 reg; u64 bits; u32 off, start, end; } Val;
 typedef struct { Str name; u32 label; u8 np, pt[MAXP], defined; u32 params[MAXP], first, last; } Blk;
-typedef struct { Str name; u32 label; u8 np, pt[MAXP], ret, defined; u32 off, size; } Fn;
-typedef struct { u32 target; u8 na, at[MAXP], ret; u32 s, e; } Ref;
+typedef struct { Str name; u32 label; u8 np, pt[MAXP], ret, defined, eff_decl, eff_local, eff; u32 off, size, eff_s, eff_e, nreq, nens; } Fn;
+typedef struct { u32 target, caller; u8 na, at[MAXP], ret; u32 s, e; } Ref;
 typedef struct { u32 blk, xa, s, e; u8 na, at[MAXP]; } Edge;
 typedef struct { u8 op, t, sub, fuse; u32 dst, a, b, c, aux, aux2, xa, nx; } Ins;
 typedef struct { Str name; u32 cap; u8 nf, ft[MAXP]; Str fname[MAXP]; u64 foff[MAXP], fbytes[MAXP], size; } Soa;
-typedef struct { u32 label, s, e; } Pstr;
+typedef struct { u32 label, s, e; const char *bytes; } Pstr;
 
 static Val *vals;
 static u32 nvals, alloca_cur, cur_csave, cur_csmask;
@@ -441,7 +445,16 @@ static Opnd operand(void) {
 
 static void need(Opnd o, u8 t) { if (o.type != t) fail("type_mismatch", o.s, o.e, tname[t]); }
 static Ins mk(u8 op, u8 t) { return (Ins){.op = op, .t = t, .dst = NONE, .a = NONE, .b = NONE, .c = NONE}; }
-static void push_ins(Ins x) { limit(nins, MAX_INS, "instructions per fn"); ins[nins++] = x; }
+static u32 cur_fn;
+static u8 contracts_on = 1;
+static void push_ins(Ins x) {
+  limit(nins, MAX_INS, "instructions per fn");
+  u8 e = x.op == O_SYS || x.op == O_SPAWN ? E_SYS : x.op == O_ALLOCA ? E_ALLOC : x.op == O_CALL ? E_CALL
+       : x.op == O_ICALL ? E_SYS | E_ALLOC | E_WRITE | E_IND | E_CALL
+       : x.op == O_STORE || x.op == O_FENCE || (x.op == O_ATOM && x.sub != A_LOAD) ? E_WRITE : 0;
+  fns[cur_fn].eff_local |= e;
+  ins[nins++] = x;
+}
 static void xpush(u32 id) { limit(nxargs, MAX_XARGS, "args per fn"); xargs[nxargs++] = id; }
 
 static u8 parse_params(u8 *pt, u32 *ids, int fn_style) {
@@ -524,6 +537,7 @@ static Ins parse_call(u8 declret, u32 s, int indirect) {
   r.e = pos;
   if (!indirect) {
     limit(ncrefs, MAX_CREFS, "call sites");
+    r.caller = cur_fn;
     crefs[ncrefs++] = r;
   }
   return x;
@@ -581,7 +595,7 @@ static u32 parse_str_lit(void) {
   pos++;
   u32 l = new_label();
   limit(npstrs, MAX_PSTRS, "strings");
-  pstrs[npstrs++] = (Pstr){l, s + 1, pos - 1};
+  pstrs[npstrs++] = (Pstr){.label = l, .s = s + 1, .e = pos - 1};
   return l;
 }
 
@@ -612,7 +626,7 @@ static void parse_def(void) {
     x.b = o[1].id;
     x.c = o[2].id;
     limit(ncrefs, MAX_CREFS, "call sites");
-    crefs[ncrefs++] = (Ref){.target = x.aux, .na = 1, .at = {TP}, .ret = TV, .s = fnm.s, .e = fnm.s + fnm.n};
+    crefs[ncrefs++] = (Ref){.target = x.aux, .caller = cur_fn, .na = 1, .at = {TP}, .ret = TV, .s = fnm.s, .e = fnm.s + fnm.n};
     rt = TI;
   } else if (str_is(op, "fnaddr")) {
     x = mk(O_FNADDR, TP);
@@ -946,6 +960,17 @@ static void emit_ins(Ins *x, u32 next, Fn *F, Ins *prev) {
   case O_FENCE:
     emitn("\x0F\xAE\xF0", 3);
     break;
+  case O_TRAP:
+    movimm(RAX, 1);
+    movimm(RDI, 2);
+    emitn("\x48\x8D\x35", 3);
+    rel32(x->aux);
+    movimm(RDX, x->aux2);
+    emitn("\x0F\x05", 2);
+    movimm(RAX, 231);
+    movimm(RDI, 134);
+    emitn("\x0F\x05", 2);
+    break;
   case O_SYS:
     for (u32 j = 0; j < x->nx; j++) gload(sys_regs[j], xargs[x->xa + j]);
     emit8(0x0F); emit8(0x05);
@@ -993,6 +1018,8 @@ static void emit_ins(Ins *x, u32 next, Fn *F, Ins *prev) {
 #define BIT(set, v) ((set)[(v) >> 6] >> ((v) & 63) & 1)
 #define SETBIT(set, v) ((set)[(v) >> 6] |= 1ull << ((v) & 63))
 
+static u32 entry_blk;
+
 static void emit_fn(Fn *F, u32 *pids) {
   u64 t_start = now_ns();
   total_ins += nins;
@@ -1001,8 +1028,8 @@ static void emit_fn(Fn *F, u32 *pids) {
   u32 *rpo = arena_zalloc(4ull * nb), *post = arena_zalloc(4ull * nb), *stk = arena_zalloc(4ull * nb);
   u8 *seen = arena_zalloc(nb), *it = arena_zalloc(nb);
   u32 nr = 0, sp = 0;
-  stk[sp++] = 0;
-  seen[0] = 1;
+  stk[sp++] = entry_blk;
+  seen[entry_blk] = 1;
   while (sp) {
     u32 b = stk[sp - 1], ns = succs(b, s2);
     if (it[b] < ns) {
@@ -1031,7 +1058,7 @@ static void emit_fn(Fn *F, u32 *pids) {
   u32 *nuse = arena_zalloc(4ull * nvals + 4);
   u64 *lin = arena_zalloc(8ull * nb * W), *lout = arena_zalloc(8ull * nb * W);
   u64 *use = arena_zalloc(8ull * nb * W), *def = arena_zalloc(8ull * nb * W);
-  for (u32 i = 0; i < F->np; i++) { SETBIT(def, pids[i]); vals[pids[i]].live = 1; vals[pids[i]].start = vals[pids[i]].end = 0; }
+  for (u32 i = 0; i < F->np; i++) { SETBIT(def + (u64)entry_blk * W, pids[i]); vals[pids[i]].live = 1; vals[pids[i]].start = vals[pids[i]].end = 0; }
   for (u32 k = 0; k < nr; k++) {
     u32 b = rpo[k];
     Blk *B = &blks[b];
@@ -1074,8 +1101,8 @@ static void emit_fn(Fn *F, u32 *pids) {
     }
   }
   for (u32 w = 0; w < W; w++)
-    if (lin[w]) {
-      Val *V = &vals[w * 64 + (u32)__builtin_ctzll(lin[w])];
+    if (lin[(u64)entry_blk * W + w]) {
+      Val *V = &vals[w * 64 + (u32)__builtin_ctzll(lin[(u64)entry_blk * W + w])];
       fail("use_not_dominated", V->name.s - 1, V->name.s + V->name.n, "def on every path from entry");
     }
   for (u32 k = 0; k < nr; k++) {
@@ -1150,6 +1177,99 @@ static void emit_fn(Fn *F, u32 *pids) {
   ph[PH_CODEGEN] += now_ns() - t_alloc;
 }
 
+static u32 synth_blk(void) {
+  limit(nblks, MAX_BLKS, "blocks per fn");
+  blks[nblks] = (Blk){.label = new_label(), .defined = 1};
+  return nblks++;
+}
+static u32 mk_edge(u32 b, u8 na, u32 *args, u8 *types) {
+  Edge E = {.blk = b, .xa = nxargs, .na = na, .s = pos, .e = pos};
+  for (u8 i = 0; i < na; i++) { xpush(args[i]); E.at[i] = types[i]; }
+  limit(nedges, MAX_EDGES, "edges per fn");
+  edges[nedges] = E;
+  return nedges++;
+}
+
+static void parse_effects(Fn *F) {
+  ws();
+  F->eff_s = pos;
+  expect('[');
+  do {
+    Str e = ident("effect");
+    int k = str_idx(e, decl_names);
+    if (k < 0) fail("unknown_effect", e.s, e.s + e.n, "pure|no_syscall|no_alloc|leaf");
+    F->eff_decl |= (u8)(1 << k);
+  } while (accept(','));
+  expect(']');
+  F->eff_e = pos;
+}
+
+static u32 parse_contract(Fn *F, int ensure, u32 *pend_edge) {
+  u32 b = synth_blk(), cur = b, idx = 0;
+  blks[b].first = nins;
+  if (ensure && F->ret != TV) {
+    expect('(');
+    ws();
+    if (peek() != '%') fail("syntax", pos, pos, "%name for return value");
+    pos++;
+    Str rn = ident("return value name");
+    blks[b].np = 1;
+    blks[b].pt[0] = F->ret;
+    blks[b].params[0] = val_def(rn, F->ret);
+    expect(')');
+  }
+  expect('{');
+  for (;;) {
+    if (accept('}')) break;
+    ws();
+    if (peek() == '%') { parse_def(); continue; }
+    u32 s = pos;
+    Str w = ident("%def | check | call | }");
+    if (str_is(w, "call")) { push_ins(parse_call(TV, s, 0)); continue; }
+    if (!str_is(w, "check")) fail("syntax", w.s, w.s + w.n, "%def | check | call | }");
+    Opnd c = operand();
+    need(c, TB);
+    if (!contracts_on) continue;
+    u32 cont = synth_blk(), trap = synth_blk();
+    Ins br = mk(O_BRC, TV);
+    br.a = c.id;
+    br.aux = mk_edge(cont, 0, 0, 0);
+    br.aux2 = mk_edge(trap, 0, 0, 0);
+    push_ins(br);
+    blks[cur].last = nins;
+    char msg[512];
+    int len = snprintf(msg, sizeof msg, "{\"contract\":\"%s\",\"fn\":\"%.*s\",\"check\":%u}\n", ensure ? "ensure" : "require",
+                       (int)(F->name.n > 400 ? 400 : F->name.n), src + F->name.s, idx++);
+    char *bytes = arena_alloc((u64)len, 1);
+    memcpy(bytes, msg, (size_t)len);
+    limit(npstrs, MAX_PSTRS, "strings");
+    u32 l = new_label();
+    pstrs[npstrs++] = (Pstr){.label = l, .e = (u32)len, .bytes = bytes};
+    blks[trap].first = nins;
+    Ins t = mk(O_TRAP, TV);
+    t.aux = l;
+    t.aux2 = (u32)len;
+    push_ins(t);
+    blks[trap].last = nins;
+    blks[cont].first = nins;
+    cur = cont;
+  }
+  if (ensure) {
+    Ins r = mk(O_RET, F->ret);
+    if (F->ret != TV) r.a = blks[b].params[0];
+    push_ins(r);
+    F->nens++;
+  } else {
+    Ins j = mk(O_BR, TV);
+    j.aux = mk_edge(0, 0, 0, 0);
+    *pend_edge = j.aux;
+    push_ins(j);
+    F->nreq++;
+  }
+  blks[cur].last = nins;
+  return b;
+}
+
 static void parse_fn(void) {
   Str n = ident("fn name");
   u32 f = fn_get(n);
@@ -1165,9 +1285,26 @@ static void parse_fn(void) {
   if (pos + 1 >= srclen || src[pos] != '-' || src[pos + 1] != '>') fail("syntax", pos, pos, "->");
   pos += 2;
   F->ret = parse_type();
+  cur_fn = f;
+  entry_blk = NONE;
+  u32 post_blk = NONE, pend_edge = NONE;
+  for (;;) {
+    ws();
+    u32 hs = pos;
+    if (peek() == '{') break;
+    Str h = ident("effects | require | ensure | {");
+    if (str_is(h, "effects")) { if (F->eff_e) fail("duplicate_clause", hs, pos, "one effects clause"); parse_effects(F); }
+    else if (str_is(h, "require")) {
+      if (entry_blk != NONE) fail("duplicate_clause", hs, pos, "one require clause");
+      entry_blk = parse_contract(F, 0, &pend_edge);
+    } else if (str_is(h, "ensure")) {
+      if (post_blk != NONE) fail("duplicate_clause", hs, pos, "one ensure clause");
+      post_blk = parse_contract(F, 1, 0);
+    } else fail("syntax", h.s, h.s + h.n, "effects | require | ensure | {");
+  }
   expect('{');
   int term = 1;
-  u32 cur = NONE;
+  u32 cur = NONE, first_user = 1;
   for (;;) {
     if (accept('}')) break;
     ws();
@@ -1208,6 +1345,12 @@ static void parse_fn(void) {
           need(o, F->ret);
           x.a = o.id;
         } else if (F->ret != TV) fail("type_mismatch", s, pos, tname[F->ret]);
+        if (post_blk != NONE) {
+          u32 a1 = x.a;
+          u8 t1 = F->ret;
+          x = mk(O_BR, TV);
+          x.aux = mk_edge(post_blk, F->ret != TV, &a1, &t1);
+        }
         push_ins(x);
         term = 1;
       }
@@ -1220,7 +1363,12 @@ static void parse_fn(void) {
     if (B->defined) fail("redefined_block", w.s, w.s + w.n, "unique block label");
     B->defined = 1;
     B->np = peek() == '(' ? parse_params(B->pt, B->params, 0) : 0;
-    if (cur == 0 && B->np) fail("entry_params", w.s, pos, "entry block without params");
+    if (first_user && B->np) fail("entry_params", w.s, pos, "entry block without params");
+    if (first_user) {
+      if (entry_blk == NONE) entry_blk = cur;
+      else edges[pend_edge].blk = cur;
+      first_user = 0;
+    }
     expect(':');
     B->first = nins;
     term = 0;
@@ -1285,6 +1433,10 @@ static void elf_header(void) {
 static void emit_strings(void) {
   for (u32 i = 0; i < npstrs; i++) {
     bind(pstrs[i].label);
+    if (pstrs[i].bytes) {
+      for (u32 p = 0; p < pstrs[i].e; p++) { limit(out.len, MAX_OUT, "output bytes"); emit8((u8)pstrs[i].bytes[p]); }
+      continue;
+    }
     for (u32 p = pstrs[i].s; p < pstrs[i].e; p++) {
       char c = src[p];
       if (c == '\\') {
@@ -1330,6 +1482,23 @@ static void compile(void) {
     Fn *F = &fns[r.target];
     if (r.na != F->np || memcmp(r.at, F->pt, r.na) || r.ret != F->ret) fail("call_sig", r.s, r.e, "args/result matching fn signature");
   }
+  for (u32 i = 0; i < nfns; i++) fns[i].eff = fns[i].eff_local;
+  for (int changed = 1; changed;) {
+    changed = 0;
+    for (u32 i = 0; i < ncrefs; i++) {
+      Fn *C = &fns[crefs[i].caller], *T = &fns[crefs[i].target];
+      u8 e = C->eff | (T->eff & (E_SYS | E_ALLOC | E_WRITE | E_IND));
+      if (e != C->eff) { C->eff = e; changed = 1; }
+    }
+  }
+  for (u32 i = 0; i < nfns; i++) {
+    Fn *F = &fns[i];
+    const char *why = (F->eff_decl & D_PURE) && (F->eff & (E_WRITE | E_SYS | E_IND)) ? "pure: fn or a callee writes memory, does a syscall or an indirect call"
+                    : (F->eff_decl & D_NOSYS) && (F->eff & E_SYS) ? "no_syscall: fn or a callee does a syscall/spawn/icall"
+                    : (F->eff_decl & D_NOALLOC) && (F->eff & E_ALLOC) ? "no_alloc: fn or a callee does alloca/icall"
+                    : (F->eff_decl & D_LEAF) && (F->eff_local & E_CALL) ? "leaf: fn makes a call" : 0;
+    if (why) fail("effect_violation", F->eff_s, F->eff_e, why);
+  }
   Fn *M = 0;
   for (u32 i = 0; i < nfns; i++) if (str_is(fns[i].name, "main")) M = &fns[i];
   if (!M) fail("no_main", srclen, srclen, "fn main() -> i64");
@@ -1348,7 +1517,11 @@ static void print_map(void) {
     jstr(stdout, src + F->name.s, F->name.n);
     printf(",\"params\":[");
     for (u32 j = 0; j < F->np; j++) printf("%s\"%s\"", j ? "," : "", tname[F->pt[j]]);
-    printf("],\"ret\":\"%s\",\"addr\":%llu,\"size\":%u}", tname[F->ret], (unsigned long long)(BASE_VADDR + F->off), F->size);
+    printf("],\"ret\":\"%s\",\"addr\":%llu,\"size\":%u,\"effects\":[", tname[F->ret], (unsigned long long)(BASE_VADDR + F->off), F->size);
+    for (u32 j = 0, c = 0; decl_names[j]; j++) if (F->eff_decl & (1 << j)) printf("%s\"%s\"", c++ ? "," : "", decl_names[j]);
+    printf("],\"does\":[");
+    for (u32 j = 0, c = 0; does_names[j]; j++) if ((F->eff | (F->eff_local & E_CALL)) & (1 << j)) printf("%s\"%s\"", c++ ? "," : "", does_names[j]);
+    printf("],\"require\":%u,\"ensure\":%u}", F->nreq, F->nens);
   }
   printf("],\"soa\":[");
   for (u32 i = 0; i < nsoas; i++) {
@@ -1541,10 +1714,11 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[i], "--map")) map = 1;
     else if (!strcmp(argv[i], "--time")) timing = 1;
     else if (!strcmp(argv[i], "--profile-json")) profile = 1;
+    else if (!strcmp(argv[i], "--no-contracts")) contracts_on = 0;
     else if (argv[i][0] != '-' && !inpath) inpath = argv[i];
     else die("bad_arg", argv[i]);
   }
-  if (!inpath) die("no_input", "usage: rigc file.rig [-o out] [--map] [--time] [--profile-json]");
+  if (!inpath) die("no_input", "usage: rigc file.rig [-o out] [--map] [--time] [--profile-json] [--no-contracts]");
   init_cls();
   arena = mmap(0, ARENA_RESERVE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
   if (arena == MAP_FAILED) die("mmap_failed", "");

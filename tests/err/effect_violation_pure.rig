@@ -1,0 +1,14 @@
+fn writer(%p: ptr) -> void
+  effects [pure]
+{
+entry:
+  store.i64 %p, 1:i64
+  ret
+}
+
+fn main() -> i64 {
+entry:
+  %m: ptr = alloca 8:i64
+  call writer(%m)
+  ret 0:i64
+}

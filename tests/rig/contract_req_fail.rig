@@ -1,0 +1,16 @@
+fn safe_div(%a: i64, %b: i64) -> i64
+  require {
+    %nz: bool = ne.i64 %b, 0:i64
+    check %nz
+  }
+{
+entry:
+  %r: i64 = div.i64 %a, %b
+  ret %r
+}
+
+fn main() -> i64 {
+entry:
+  %x: i64 = call safe_div(1:i64, 0:i64)
+  ret %x
+}

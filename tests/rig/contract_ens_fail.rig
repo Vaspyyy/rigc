@@ -1,0 +1,15 @@
+fn bad_abs(%x: i64) -> i64
+  ensure(%y) {
+    %ok: bool = ge.i64 %y, 0:i64
+    check %ok
+  }
+{
+entry:
+  ret %x
+}
+
+fn main() -> i64 {
+entry:
+  %v: i64 = call bad_abs(-5:i64)
+  ret %v
+}
