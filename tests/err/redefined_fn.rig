@@ -1,0 +1,12 @@
+fn f() -> i64 {
+entry:
+  ret 0:i64
+}
+fn f() -> i64 {
+entry:
+  ret 1:i64
+}
+fn main() -> i64 {
+entry:
+  ret 0:i64
+}

@@ -1,0 +1,104 @@
+soa H[128] { a: i64 }
+
+fn fill(%p: ptr) -> void {
+entry:
+  br loop(0:i64)
+loop(%i: i64):
+  %o: i64 = mul.i64 %i, 8:i64
+  %q: ptr = ptradd.ptr %p, %o
+  %v: i64 = mul.i64 %i, 3:i64
+  store.i64 %q, %v
+  %i2: i64 = add.i64 %i, 1:i64
+  %more: bool = lt.i64 %i2, 128:i64
+  br %more, loop(%i2), done
+done:
+  ret
+}
+
+fn sum(%p: ptr, %n: i64) -> i64 {
+entry:
+  br loop(0:i64, 0:i64)
+loop(%i: i64, %acc: i64 @reduce) @unroll(4) align(32):
+  %o: i64 = mul.i64 %i, 8:i64
+  %q: ptr = ptradd.ptr %p, %o
+  %v: i64 = load.i64 %q @prefetch(l1, 256)
+  %acc2: i64 = add.i64 %acc, %v
+  %i2: i64 = add.i64 %i, 1:i64
+  %more: bool = lt.i64 %i2, %n
+  br %more, loop(%i2, %acc2), done(%acc2)
+done(%r: i64):
+  ret %r
+}
+
+fn seq(%n: i64) -> i64 {
+entry:
+  br loop(0:i64, 1:i64)
+loop(%i: i64, %x: i64) @unroll(3):
+  %m: i64 = mul.i64 %x, 3:i64
+  %x2: i64 = add.i64 %m, %i
+  %i2: i64 = add.i64 %i, 2:i64
+  %more: bool = lt.i64 %i2, %n
+  br %more, loop(%i2, %x2), done(%x2, %i)
+done(%r: i64, %last: i64):
+  %o: i64 = add.i64 %r, %last
+  ret %o
+}
+
+fn fsum(%n: i64) -> f64 {
+entry:
+  br loop(0:i64, 0.0:f64)
+loop(%i: i64, %acc: f64 @reduce) @unroll(2):
+  %x: f64 = sitofp.f64 %i
+  %acc2: f64 = fma.f64 %x, %x, %acc
+  %i2: i64 = add.i64 %i, 1:i64
+  %more: bool = lt.i64 %i2, %n
+  br %more, loop(%i2, %acc2), done(%acc2)
+done(%r: f64):
+  ret %r
+}
+
+fn prob(%x: i64) -> i64 {
+entry:
+  %c: bool = lt.i64 %x, 0:i64
+  br.prob(0.01) %c, rare, common
+rare:
+  %a: i64 = sub.i64 0:i64, %x
+  br join(%a)
+common:
+  %b: i64 = add.i64 %x, 1:i64
+  br join(%b)
+join(%r: i64):
+  ret %r
+}
+
+fn main() -> i64 {
+entry:
+  %b: ptr = alloca H
+  call fill(%b)
+  %s1: i64 = call sum(%b, 100:i64)
+  %s2: i64 = call sum(%b, 7:i64)
+  %s3: i64 = call sum(%b, 1:i64)
+  %s4: i64 = call sum(%b, 8:i64)
+  %q1: i64 = call seq(1:i64)
+  %q2: i64 = call seq(2:i64)
+  %q3: i64 = call seq(7:i64)
+  %q4: i64 = call seq(20:i64)
+  %q5: i64 = call seq(12:i64)
+  %f: f64 = call fsum(9:i64)
+  %fi: i64 = fptosi.i64 %f
+  %p1: i64 = call prob(-5:i64)
+  %p2: i64 = call prob(5:i64)
+  %t1: i64 = add.i64 %s1, %s2
+  %t2: i64 = add.i64 %t1, %s3
+  %t3: i64 = add.i64 %t2, %s4
+  %t4: i64 = add.i64 %t3, %q1
+  %t5: i64 = add.i64 %t4, %q2
+  %t6: i64 = add.i64 %t5, %q3
+  %t7: i64 = add.i64 %t6, %q4
+  %t8: i64 = add.i64 %t7, %q5
+  %t9: i64 = add.i64 %t8, %fi
+  %ta: i64 = add.i64 %t9, %p1
+  %tb: i64 = add.i64 %ta, %p2
+  %r: i64 = and.i64 %tb, 255:i64
+  ret %r
+}

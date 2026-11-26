@@ -1,0 +1,23 @@
+fn work(%n: i64) -> i64 {
+entry:
+  br loop(0:i64, 0:i64)
+loop(%i: i64, %acc: i64):
+  %a: i64 = mul.i64 %i, 3:i64
+  %b: i64 = shr.i64 %i, 2:i64
+  %c: i64 = xor.i64 %a, %b
+  %d: i64 = and.i64 %c, 1023:i64
+  %acc2: i64 = add.i64 %acc, %d
+  %i2: i64 = add.i64 %i, 1:i64
+  %more: bool = lt.i64 %i2, %n
+  br %more, loop(%i2, %acc2), done(%acc2)
+done(%r: i64):
+  ret %r
+}
+
+fn main() -> i64 {
+entry:
+  %s: i64 = call work(400000000:i64)
+  %bad: bool = ne.i64 %s, 204600000000:i64
+  %r: i64 = zext.i64 %bad
+  ret %r
+}

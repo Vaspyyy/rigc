@@ -1,0 +1,18 @@
+fn main() -> i64 {
+entry:
+  %buf: ptr = alloca 128:i64
+  %one: f32x8 = splat.f32x8 1.5:f32
+  store.f32x8 %buf, %one
+  %p1: ptr = ptradd.ptr %buf, 36:i64
+  storeu.f32x8 %p1, %one
+  %a: f32x8 = load.f32x8 %buf
+  %b: f32x8 = loadu.f32x8 %p1
+  %s: f32x8 = add.f32x8 %a, %b
+  %t: f32x8 = mul.f32x8 %s, %a
+  %u: f32x8 = sub.f32x8 %t, %b
+  store.f32x8 %buf, %u
+  %e: f32 = load.f32 %buf
+  %ed: f64 = fpext.f64 %e
+  %r: i64 = fptosi.i64 %ed
+  ret %r
+}

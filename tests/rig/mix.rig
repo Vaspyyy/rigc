@@ -1,0 +1,88 @@
+fn clampz(%x: i64) -> i64 @inline
+  effects [pure, no_syscall, no_alloc, leaf]
+  require {
+    %ok: bool = ge.i64 %x, -1000:i64
+    check %ok
+  }
+  ensure(%y) {
+    %nn: bool = ge.i64 %y, 0:i64
+    check %nn
+  }
+{
+entry:
+  %neg: bool = lt.i64 %x, 0:i64
+  br %neg, zero, same
+zero:
+  ret 0:i64
+same:
+  ret %x
+}
+
+fn twice(%x: i64) -> i64 {
+entry:
+  %r: i64 = add.i64 %x, %x
+  ret %r
+}
+
+fn bump(%p: ptr, %n: i64) -> i64
+  ensure(%s) {
+    %pos: bool = ge.i64 %s, 0:i64
+    check %pos
+  }
+{
+entry:
+  br loop(0:i64, 0:i64)
+loop(%i: i64, %acc: i64):
+  %d: i64 = sub.i64 %i, 2:i64
+  %c: i64 = call clampz(%d)
+  %old: i64 = atomic_add.i64 %p, %c
+  %acc2: i64 = add.i64 %acc, %c
+  %i2: i64 = add.i64 %i, 1:i64
+  %more: bool = lt.i64 %i2, %n
+  br %more, loop(%i2, %acc2), done(%acc2)
+done(%r: i64):
+  ret %r
+}
+
+fn sq3(%x: i64) -> i64 @inline {
+entry:
+  %a: i64 = mul.i64 %x, %x
+  %b: i64 = add.i64 %a, 3:i64
+  ret %b
+}
+
+fn sumsq(%n: i64) -> i64 {
+entry:
+  br loop(0:i64, 0:i64)
+loop(%i: i64, %acc: i64 @reduce) @unroll(3):
+  %q: i64 = call sq3(%i)
+  %acc2: i64 = add.i64 %acc, %q
+  %i2: i64 = add.i64 %i, 1:i64
+  %more: bool = lt.i64 %i2, %n
+  br %more, loop(%i2, %acc2), done(%acc2)
+done(%r: i64):
+  ret %r
+}
+
+fn main() -> i64 {
+entry:
+  %m: ptr = alloca 16:i64
+  store.i64 %m, 0:i64
+  %a: i64 = call bump(%m, 10:i64)
+  %b: i64 = call bump(%m, 1:i64)
+  %v: i64 = atomic_load.i64 %m
+  %f: ptr = fnaddr twice
+  %t: i64 = icall %f(%v)
+  %g: ptr = fnaddr clampz
+  %u: i64 = icall %g(-7:i64)
+  store8.i64 %m, 300:i64
+  %w: i64 = load8.i64 %m
+  %s1: i64 = add.i64 %a, %b
+  %s2: i64 = add.i64 %s1, %t
+  %s3: i64 = add.i64 %s2, %u
+  %s4: i64 = add.i64 %s3, %w
+  %z: i64 = call sumsq(8:i64)
+  %s5: i64 = add.i64 %s4, %z
+  %s6: i64 = and.i64 %s5, 255:i64
+  ret %s6
+}

@@ -1,0 +1,56 @@
+soa T[64] { a: i64, f: f64 }
+
+fn fill(%p: ptr) -> void {
+entry:
+  %pa: ptr = field T.a, %p
+  %pf: ptr = field T.f, %p
+  br loop(0:i64)
+loop(%i: i64):
+  %o: i64 = mul.i64 %i, 8:i64
+  %qa: ptr = ptradd.ptr %pa, %o
+  %qf: ptr = ptradd.ptr %pf, %o
+  %sq: i64 = mul.i64 %i, %i
+  store.i64 %qa, %sq
+  store.f64 %qf, 1.5:f64
+  %i2: i64 = add.i64 %i, 1:i64
+  %more: bool = lt.i64 %i2, 64:i64
+  br %more, loop(%i2), done
+done:
+  %last: ptr = ptradd.ptr %pa, 504:i64
+  store.i64 %last, 7:i64
+  ret
+}
+
+fn sum(%p: ptr, %lim: ptr) -> i64 {
+entry:
+  %pa: ptr = field T.a, %p
+  %pf: ptr = field T.f, %p
+  br loop(0:i64, 0:i64, 0.0:f64)
+loop(%i: i64, %acc: i64, %facc: f64):
+  %o: i64 = shl.i64 %i, 3:i64
+  %qa: ptr = ptradd.ptr %pa, %o
+  %qf: ptr = ptradd.ptr %pf, %o
+  %v: i64 = load.i64 %qa
+  %acc2: i64 = add.i64 %acc, %v
+  %fv: f64 = load.f64 %qf
+  %facc2: f64 = add.f64 %facc, %fv
+  %i2: i64 = add.i64 %i, 1:i64
+  %bound: i64 = load.i64 %lim
+  %more: bool = lt.i64 %i2, %bound
+  br %more, loop(%i2, %acc2, %facc2), done(%acc2, %facc2)
+done(%a: i64, %f: f64):
+  %fi: i64 = fptosi.i64 %f
+  %r: i64 = add.i64 %a, %fi
+  ret %r
+}
+
+fn main() -> i64 {
+entry:
+  %b: ptr = alloca T
+  %n: ptr = alloca 8:i64
+  store.i64 %n, 64:i64
+  call fill(%b)
+  %s: i64 = call sum(%b, %n)
+  %r: i64 = rem.i64 %s, 251:i64
+  ret %r
+}

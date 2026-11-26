@@ -1,0 +1,22 @@
+fn mix(%a: i64, %b: i64) -> i64 {
+entry:
+  %x: i64 = xor.i64 %a, %b
+  %y: i64 = mul.i64 %x, 31:i64
+  %z: i64 = add.i64 %y, %a
+  ret %z
+}
+
+fn main() -> i64 {
+entry:
+  br loop(0:i64, 0:i64)
+loop(%i: i64, %acc: i64):
+  %m: i64 = call mix(%i, 12345:i64)
+  %acc2: i64 = add.i64 %acc, %m
+  %i2: i64 = add.i64 %i, 1:i64
+  %more: bool = lt.i64 %i2, 200000000:i64
+  br %more, loop(%i2, %acc2), done(%acc2)
+done(%r: i64):
+  %bad: bool = ne.i64 %r, 639999996995035136:i64
+  %o: i64 = zext.i64 %bad
+  ret %o
+}
