@@ -229,6 +229,16 @@ for cfg in "99 1 32768" "99 4 512" "0 2 4096" "3 3 1"; do
     [ "$c" = 0 ] && ok "gen10k:hints:regs$1:t$2" || bad "gen10k:hints:regs$1:t$2" "exit $c"
   else bad "gen10k:hints:regs$1:t$2" "$(cat "$T/genh.err")"; fi
 done
+for seed in 1 2 3 4; do
+  python3 tools/cfgfuzz.py $seed 25 $([ $((seed % 2)) = 0 ] && echo hints) > "$T/cfg$seed.rig"
+  for cfg in "99 1" "0 2" "2 1" "4 3"; do
+    set -- $cfg
+    if $R "$T/cfg$seed.rig" -o "$T/cfg$seed" --regs $1 --threads $2 --chunk 2048 2>"$T/cfg$seed.err"; then
+      "$T/cfg$seed"; c=$?
+      [ "$c" = 0 ] && ok "cfgfuzz:seed$seed:regs$1:t$2" || bad "cfgfuzz:seed$seed:regs$1:t$2" "exit $c"
+    else bad "cfgfuzz:seed$seed:regs$1:t$2" "$(cat "$T/cfg$seed.err")"; fi
+  done
+done
 $R "$T/gen2.rig" -o "$T/gen2a" --threads 1 && $R "$T/gen2.rig" -o "$T/gen2b" --threads 4 && cmp -s "$T/gen2a" "$T/gen2b" && ok deterministic:threads || bad deterministic:threads "output differs by thread count"
 
 rm -f "$T/g.cache"

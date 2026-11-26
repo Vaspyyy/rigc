@@ -5,7 +5,7 @@ Every new instruction or feature ships with an oracle test in `tests/`:
 compile a tiny program -> run the emitted ELF -> assert exact exit code + stdout -> `objdump -d -M intel` and assert the exact expected opcodes.
 Never trust hand-written x86 ModR/M / REX / VEX bitfields without this. Run `make test` before every commit. All tests must pass.
 - Every `run NAME CODE` in `tests/run.sh` also recompiles with `--regs 0|1|2|3|6` x `--threads 1|3 --chunk 1` (spill paths, parallel paths) and with `--cache` cold+warm (output must be byte-identical).
-- Differential oracles: `tools/gen.py` (self-checking programs; `hints` mode adds `@inline`/`@unroll` without changing results), `tools/litcheck.py` (literal parsing vs exact rounding).
+- Self-checking oracles: `tools/gen.py` (big programs; `hints` mode adds `@inline`/`@unroll` without changing results), `tools/cfgfuzz.py SEED NFN [hints]` (random CFGs incl. irreducible loops), `tools/litcheck.py` (literal parsing vs exact rounding).
 
 ## Zero-touch invariant
 No human reads, edits, or formats this code. Only LLMs. Optimize for: LLM token efficiency, zero ambiguity, compile speed, runtime speed on the target.
