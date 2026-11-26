@@ -99,7 +99,6 @@ enum { PH_READ, PH_SCAN, PH_LEX, PH_PARSE, PH_ANALYZE, PH_CODEGEN, PH_LINK, PH_W
 static const char *const phname[] = {"read", "scan", "lex", "parse", "analyze", "codegen", "link", "write"};
 
 typedef struct { u8 *p, *end; } Rg;
-typedef struct { u64 a, b; } K16;
 typedef struct { u64 a, b; u8 kw, sub, t, rt; } OpE;
 typedef struct { u64 a, b; u32 id, gen, s, n; } Slot;
 typedef struct { u64 bits; u32 start, end, def, nuse, wt, off; u8 type, fl; i8 reg; u8 hreg; u32 hpos; } Val;
@@ -108,9 +107,13 @@ typedef struct { u32 first, last, pa, ns; u16 nn, np; u8 defined, fl, unroll, al
 typedef struct { u32 blk, xa, na, s, e; } Edge;
 typedef struct { u32 ns, nn; u64 nh, sig; u32 s, e; u8 na, ret; } FCall;
 typedef struct { u32 s, e; } FStr;
-typedef struct { u32 at, ns, nn; u64 nh, sig; u32 s, e; u8 na, ret; } CallRef;
-typedef struct { u32 at, s, e; } StrRef;
-typedef struct { u32 ns, nn; u64 nh, sig; u32 off, size, cr0, ncr, sr0, nsr, chunk; u8 np, ret; } FnRec;
+typedef struct { u64 a, b; } K16;
+typedef struct { u32 at, ns, nn; u64 nh, sig; u32 s, e; u8 na, ret; const u8 *np; } CallRef;
+typedef struct { u32 at, n; const u8 *p; } StrRef;
+typedef struct { u32 magic, len; u64 ka, kb; u32 text_len, code_len, ncr, nsr, name_off, name_len; u64 sig; u32 nins; u8 np, ret, falign, pad; } CHdr;
+typedef struct { u32 at, pos, nn, s_rel, e_rel, flags; u64 nh, sig; u8 na, ret, pad[6]; } CCr;
+typedef struct { u32 at, pos, n, pad; } CSr;
+typedef struct { u32 ns, nn; u64 nh, sig; u32 off, size, cr0, ncr, sr0, nsr, chunk, is, ie, nins; u8 np, ret, falign; K16 key; const CHdr *ce; } FnRec;
 typedef struct { u32 ns, nn; u32 cap; u8 nf, ft[MAXP]; u32 fs[MAXP], fn[MAXP]; u64 foff[MAXP], fbytes[MAXP], size; } Soa;
 typedef struct { u32 s, e, t; u8 kind, inl; } Item;
 typedef struct {
@@ -171,6 +174,7 @@ typedef struct W {
   u8 pt[MAXP];
   u32 pids[MAXP];
   u32 fname_s, fname_n;
+  K16 key;
   u32 *rpo, *rn, *lay;
   u32 nr;
   u32 frame, spill, vsave_off, alloca_off, csmask, vcsmask, spadj;
@@ -212,6 +216,12 @@ typedef struct {
   W *ws;
   u32 nthreads;
   u32 regs_gp, regs_vec, chunk_bytes, relax;
+  const char *cache_path;
+  const u8 *cache;
+  u64 cache_len, cache_live;
+  const CHdr **cht;
+  u32 cmask, cache_on;
+  K16 env;
   OpE ops[512];
 } G;
 static G g;
@@ -1847,7 +1857,7 @@ static void modrm(u8 reg, Rm m) {
   if (m.k == M_REG) { e8((u8)(0xC0 | reg << 3 | (m.base & 7))); return; }
   if (m.k == M_RIP) {
     e8((u8)(reg << 3 | 5));
-    if (m.base == -2) w->fsr[w->nfsr++] = (StrRef){coff(), w->fstrs[m.disp].s, w->fstrs[m.disp].e};
+    if (m.base == -2) w->fsr[w->nfsr++] = (StrRef){coff(), w->fstrs[m.disp].e - w->fstrs[m.disp].s, src + w->fstrs[m.disp].s};
     else *PUSH(w->pfix, w->npfix, w->cpfix) = (PoolFix){coff(), (u32)m.disp};
     e32(0);
     return;
@@ -2417,7 +2427,7 @@ static void emit_ins(Ins *x, u32 next) {
     par_move(d, s, n);
     e8(0xE8);
     FCall *fc = &w->fcalls[x->aux];
-    w->fcr[w->nfcr++] = (CallRef){coff(), fc->ns, fc->nn, fc->nh, fc->sig, fc->s, fc->e, fc->na, fc->ret};
+    w->fcr[w->nfcr++] = (CallRef){coff(), fc->ns, fc->nn, fc->nh, fc->sig, fc->s, fc->e, fc->na, fc->ret, src + fc->ns};
     e32(0);
     if (x->dst != NONE) {
       Loc dl = vloc(x->dst), sl = rloc(0, V[x->dst].type);
@@ -2664,14 +2674,16 @@ static void finish_fn(void) {
     memcpy(dst + at, &r, 4);
   }
   FnRec *F = &C->fns[C->nfns++];
-  *F = (FnRec){w->fname_s, w->fname_n, fn_hash(src + w->fname_s, w->fname_n), 0, foff, total, C->ncr, w->nfcr, C->nsr, w->nfsr, (u32)(C - g.chunks), w->np, w->ret};
+  *F = (FnRec){.ns = w->fname_s, .nn = w->fname_n, .nh = fn_hash(src + w->fname_s, w->fname_n), .off = foff, .size = total, .cr0 = C->ncr, .ncr = w->nfcr,
+               .sr0 = C->nsr, .nsr = w->nfsr, .chunk = (u32)(C - g.chunks), .is = w->item_s, .ie = w->item_e, .nins = w->nins, .np = w->np, .ret = w->ret,
+               .falign = (u8)falign, .key = w->key};
   for (u32 i = 0; i < w->np; i++) F->sig |= (u64)w->pt[i] << (4 * i);
   ci = 0;
   CallRef *cr = ra(&w->crg, sizeof(CallRef) * (u64)w->nfcr, 8);
   for (u32 i = 0; i < w->nfcr; i++) { cr[i] = w->fcr[i]; cr[i].at = foff + shift_at(cr[i].at, cut, ncut, &ci); }
   C->ncr += w->nfcr;
   ci = 0;
-  StrRef *sr = ra(&w->srg, sizeof(StrRef) * (u64)w->nfsr, 4);
+  StrRef *sr = ra(&w->srg, sizeof(StrRef) * (u64)w->nfsr, 8);
   for (u32 i = 0; i < w->nfsr; i++) { sr[i] = w->fsr[i]; sr[i].at = foff + shift_at(sr[i].at, cut, ncut, &ci); }
   C->nsr += w->nfsr;
 }
@@ -2903,6 +2915,174 @@ static void tmpl_save(Item *it) {
   g.tm_ht[h] = ++g.ntmpl;
 }
 
+static u8 *map_anon(u64 n);
+INL u64 mum(u64 a, u64 b) {
+  __uint128_t m = (__uint128_t)a * b;
+  return (u64)m ^ (u64)(m >> 64);
+}
+static K16 hash_text(const u8 *p, u32 n, K16 seed) {
+  u64 a = 0x9E3779B97F4A7C15ull ^ n ^ seed.a, b = 0xD6E8FEB86659FD93ull ^ seed.b;
+  u32 i = 0;
+  for (; i + 16 <= n; i += 16) {
+    u64 x = ld64(p + i), y = ld64(p + i + 8);
+    a = mum(a ^ x, 0xA0761D6478BD642Full ^ y) + b;
+    b = mum(b ^ y, 0xE7037ED1A0B428DBull ^ x) + a;
+  }
+  if (i < n) {
+    K16 k = key16(p + i, n - i);
+    a = mum(a ^ k.a, 0x8EBC6AF09C88C6E3ull ^ k.b) + b;
+    b = mum(b ^ k.b, 0x589965CC75374CC3ull ^ k.a) + a;
+  }
+  return (K16){mum(a, b ^ 0x1D8E4E27C47D124Full), mum(b, a ^ 0xEB44ACCAB455D165ull)};
+}
+#define CACHE_MAGIC 0x45434752u
+static const CHdr *cache_find(K16 k, u32 text_len) {
+  u32 h = (u32)k.a & g.cmask;
+  while (g.cht[h]) {
+    const CHdr *e = g.cht[h];
+    if (e->ka == k.a && e->kb == k.b && e->text_len == text_len) return e;
+    h = (h + 1) & g.cmask;
+  }
+  return 0;
+}
+static void cache_load(void) {
+  long fd = sc(SYS_open, (long)g.cache_path, 0, 0, 0, 0, 0);
+  g.cmask = 15;
+  u32 n = 0;
+  if (fd >= 0) {
+    u64 st[18];
+    if (sc(SYS_fstat, fd, (long)st, 0, 0, 0, 0) == 0 && st[6] >= 16 && st[6] < (1ull << 40)) {
+      long r = sc(SYS_mmap, 0, (long)st[6], 1, 0x8002, fd, 0);
+      if (!(r < 0 && r > -4096)) {
+        const u8 *b = (const u8 *)r;
+        if (!memcmp(b, "RIGCACHE", 8) && ld32(b + 8) == RIGC_VERSION) {
+          g.cache = b;
+          u64 off = 16;
+          while (off + sizeof(CHdr) <= st[6]) {
+            const CHdr *e = (const CHdr *)(b + off);
+            if (e->magic != CACHE_MAGIC || e->len < sizeof(CHdr) || (e->len & 7) || off + e->len > st[6]) break;
+            n++;
+            off += e->len;
+          }
+          g.cache_len = off;
+        }
+      }
+    }
+    sc(SYS_close, fd, 0, 0, 0, 0, 0);
+  }
+  while (g.cmask < 2 * n + 2) g.cmask = g.cmask * 2 + 1;
+  g.cht = (const CHdr **)map_anon(8ull * (g.cmask + 1));
+  for (u64 off = 16; off < g.cache_len;) {
+    const CHdr *e = (const CHdr *)(g.cache + off);
+    u32 h = (u32)e->ka & g.cmask;
+    while (g.cht[h] && !(g.cht[h]->ka == e->ka && g.cht[h]->kb == e->kb && g.cht[h]->text_len == e->text_len)) h = (h + 1) & g.cmask;
+    g.cht[h] = e;
+    off += e->len;
+  }
+  g.cache_on = 1;
+}
+static void fn_from_cache(const Item *it, const CHdr *h) {
+  Chunk *C = w->ch;
+  if (h->falign > 1) {
+    u32 cur = (u32)(w->code.p - C->code), pad = (0u - cur) & (h->falign - 1u);
+    u8 *q = ra(&w->code, pad, 1);
+    memset(q, 0xCC, pad);
+  }
+  const CCr *cc = (const CCr *)(h + 1);
+  const CSr *cs = (const CSr *)(cc + h->ncr);
+  const u8 *blob = (const u8 *)(cs + h->nsr), *code = (const u8 *)h + h->len - ((h->code_len + 7) & ~7u);
+  u8 *dst = ra(&w->code, (u64)h->code_len + 64, 1);
+  w->code.p = dst + h->code_len;
+  memcpy(dst, code, h->code_len);
+  u32 foff = (u32)(dst - C->code);
+  FnRec *F = &C->fns[C->nfns++];
+  *F = (FnRec){.ns = it->s + h->name_off, .nn = h->name_len, .sig = h->sig, .off = foff, .size = h->code_len, .cr0 = C->ncr, .ncr = h->ncr, .sr0 = C->nsr,
+               .nsr = h->nsr, .chunk = (u32)(C - g.chunks), .is = it->s, .ie = it->e, .nins = h->nins, .np = h->np, .ret = h->ret, .falign = h->falign,
+               .key = (K16){h->ka, h->kb}, .ce = h};
+  F->nh = fn_hash(src + F->ns, F->nn);
+  CallRef *cr = ra(&w->crg, sizeof(CallRef) * (u64)h->ncr, 8);
+  for (u32 i = 0; i < h->ncr; i++) {
+    int out = cc[i].flags & 1;
+    cr[i] = (CallRef){foff + cc[i].at, out ? F->ns : it->s + cc[i].s_rel, cc[i].nn, cc[i].nh, cc[i].sig, out ? F->ns : it->s + cc[i].s_rel,
+                      out ? F->ns + F->nn : it->s + cc[i].e_rel, cc[i].na, cc[i].ret, blob + cc[i].pos};
+  }
+  C->ncr += h->ncr;
+  StrRef *sr = ra(&w->srg, sizeof(StrRef) * (u64)h->nsr, 8);
+  for (u32 i = 0; i < h->nsr; i++) sr[i] = (StrRef){foff + cs[i].at, cs[i].n, blob + cs[i].pos};
+  C->nsr += h->nsr;
+  w->st_ins += h->nins;
+  w->st_fns++;
+}
+static u64 ent_size(const Chunk *C, const FnRec *F) {
+  u64 blob = 0;
+  for (u32 i = 0; i < F->ncr; i++) blob += C->crefs[F->cr0 + i].nn;
+  for (u32 i = 0; i < F->nsr; i++) blob += C->srefs[F->sr0 + i].n;
+  return sizeof(CHdr) + sizeof(CCr) * (u64)F->ncr + sizeof(CSr) * (u64)F->nsr + ((blob + 7) & ~7ull) + ((F->size + 7) & ~7ull);
+}
+static u8 *ent_write(u8 *o, const Chunk *C, const FnRec *F) {
+  u64 len = ent_size(C, F);
+  memset(o, 0, len);
+  CHdr *h = (CHdr *)o;
+  *h = (CHdr){CACHE_MAGIC, (u32)len, F->key.a, F->key.b, F->ie - F->is, F->size, F->ncr, F->nsr, F->ns - F->is, F->nn, F->sig, F->nins, F->np, F->ret, F->falign, 0};
+  CCr *cc = (CCr *)(h + 1);
+  CSr *cs = (CSr *)(cc + F->ncr);
+  u8 *blob = (u8 *)(cs + F->nsr);
+  u32 pos = 0;
+  for (u32 i = 0; i < F->ncr; i++) {
+    const CallRef *r = &C->crefs[F->cr0 + i];
+    int out = r->s < F->is || r->e > F->ie;
+    cc[i] = (CCr){r->at - F->off, pos, r->nn, out ? 0 : r->s - F->is, out ? 0 : r->e - F->is, (u32)out, r->nh, r->sig, r->na, r->ret, {0}};
+    memcpy(blob + pos, r->np, r->nn);
+    pos += r->nn;
+  }
+  for (u32 i = 0; i < F->nsr; i++) {
+    const StrRef *r = &C->srefs[F->sr0 + i];
+    cs[i] = (CSr){r->at - F->off, pos, r->n, 0};
+    memcpy(blob + pos, r->p, r->n);
+    pos += r->n;
+  }
+  memcpy(o + len - ((F->size + 7) & ~7u), C->code + F->off, F->size);
+  return o + len;
+}
+static void cache_save(void) {
+  u64 newb = 0, liveb = 0;
+  for (u32 c = 0; c < g.nchunks; c++)
+    for (u32 i = 0; i < g.chunks[c].nfns; i++) {
+      const FnRec *F = &g.chunks[c].fns[i];
+      if (F->ce) liveb += F->ce->len; else newb += ent_size(&g.chunks[c], F);
+    }
+  int rewrite = !g.cache || g.cache_len > 4 * (liveb + newb) + (1u << 20);
+  if (!newb && !rewrite) return;
+  u64 cap = 16 + newb + (rewrite ? liveb : 0);
+  u8 *buf = map_anon(cap + 4096), *o = buf;
+  if (rewrite) {
+    memcpy(o, "RIGCACHE", 8);
+    u32 v = RIGC_VERSION;
+    memcpy(o + 8, &v, 4);
+    o += 16;
+  }
+  for (u32 c = 0; c < g.nchunks; c++)
+    for (u32 i = 0; i < g.chunks[c].nfns; i++) {
+      const FnRec *F = &g.chunks[c].fns[i];
+      if (!F->ce) o = ent_write(o, &g.chunks[c], F);
+      else if (rewrite) { memcpy(o, F->ce, F->ce->len); o += F->ce->len; }
+    }
+  char tmp[4200];
+  const char *path = g.cache_path;
+  if (rewrite) {
+    u32 n = slen(g.cache_path);
+    if (n > 4000) return;
+    memcpy(tmp, g.cache_path, n);
+    memcpy(tmp + n, ".tmp", 5);
+    path = tmp;
+  }
+  long fd = sc(SYS_open, (long)path, rewrite ? 0x241 : 0x401, 0644, 0, 0, 0);
+  if (fd < 0) return;
+  wr((int)fd, (const char *)buf, (u64)(o - buf));
+  sc(SYS_close, fd, 0, 0, 0, 0, 0);
+  if (rewrite) sc(82, (long)tmp, (long)g.cache_path, 0, 0, 0, 0);
+}
+
 static u32 push_edge(u32 blk) {
   *PUSH(w->edges, w->nedges, w->cedges) = (Edge){.blk = blk, .xa = w->nxargs};
   return w->nedges - 1;
@@ -3081,6 +3261,14 @@ static void unroll_pass(void) {
 }
 
 static void compile_item(Item *it) {
+  if (g.cache_on) {
+    u64 t0 = __rdtsc();
+    w->key = hash_text(src + it->s, it->e - it->s, g.env);
+    const CHdr *h = cache_find(w->key, it->e - it->s);
+    if (h) fn_from_cache(it, h);
+    w->ph[PH_LEX] += __rdtsc() - t0;
+    if (h) return;
+  }
   if (it->inl) {
     const Tmpl *T = &g.tmpls[it->t];
     u64 t1 = __rdtsc();
@@ -3121,7 +3309,7 @@ static void run_chunk(Chunk *C) {
   C->fns = ra(&w->meta, sizeof(FnRec) * (u64)(nf + 1), 8);
   C->crefs = (CallRef *)(((u64)w->crg.p + 7) & ~7ull);
   w->crg.p = (u8 *)C->crefs;
-  C->srefs = (StrRef *)(((u64)w->srg.p + 3) & ~3ull);
+  C->srefs = (StrRef *)(((u64)w->srg.p + 7) & ~7ull);
   w->srg.p = (u8 *)C->srefs;
   for (u32 i = C->i0; i < C->i1; i++)
     if (g.items[i].kind == 0) compile_item(&g.items[i]);
@@ -3353,6 +3541,7 @@ int rigc_main(long *sp) {
     else if (streq(argv[i], "--time")) timing = 1;
     else if (streq(argv[i], "--lits")) lits = 1;
     else if (streq(argv[i], "--no-relax")) g.relax = 0;
+    else if (streq(argv[i], "--cache") && i + 1 < argc) g.cache_path = argv[++i];
     else if ((streq(argv[i], "--threads") || streq(argv[i], "--regs") || streq(argv[i], "--chunk")) && i + 1 < argc) {
       const char *o = argv[i++];
       if (!pint((const u8 *)argv[i], slen(argv[i]), &v) || v > 0x7FFFFFFF) die("bad_arg", argv[i]);
@@ -3360,7 +3549,7 @@ int rigc_main(long *sp) {
     } else if (argv[i][0] != '-' && !inpath) inpath = argv[i];
     else die("bad_arg", argv[i]);
   }
-  if (!inpath) die("no_input", "usage: rigc file.rig [-o out] [--map] [--time] [--threads N]");
+  if (!inpath) die("no_input", "usage: rigc file.rig [-o out] [--map] [--time] [--threads N] [--cache FILE]");
   for (u32 i = 0; i < 14 && i < regs; i++) g.regs_gp |= 1u << gp_order[i];
   g.regs_vec = regs >= 15 ? 0x7FFFu : (1u << regs) - 1;
   op_init();
@@ -3390,6 +3579,12 @@ int rigc_main(long *sp) {
         parse_item(g.items[i].s, g.items[i].e);
         if (w0.inl) tmpl_save(&g.items[i]); else g.items[i].inl = 0;
       }
+  }
+  if (g.cache_path) {
+    g.env = (K16){RIGC_VERSION ^ (u64)g.regs_gp << 32, g.regs_vec | (u64)g.relax << 32};
+    for (u32 i = 0; i < g.nitems; i++)
+      if (g.items[i].kind == 1 || g.items[i].inl) g.env = hash_text(src + g.items[i].s, g.items[i].e - g.items[i].s, g.env);
+    cache_load();
   }
   g.chunks = ra(&w0.meta, sizeof(Chunk) * ((u64)g.srclen / (g.chunk_bytes ? g.chunk_bytes : 1) + 2), 8);
   u32 acc = 0, open = 0;
@@ -3449,7 +3644,7 @@ int rigc_main(long *sp) {
     Chunk *C = &g.chunks[c];
     for (u32 i = 0; i < C->ncr; i++) {
       CallRef *r = &C->crefs[i];
-      FnRec *F = fn_lookup(fht, fmask, r->nh, src + r->ns, r->nn);
+      FnRec *F = fn_lookup(fht, fmask, r->nh, r->np, r->nn);
       if (UNLIKELY(!F)) fail("undef_fn", r->ns, r->ns + r->nn, "defined fn");
       if (UNLIKELY(r->na != F->np || r->sig != F->sig || r->ret != F->ret)) fail("call_sig", r->s, r->e, "args/result matching fn signature");
       u32 rel = (g.chunks[F->chunk].base + F->off) - (C->base + r->at + 4);
@@ -3466,7 +3661,7 @@ int rigc_main(long *sp) {
   off += 16;
   u64 sbytes = 0;
   for (u32 c = 0; c < g.nchunks; c++)
-    for (u32 i = 0; i < g.chunks[c].nsr; i++) sbytes += g.chunks[c].srefs[i].e - g.chunks[c].srefs[i].s;
+    for (u32 i = 0; i < g.chunks[c].nsr; i++) sbytes += g.chunks[c].srefs[i].n;
   u8 *sbuf = ra(&w0.tmp, sbytes + 8, 1), *so = sbuf;
   for (u32 c = 0; c < g.nchunks; c++) {
     Chunk *C = &g.chunks[c];
@@ -3474,9 +3669,9 @@ int rigc_main(long *sp) {
       StrRef *r = &C->srefs[i];
       u32 rel2 = (off + (u32)(so - sbuf)) - (C->base + r->at + 4);
       memcpy(C->code + r->at, &rel2, 4);
-      for (u32 p = r->s; p < r->e; p++) {
-        u8 ch = src[p];
-        if (ch == '\\') { ch = src[++p]; ch = ch == 'n' ? '\n' : ch == 't' ? '\t' : ch == '0' ? 0 : ch; }
+      for (u32 p = 0; p < r->n; p++) {
+        u8 ch = r->p[p];
+        if (ch == '\\') { ch = r->p[++p]; ch = ch == 'n' ? '\n' : ch == 't' ? '\t' : ch == '0' ? 0 : ch; }
         *so++ = ch;
       }
     }
@@ -3507,6 +3702,7 @@ int rigc_main(long *sp) {
     iov[n++] = (Iov){stub, 16};
     iov[n++] = (Iov){sbuf, (u64)(so - sbuf)};
     write_out(outpath, iov, n);
+    if (g.cache_on) cache_save();
   }
   u64 c5 = __rdtsc(), t_end = now_ns();
   if (timing) {

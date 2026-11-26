@@ -14,6 +14,10 @@ run() {
   got=$("$T/$name"); code=$?
   [ "$code" = "$want" ] && ok "$name:exit" || bad "$name:exit" "$code"
   [ -z "$wantout" ] || { [ "$got" = "$wantout" ] && ok "$name:stdout" || bad "$name:stdout" "$got"; }
+  rm -f "$T/$name.cache"
+  $R "tests/rig/$name.rig" -o "$T/c1_$name" --cache "$T/$name.cache" 2>/dev/null && $R "tests/rig/$name.rig" -o "$T/c2_$name" --cache "$T/$name.cache" --threads 3 --chunk 1 2>/dev/null \
+    && $R "tests/rig/$name.rig" -o "$T/c3_$name" --threads 2 --chunk 1 2>/dev/null \
+    && cmp -s "$T/$name" "$T/c1_$name" && cmp -s "$T/c3_$name" "$T/c2_$name" && ok "$name:cache" || bad "$name:cache" "cached output differs"
   for regs in 0 1 2 3 6; do
     for th in 1 3; do
       if $R "tests/rig/$name.rig" -o "$T/s_$name" --regs $regs --threads $th --chunk 1 2>"$T/s_$name.err"; then
@@ -202,6 +206,22 @@ for seed in 2 3; do
   done
 done
 $R "$T/gen2.rig" -o "$T/gen2a" --threads 1 && $R "$T/gen2.rig" -o "$T/gen2b" --threads 4 && cmp -s "$T/gen2a" "$T/gen2b" && ok deterministic:threads || bad deterministic:threads "output differs by thread count"
+
+rm -f "$T/g.cache"
+$R "$T/gen2.rig" -o "$T/gc0" && $R "$T/gen2.rig" -o "$T/gc1" --cache "$T/g.cache" && $R "$T/gen2.rig" -o "$T/gc2" --cache "$T/g.cache" --time 2>"$T/gc2.time" \
+  && cmp -s "$T/gc0" "$T/gc1" && cmp -s "$T/gc0" "$T/gc2" && grep -q '"parse":0,' "$T/gc2.time" && ok cache:warm_identical || bad cache:warm_identical "differs"
+sz1=$(wc -c < "$T/g.cache")
+sed '0,/: i64 = add.i64 /s//: i64 = sub.i64 /' "$T/gen2.rig" > "$T/gen2m.rig"
+cmp -s "$T/gen2.rig" "$T/gen2m.rig" && bad cache:edit "edit did not apply" || ok cache:edit
+$R "$T/gen2m.rig" -o "$T/gm0"; $R "$T/gen2m.rig" -o "$T/gm1" --cache "$T/g.cache" --time 2>"$T/gm1.time"
+cmp -s "$T/gm0" "$T/gm1" && ok cache:edit_identical || bad cache:edit_identical "differs"
+sz2=$(wc -c < "$T/g.cache")
+[ "$sz2" -gt "$sz1" ] && [ $((sz2 - sz1)) -lt 20000 ] && ok cache:append_small || bad cache:append_small "$sz1 $sz2"
+$R "$T/gen2.rig" -o "$T/gc3" --cache "$T/g.cache" --regs 3 && $R "$T/gen2.rig" -o "$T/gc4" --regs 3 && cmp -s "$T/gc3" "$T/gc4" && ok cache:env_regs || bad cache:env_regs "differs"
+head -c 5000 "$T/g.cache" > "$T/trunc.cache"
+$R "$T/gen2.rig" -o "$T/gc5" --cache "$T/trunc.cache" && cmp -s "$T/gc0" "$T/gc5" && ok cache:truncated_file || bad cache:truncated_file "differs"
+echo garbage > "$T/bad.cache"
+$R "$T/gen2.rig" -o "$T/gc6" --cache "$T/bad.cache" && cmp -s "$T/gc0" "$T/gc6" && $R "$T/gen2.rig" -o "$T/gc7" --cache "$T/bad.cache" && cmp -s "$T/gc0" "$T/gc7" && ok cache:garbage_file || bad cache:garbage_file "differs"
 
 start=$(date +%s%N); "$T/fib"; end=$(date +%s%N)
 echo "{\"bench\":\"fib35\",\"ms\":$(( (end - start) / 1000000 ))}"
