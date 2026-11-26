@@ -159,7 +159,7 @@ typedef struct W {
   u32 *toks;
   u32 ntok, item_s, item_e;
   Slot *ht;
-  u32 hmask, gen;
+  u32 hmask, gen, hcount;
   Val *vals;
   u32 *vns;
   Ins *ins;
@@ -761,12 +761,31 @@ INL Slot *nslot(K16 k, const u8 *p, u32 n) {
     h = (h + 1) & m;
   }
 }
+static __attribute__((noinline)) void ht_grow(void) {
+  u32 on = w->hmask + 1, nn = on * 4, gen = w->gen;
+  Slot *old = w->ht, *nt;
+  u8 *after = (u8 *)(old + on);
+  if ((u8 *)old >= w->hrg.p && after + (u64)nn * sizeof(Slot) <= w->hrg.end) nt = (Slot *)after;
+  else nt = tz((u64)nn * sizeof(Slot));
+  w->ht = nt;
+  w->hmask = nn - 1;
+  for (u32 i = 0; i < on; i++)
+    if (old[i].gen == gen) {
+      u32 h = hc((K16){old[i].a, old[i].b}) & (nn - 1);
+      while (nt[h].gen == gen) h = (h + 1) & (nn - 1);
+      nt[h] = old[i];
+    }
+}
+INL void slot_put(Slot *q, K16 k, u32 id, u32 s, u32 n) {
+  *q = (Slot){k.a, k.b, id, w->gen, s, n};
+  if (UNLIKELY(++w->hcount * 2 > w->hmask)) ht_grow();
+}
 static u32 val_def(u32 s, u32 n, u8 t) {
   K16 k = keyn(src + s, n);
   Slot *q = nslot(k, src + s, n);
   if (UNLIKELY(q->gen == w->gen)) fail("redefined_value", s, s + n, "unique SSA name");
   u32 id = val_new(t, 0, 0, s);
-  *q = (Slot){k.a, k.b, id, w->gen, s, n};
+  slot_put(q, k, id, s, n);
   return id;
 }
 static u32 blk_new(u32 ns, u32 nn) {
@@ -783,7 +802,7 @@ static u32 blk_get(u32 s, u32 n) {
   if (q->gen == w->gen) return q->id;
   if (UNLIKELY(!idok(src + s, n) || n > 65535)) fail("syntax", s, s + n, "block label");
   u32 id = blk_new(s, n);
-  *q = (Slot){k.a, k.b, id, w->gen, s, n};
+  slot_put(q, k, id, s, n);
   return id;
 }
 
@@ -1131,7 +1150,7 @@ static void parse_def(void) {
         K16 k = keyn(src + s, e - s - 1);
         Slot *q = nslot(k, src + s, e - s - 1);
         if (UNLIKELY(q->gen == w->gen)) fail("redefined_value", s, e - 1, "unique SSA name");
-        *q = (Slot){k.a, k.b, rid, w->gen, s, e - s - 1};
+        slot_put(q, k, rid, s, e - s - 1);
         w->vns[rid] = s;
         return;
       }
@@ -2765,11 +2784,9 @@ static void finish_fn(void) {
 }
 
 static void fn_arrays(u32 nt) {
-  u32 hs = 32;
-  while (hs < nt) hs <<= 1;
-  if ((u64)hs * sizeof(Slot) <= (u64)(w->hrg.end - w->hrg.p)) w->ht = (Slot *)w->hrg.p;
-  else w->ht = tz((u64)hs * sizeof(Slot));
-  w->hmask = hs - 1;
+  w->ht = (Slot *)w->hrg.p;
+  w->hmask = 127;
+  w->hcount = 0;
   w->cvals = nt + 8;
   w->vals = TA(Val, w->cvals);
   w->vns = TA(u32, w->cvals);
