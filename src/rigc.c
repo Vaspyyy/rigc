@@ -3647,7 +3647,9 @@ int rigc_main(long *sp) {
       if (g.items[i].kind == 1 || g.items[i].inl) g.env = hash_text(src + g.items[i].s, g.items[i].e - g.items[i].s, g.env);
     cache_load();
   }
-  g.chunks = ra(&w0.meta, sizeof(Chunk) * ((u64)g.srclen / (g.chunk_bytes ? g.chunk_bytes : 1) + 2), 8);
+  u64 maxch = (u64)g.srclen / (g.chunk_bytes ? g.chunk_bytes : 1) + 2;
+  if (maxch > (u64)g.nitems + 1) maxch = (u64)g.nitems + 1;
+  g.chunks = ra(&w0.meta, sizeof(Chunk) * maxch, 8);
   u32 acc = 0, open = 0;
   for (u32 i = 0; i < g.nitems; i++) {
     if (!open) { g.chunks[g.nchunks].i0 = i; open = 1; acc = 0; }

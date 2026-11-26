@@ -157,6 +157,12 @@ run fmaforms 34
 ops fmaforms 'vfmadd213ps +ymm0,ymm1,ymm2' 'vfmadd213sd +xmm0,xmm1,QWORD PTR \[rip\+0x' 'vmovups +YMMWORD PTR \[rsp\+0x20\],ymm12' \
   'vmovups +ymm12,YMMWORD PTR \[rsp\+0x20\]' 'vaddps +ymm0,ymm15,ymm0' 'vmovups +ymm15,YMMWORD PTR \[rsp\]' 'vsubsd +xmm0,xmm0,xmm1'
 
+$R tests/rig/fmaforms.rig -o "$T/fma_r0" --regs 0 && "$T/fma_r0"; [ $? = 34 ] && ok fmaforms:regs0:exit || bad fmaforms:regs0:exit "$?"
+d=$(dis "$T/fma_r0")
+for want in 'lea +rsp,\[rsp-0x20\]' 'lea +rsp,\[rsp\+0x20\]' 'vmovups +ymm15,YMMWORD PTR \[rsp' 'vfmadd231ps +ymm15,ymm[0-9]+,YMMWORD PTR \[rsp' 'vmovups +YMMWORD PTR \[rsp(\+0x[0-9a-f]+)?\],ymm15'; do
+  echo "$d" | grep -qE "$want" && ok "fmaforms:regs0:op:$want" || bad "fmaforms:regs0:op:$want" missing
+done
+
 run vecmem 3
 ops vecmem 'vmovaps +YMMWORD PTR \[r10\],ymm0' 'vmovups +YMMWORD PTR \[r10\+0x24\],ymm0' 'vmovaps +ymm0,YMMWORD PTR \[r10\]' \
   'vmovups +ymm1,YMMWORD PTR \[r10\+0x24\]' 'c5 fc 58 d1 +\svaddps +ymm2,ymm0,ymm1' 'vmulps +ymm2,ymm2,ymm0' 'vsubps +ymm2,ymm2,ymm1' 'vmovss +xmm0,DWORD PTR \[r10\]'
@@ -209,6 +215,14 @@ for seed in 2 3; do
       [ "$c" = 0 ] && ok "gen10k:seed$seed:regs$1:t$2" || bad "gen10k:seed$seed:regs$1:t$2" "exit $c"
     else bad "gen10k:seed$seed:regs$1:t$2" "$(cat "$T/gen$seed.err")"; fi
   done
+done
+python3 tools/gen.py 10000 5 hints > "$T/genh.rig"
+for cfg in "99 1 32768" "99 4 512" "0 2 4096" "3 3 1"; do
+  set -- $cfg
+  if $R "$T/genh.rig" -o "$T/genh" --regs $1 --threads $2 --chunk $3 2>"$T/genh.err"; then
+    "$T/genh"; c=$?
+    [ "$c" = 0 ] && ok "gen10k:hints:regs$1:t$2" || bad "gen10k:hints:regs$1:t$2" "exit $c"
+  else bad "gen10k:hints:regs$1:t$2" "$(cat "$T/genh.err")"; fi
 done
 $R "$T/gen2.rig" -o "$T/gen2a" --threads 1 && $R "$T/gen2.rig" -o "$T/gen2b" --threads 4 && cmp -s "$T/gen2a" "$T/gen2b" && ok deterministic:threads || bad deterministic:threads "output differs by thread count"
 

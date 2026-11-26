@@ -33,7 +33,9 @@ def apply(op, a, b):
 
 
 class Gen:
-    def __init__(self, seed):
+    def __init__(self, seed, hints=False):
+        self.hints = hints
+        self.h = random.Random(seed + 77)
         self.r = random.Random(seed)
         self.out = []
         self.lines = 0
@@ -71,7 +73,8 @@ class Gen:
         nops = self.r.randint(2, 5)
         ops = [(self.r.choice(["add", "sub", "xor", "mul", "or"]), self.r.randint(-50, 50)) for _ in range(nops)]
         self.w(f"  br {tag}(0:i64, %{start})")
-        self.w(f"{tag}(%{tag}i: i64, %{tag}acc: i64):")
+        un = f" @unroll({self.r.randint(2, 5)})" if self.hints and self.r.random() < 0.6 else ""
+        self.w(f"{tag}(%{tag}i: i64, %{tag}acc: i64){un}:")
         self.w(f"  %{tag}t0: i64 = add.i64 %{tag}acc, %{tag}i")
         for k, (op, c) in enumerate(ops):
             self.w(f"  %{tag}t{k + 1}: i64 = {op}.i64 %{tag}t{k}, {c}:i64")
@@ -89,7 +92,8 @@ class Gen:
 
     def leaf(self, k):
         name = f"L{k}"
-        self.w(f"fn {name}(%a: i64, %b: i64) -> i64 {{")
+        inl = self.h.choice(["", " @inline", " @inline(1)"]) if self.hints else ""
+        self.w(f"fn {name}(%a: i64, %b: i64) -> i64{inl} {{")
         self.w("entry:")
         body = []
         def sim(a, b):
@@ -261,4 +265,4 @@ out(%v: f32x8):
 if __name__ == "__main__":
     target = int(sys.argv[1]) if len(sys.argv) > 1 else 100000
     seed = int(sys.argv[2]) if len(sys.argv) > 2 else 1
-    sys.stdout.write(Gen(seed).run(target))
+    sys.stdout.write(Gen(seed, len(sys.argv) > 3 and sys.argv[3] == "hints").run(target))
