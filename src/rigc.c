@@ -48,7 +48,14 @@ static const u8 sys_regs[7] = {RAX, RDI, RSI, RDX, R10, R8, R9};
 static const u8 pool_callee[5] = {RBX, R12, R13, R14, R15};
 static const u8 pool_caller[5] = {RSI, RDI, R8, R9, R10};
 
-enum { O_BIN, O_CMP, O_CAST, O_FMA, O_LOAD, O_STORE, O_PTRADD, O_CALL, O_SYS, O_ALLOCA, O_STR, O_BR, O_BRC, O_RET };
+enum { O_BIN, O_CMP, O_CAST, O_FMA, O_LOAD, O_STORE, O_PTRADD, O_CALL, O_SYS, O_ALLOCA, O_STR, O_BR, O_BRC, O_RET,
+       O_ICALL, O_SPAWN, O_FNADDR, O_ATOM, O_FENCE };
+enum { A_ADD, A_CAS, A_LOAD, A_STORE };
+static int is_call(u8 op) { return op == O_CALL || op == O_SYS || op == O_ICALL || op == O_SPAWN; }
+#define MAX_FILES 1024u
+typedef struct { char path[4096]; u32 start, end; } SrcFile;
+static SrcFile *files;
+static u32 nfiles;
 
 #include <time.h>
 enum { PH_READ, PH_PARSE, PH_ANALYZE, PH_CODEGEN, PH_ELF, PH_WRITE, NPH };
@@ -105,9 +112,12 @@ static void fail(const char *code, u32 s, u32 e, const char *expected) {
   if (e < s) e = s;
   if (e == s) while (e < srclen && e - s < 40 && src[e] != ' ' && src[e] != '\n' && src[e] != '\t') e++;
   if (e > srclen) e = srclen;
-  u32 line = 1;
-  for (u32 i = 0; i < s; i++) line += src[i] == '\n';
-  fprintf(stderr, "{\"err\":\"%s\",\"span\":[%u,%u],\"line\":%u,\"expected\":", code, s, e, line);
+  u32 fi = 0, line = 1;
+  while (fi + 1 < nfiles && files[fi + 1].start <= s) fi++;
+  for (u32 i = nfiles ? files[fi].start : 0; i < s; i++) line += src[i] == '\n';
+  fprintf(stderr, "{\"err\":\"%s\",\"file\":", code);
+  if (nfiles) jstr(stderr, files[fi].path, (u32)strlen(files[fi].path)); else fputs("\"\"", stderr);
+  fprintf(stderr, ",\"span\":[%u,%u],\"line\":%u,\"expected\":", s, e, line);
   jstr(stderr, expected, (u32)strlen(expected));
   fputs(",\"got\":", stderr);
   jstr(stderr, src + s, e - s > 40 ? 40 : e - s);
@@ -484,10 +494,14 @@ static void parse_br(void) {
   push_ins(x);
 }
 
-static Ins parse_call(u8 declret, u32 s) {
-  Str n = ident("fn name");
+static Ins parse_call(u8 declret, u32 s, int indirect) {
   Ins x = mk(O_CALL, declret);
-  x.aux = fn_get(n);
+  if (indirect) {
+    Opnd f = operand();
+    need(f, TP);
+    x.op = O_ICALL;
+    x.a = f.id;
+  } else x.aux = fn_get(ident("fn name"));
   x.xa = nxargs;
   Ref r = {.target = x.aux, .ret = declret, .s = s};
   u8 ni = 0, nv = 0;
@@ -504,8 +518,10 @@ static Ins parse_call(u8 declret, u32 s) {
   }
   x.nx = r.na;
   r.e = pos;
-  limit(ncrefs, MAX_CREFS, "call sites");
-  crefs[ncrefs++] = r;
+  if (!indirect) {
+    limit(ncrefs, MAX_CREFS, "call sites");
+    crefs[ncrefs++] = r;
+  }
   return x;
 }
 
@@ -569,10 +585,26 @@ static void parse_def(void) {
   u8 rt;
   int is_const = 0;
   u64 const_bits = 0;
-  if (str_is(op, "call")) {
-    x = parse_call(t, s);
+  if (str_is(op, "call") || str_is(op, "icall")) {
+    x = parse_call(t, s, str_is(op, "icall"));
     rt = t;
     if (t == TV) fail("type_mismatch", s, te, "non-void result; use bare call for void");
+  } else if (str_is(op, "spawn")) {
+    Str fnm = ident("fn name");
+    x = mk(O_SPAWN, TI);
+    x.aux = fn_get(fnm);
+    Opnd o[3];
+    for (int k = 0; k < 3; k++) { expect(','); o[k] = operand(); need(o[k], TP); }
+    x.a = o[0].id;
+    x.b = o[1].id;
+    x.c = o[2].id;
+    limit(ncrefs, MAX_CREFS, "call sites");
+    crefs[ncrefs++] = (Ref){.target = x.aux, .na = 1, .at = {TP}, .ret = TV, .s = fnm.s, .e = fnm.s + fnm.n};
+    rt = TI;
+  } else if (str_is(op, "fnaddr")) {
+    x = mk(O_FNADDR, TP);
+    x.aux = fn_get(ident("fn name"));
+    rt = TP;
   } else if (str_is(op, "syscall")) {
     x = mk(O_SYS, TI);
     x.xa = nxargs;
@@ -629,7 +661,16 @@ static void parse_def(void) {
     while (casts[ci].name && !str_is(op, casts[ci].name)) ci++;
     x.t = sfx;
     x.a = a.id;
-    if (casts[ci].name) {
+    int ai = str_is(op, "atomic_add") ? A_ADD : str_is(op, "atomic_cas") ? A_CAS : str_is(op, "atomic_load") ? A_LOAD : -1;
+    if (ai >= 0) {
+      if (sfx != TI) fail("bad_op_type", op.s, pos, "atomic ops are i64 only");
+      need(a, TP);
+      x.op = O_ATOM;
+      x.sub = (u8)ai;
+      if (ai != A_LOAD) { expect(','); Opnd b = operand(); need(b, TI); x.b = b.id; }
+      if (ai == A_CAS) { expect(','); Opnd c = operand(); need(c, TI); x.c = c.id; }
+      rt = TI;
+    } else if (casts[ci].name) {
       if (sfx != casts[ci].to) fail("bad_op_type", op.s, pos, tname[casts[ci].to]);
       need(a, casts[ci].from);
       x.op = O_CAST;
@@ -696,7 +737,7 @@ static u32 uses_of(Ins *x, u32 *o) {
   if (x->a != NONE) o[n++] = x->a;
   if (x->b != NONE) o[n++] = x->b;
   if (x->c != NONE) o[n++] = x->c;
-  if (x->op == O_CALL || x->op == O_SYS) for (u32 j = 0; j < x->nx; j++) o[n++] = xargs[x->xa + j];
+  if (x->op == O_CALL || x->op == O_SYS || x->op == O_ICALL) for (u32 j = 0; j < x->nx; j++) o[n++] = xargs[x->xa + j];
   if (x->op == O_BR || x->op == O_BRC) {
     Edge *E = &edges[x->aux];
     for (u32 j = 0; j < E->na; j++) o[n++] = xargs[E->xa + j];
@@ -845,6 +886,48 @@ static void emit_ins(Ins *x, u32 next, Fn *F, Ins *prev) {
     if (x->dst != NONE) valstore(x->dst);
     break;
   }
+  case O_ICALL: {
+    u8 ni = 0, nv = 0;
+    for (u32 j = 0; j < x->nx; j++) {
+      u32 v = xargs[x->xa + j];
+      if (isvec(vals[v].type)) vload(nv++, v); else gload(int_arg_regs[ni++], v);
+    }
+    gload(R11, x->a);
+    emitn("\x41\xFF\xD3", 3);
+    if (x->dst != NONE) valstore(x->dst);
+    break;
+  }
+  case O_SPAWN:
+    gload(RSI, x->a);
+    emitn("\x48\x83\xEE\x10\x48\x8D\x05", 7);
+    rel32(fns[x->aux].label);
+    emitn("\x48\x89\x06", 3);
+    gload(RAX, x->b);
+    emitn("\x48\x89\x46\x08", 4);
+    gload(R10, x->c);
+    mov_rr(RDX, R10);
+    movimm(RDI, 0x350F00);
+    movimm(RAX, 56);
+    emitn("\x0F\x05\x48\x85\xC0\x75\x0F", 7);
+    emitn("\x31\xED\x58\x5F\xFF\xD0\xB8\x3C\x00\x00\x00\x31\xFF\x0F\x05", 15);
+    gstore(x->dst, RAX);
+    break;
+  case O_FNADDR:
+    emitn("\x48\x8D\x05", 3);
+    rel32(fns[x->aux].label);
+    gstore(x->dst, RAX);
+    break;
+  case O_ATOM:
+    gload(RCX, x->a);
+    if (x->sub == A_ADD) { gload(RAX, x->b); emitn("\xF0\x48\x0F\xC1\x01", 5); }
+    else if (x->sub == A_CAS) { gload(RDX, x->c); gload(RAX, x->b); emitn("\xF0\x48\x0F\xB1\x11", 5); }
+    else if (x->sub == A_LOAD) emitn("\x48\x8B\x01", 3);
+    else { gload(RAX, x->b); emitn("\x48\x87\x01", 3); break; }
+    gstore(x->dst, RAX);
+    break;
+  case O_FENCE:
+    emitn("\x0F\xAE\xF0", 3);
+    break;
   case O_SYS:
     for (u32 j = 0; j < x->nx; j++) gload(sys_regs[j], xargs[x->xa + j]);
     emit8(0x0F); emit8(0x05);
@@ -920,7 +1003,7 @@ static void emit_fn(Fn *F, u32 *pids) {
     p += 2;
     for (u32 i = B->first; i < B->last; i++) {
       ipos[i] = p;
-      if (ins[i].op == O_CALL || ins[i].op == O_SYS) calls[ncalls++] = p;
+      if (is_call(ins[i].op)) calls[ncalls++] = p;
       p += 2;
     }
     bend[rpo[k]] = p - 2;
@@ -954,7 +1037,7 @@ static void emit_fn(Fn *F, u32 *pids) {
         Val *V = &vals[ins[i].dst];
         SETBIT(D, ins[i].dst);
         V->live = 1;
-        V->start = V->end = ipos[i] + (ins[i].op == O_CALL || ins[i].op == O_SYS);
+        V->start = V->end = ipos[i] + is_call(ins[i].op);
       }
     }
   }
@@ -1078,10 +1161,26 @@ static void parse_fn(void) {
       continue;
     }
     Str w = ident("instruction or block label");
-    if (str_is(w, "br") || str_is(w, "ret") || str_is(w, "call") || str_is(w, "store") || str_is(w, "storeu")) {
+    if (str_is(w, "br") || str_is(w, "ret") || str_is(w, "call") || str_is(w, "icall") || str_is(w, "store") ||
+        str_is(w, "storeu") || str_is(w, "atomic_store") || str_is(w, "fence")) {
       if (term) fail("unreachable", s, s, "block label before instruction");
       if (str_is(w, "br")) { parse_br(); term = 1; }
-      else if (str_is(w, "call")) push_ins(parse_call(TV, s));
+      else if (str_is(w, "call") || str_is(w, "icall")) push_ins(parse_call(TV, s, str_is(w, "icall")));
+      else if (str_is(w, "fence")) push_ins(mk(O_FENCE, TV));
+      else if (str_is(w, "atomic_store")) {
+        expect('.');
+        if (parse_type() != TI) fail("bad_op_type", w.s, pos, "atomic_store.i64");
+        Opnd p = operand();
+        need(p, TP);
+        expect(',');
+        Opnd v = operand();
+        need(v, TI);
+        Ins x = mk(O_ATOM, TI);
+        x.sub = A_STORE;
+        x.a = p.id;
+        x.b = v.id;
+        push_ins(x);
+      }
       else if (w.n >= 5 && !memcmp(src + w.s, "store", 5)) parse_store(w);
       else {
         Ins x = mk(O_RET, F->ret);
@@ -1194,10 +1293,17 @@ static void compile(void) {
   for (;;) {
     ws();
     if (pos >= srclen) break;
-    Str w = ident("fn|soa");
+    Str w = ident("fn|soa|import");
     if (str_is(w, "fn")) parse_fn();
+    else if (str_is(w, "import")) {
+      ws();
+      if (peek() != '"') fail("syntax", pos, pos, "\"path\"");
+      pos++;
+      while (pos < srclen && src[pos] != '"' && src[pos] != '\n') pos++;
+      expect('"');
+    }
     else if (str_is(w, "soa")) parse_soa();
-    else fail("syntax", w.s, w.s + w.n, "fn|soa");
+    else fail("syntax", w.s, w.s + w.n, "fn|soa|import");
   }
   for (u32 i = 0; i < nfns; i++)
     if (!fns[i].defined) fail("undef_fn", fns[i].name.s, fns[i].name.s + fns[i].name.n, "defined fn");
@@ -1212,7 +1318,7 @@ static void compile(void) {
   if (M->np || M->ret != TI) fail("main_sig", M->name.s, M->name.s + 4, "fn main() -> i64");
   put64(24, BASE_VADDR + out.len);
   call_l(M->label);
-  emitn("\x48\x89\xC7\xB8\x3C\x00\x00\x00\x0F\x05", 10);
+  emitn("\x48\x89\xC7\xB8\xE7\x00\x00\x00\x0F\x05", 10);
   emit_strings();
 }
 
@@ -1239,12 +1345,18 @@ static void print_map(void) {
   printf("]}\n");
 }
 
-static void read_file(const char *path) {
+static char std_dir[8192];
+
+static void load_file(const char *path) {
+  for (u32 i = 0; i < nfiles; i++) if (!strcmp(files[i].path, path)) return;
+  limit(nfiles, MAX_FILES, "files");
   int fd = open(path, O_RDONLY);
   if (fd < 0) die("open_failed", path);
   struct stat sb;
   fstat(fd, &sb);
-  char *b = arena_alloc((u64)sb.st_size + 1, 64);
+  char *b = arena_alloc((u64)sb.st_size + 1, 1);
+  if (!nfiles) src = b;
+  if (b != src + srclen) die("internal_src_not_contiguous", path);
   ssize_t got = 0;
   while (got < sb.st_size) {
     ssize_t r = read(fd, b + got, (size_t)(sb.st_size - got));
@@ -1252,9 +1364,54 @@ static void read_file(const char *path) {
     got += r;
   }
   close(fd);
-  b[sb.st_size] = 0;
-  src = b;
-  srclen = (u32)sb.st_size;
+  b[sb.st_size] = '\n';
+  SrcFile *F = &files[nfiles++];
+  snprintf(F->path, sizeof F->path, "%s", path);
+  F->start = srclen;
+  F->end = srclen + (u32)sb.st_size;
+  srclen = F->end + 1;
+}
+
+static void scan_imports(u32 fi) {
+  char dir[4096], rel[4096], full[16384], real[4096];
+  snprintf(dir, sizeof dir, "%s", files[fi].path);
+  char *slash = strrchr(dir, '/');
+  if (slash) *slash = 0;
+  u32 p = files[fi].start, end = files[fi].end;
+  while (p < end) {
+    while (p < end && (src[p] == ' ' || src[p] == '\t')) p++;
+    if (p + 7 < end && !memcmp(src + p, "import", 6) && (src[p + 6] == ' ' || src[p + 6] == '\t')) {
+      p += 6;
+      while (p < end && (src[p] == ' ' || src[p] == '\t')) p++;
+      if (p < end && src[p] == '"') {
+        u32 q = ++p, n = 0;
+        while (p < end && src[p] != '"' && src[p] != '\n' && n + 1 < sizeof rel) rel[n++] = src[p++];
+        rel[n] = 0;
+        if (!strncmp(rel, "std/", 4)) snprintf(full, sizeof full, "%s/%s", std_dir, rel + 4);
+        else snprintf(full, sizeof full, "%s/%s", dir, rel);
+        if (!realpath(full, real)) fail("import_not_found", q, p, "existing .rig file (std/... or relative path)");
+        load_file(real);
+      }
+    }
+    while (p < end && src[p] != '\n') p++;
+    p++;
+  }
+}
+
+static void load_sources(const char *path) {
+  char real[4096], exe[4096];
+  ssize_t n = readlink("/proc/self/exe", exe, sizeof exe - 1);
+  if (n > 0) {
+    exe[n] = 0;
+    char *slash = strrchr(exe, '/');
+    if (slash) *slash = 0;
+    snprintf(std_dir, sizeof std_dir, "%s/../std", exe);
+  }
+  if (!realpath(path, real)) die("open_failed", path);
+  load_file(real);
+  for (u32 i = 0; i < nfiles; i++) scan_imports(i);
+  char *z = arena_alloc(1, 1);
+  *z = 0;
 }
 
 static void write_file(const char *path) {
@@ -1279,8 +1436,9 @@ int main(int argc, char **argv) {
   init_cls();
   arena = mmap(0, ARENA_RESERVE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
   if (arena == MAP_FAILED) die("mmap_failed", "");
+  files = arena_alloc(sizeof(SrcFile) * MAX_FILES, 64);
   u64 t0 = now_ns();
-  read_file(inpath);
+  load_sources(inpath);
   ph[PH_READ] = now_ns() - t0;
   out.b = arena_alloc(MAX_OUT, 64);
   fixups = arena_alloc(sizeof(Fixup) * MAX_FIXUPS, 64);

@@ -27,9 +27,9 @@ ops() {
 }
 
 err() {
-  name=$1
+  name=$1 code_want=${2:-$1}
   out=$($R "tests/err/$name.rig" -o "$T/err_$name" 2>&1); code=$?
-  [ "$code" = 1 ] && echo "$out" | grep -q "\"err\":\"$name\"" && ok "err:$name" || bad "err:$name" "$out"
+  [ "$code" = 1 ] && echo "$out" | grep -q "\"err\":\"$code_want\"" && ok "err:$name" || bad "err:$name" "$out"
 }
 
 run exit42 42
@@ -37,7 +37,7 @@ size=$(wc -c < "$T/exit42")
 [ "$size" -lt 2048 ] && ok exit42:size || bad exit42:size "$size"
 readelf -h "$T/exit42" | grep -q 'Advanced Micro Devices X86-64' && ok exit42:machine || bad exit42:machine readelf
 readelf -l "$T/exit42" | grep -q 'LOAD' && ok exit42:load || bad exit42:load readelf
-ops exit42 'push +rbp' 'mov +rbp,rsp' 'mov +rax,0x2a' 'leave' 'ret' 'mov +eax,0x3c' 'syscall'
+ops exit42 'push +rbp' 'mov +rbp,rsp' 'mov +rax,0x2a' 'leave' 'ret' 'mov +eax,0xe7' 'syscall'
 
 run fib 1
 ops fib 'push +rbx' 'pop +rbx' 'mov +rbx,rax' 'call' 'cmp +r(bx|1[2-5]),0x2' 'jge ' 'sub +r[a-z0-9]+,0x1' 'add +r[a-z0-9]+,r[a-z0-9]+' 'sete +al'
@@ -90,6 +90,19 @@ ops aluregs 'imul +r[a-z0-9]+,r[a-z0-9]+$' 'xor +r[a-z0-9]+,r[a-z0-9]+$' 'and +r
 run fcmpbr 20
 ops fcmpbr 'vucomisd' 'ja ' 'jae ' 'jb ' 'jbe '
 objdump -D -b binary -m i386:x86-64 -M intel --start-address=120 "$T/fcmpbr" | grep -qE '\s(set[a-z]+|test)\s' && bad fcmpbr:fused "setcc/test left" || ok fcmpbr:fused
+
+run atomics 140
+ops atomics 'lock xadd QWORD PTR \[rcx\],rax' 'lock cmpxchg QWORD PTR \[rcx\],rdx' 'xchg +QWORD PTR \[rcx\],rax' 'mfence' \
+  'call +r11' 'lea +rax,\[rip'
+
+run threads 0
+ops threads 'mov +rdi,0x350f00' 'mov +rax,0x38' 'xor +ebp,ebp' 'call +rax' 'call +r11'
+fails=0
+for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do timeout 10 "$T/threads"; [ $? = 0 ] || fails=$((fails+1)); done
+[ "$fails" = 0 ] && ok threads:stress20 || bad threads:stress20 "$fails failures"
+
+err import_not_found
+err call_sig_spawn call_sig
 
 for e in use_not_dominated undef_value type_mismatch missing_terminator call_sig block_args no_main undef_soa undef_field bad_op_type; do err "$e"; done
 

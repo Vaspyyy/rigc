@@ -47,15 +47,19 @@ No human reads, edits, or formats this code. Only LLMs. Optimize for: LLM token 
 
 ## Grammar as implemented (slice 3)
 ```
-program  = (fn | soa)*
+program  = (import | fn | soa)*
+import   = "import" "\"" PATH "\""          (std/x.rig -> <rigc>/../std/x.rig, else relative to importing file; deduped)
 soa      = "soa" NAME "[" CAP "]" "{" FIELD ":" (i64|f64|f32) ("," ...)* "}"
 fn       = "fn" NAME "(" params? ")" "->" TYPE "{" block+ "}"
 params   = "%"NAME ":" TYPE ("," ...)*
 block    = LABEL ("(" params ")")? ":" inst* term
-inst     = "%"NAME ":" TYPE "=" rhs | "call" NAME "(" args? ")" | ("store"|"storeu") "." TYPE opnd(ptr) "," opnd
+inst     = "%"NAME ":" TYPE "=" rhs | "call" NAME "(" args? ")" | "icall" opnd(ptr) "(" args? ")"
+         | ("store"|"storeu") "." TYPE opnd(ptr) "," opnd | "atomic_store.i64" opnd(ptr) "," opnd | "fence"
 rhs      = OP "." TYPE opnd "," opnd | "fma." VT opnd "," opnd "," opnd | CAST "." TYPE opnd
          | ("load"|"loadu") "." TYPE opnd(ptr) | "ptradd.ptr" opnd(ptr) "," opnd(i64)
-         | "call" NAME "(" args? ")" | "syscall" opnd ("," opnd)*
+         | "call" NAME "(" args? ")" | "icall" opnd(ptr) "(" args? ")" | "syscall" opnd ("," opnd)*
+         | "atomic_add.i64" p "," v | "atomic_cas.i64" p "," expected "," new | "atomic_load.i64" p   (all return old/current i64)
+         | "fnaddr" NAME | "spawn" NAME "," opnd(stack_top ptr) "," opnd(arg ptr) "," opnd(tid_word ptr)
          | "alloca" (LITERAL:i64 | SOANAME) | "sizeof" SOANAME | "field" SOANAME "." FIELD "," opnd(ptr) | "str" "\"...\""
 term     = "ret" opnd? | "br" target | "br" opnd "," target "," target
 target   = LABEL ("(" args ")")?
@@ -70,6 +74,10 @@ CAST     = sitofp.f64(i64) fptosi.i64(f64) zext.i64(bool) fpext.f64(f32) fptrunc
 - `fma.T a, b, c` = a*b + c (vfmadd231). `load/store.f32x8` = aligned `vmovaps` (32B alignment required, faults otherwise); `loadu/storeu.f32x8` = `vmovups`.
 - `alloca` is static per instruction (same address every loop iteration), 64B aligned, lives until fn returns. Max 1 GiB per fn; use mmap via `syscall 9` beyond that.
 - `soa NAME[CAP]`: field k is a 64B-aligned array at `field` offset = sum of previous fields' `round64(CAP*elem_size)`. `sizeof` = total bytes.
+- Atomics: `atomic_add` = lock xadd, `atomic_cas` = lock cmpxchg, `atomic_store` = xchg (seq_cst), `atomic_load` = mov (x86 acquire), `fence` = mfence. i64 only. Futex words are the low 32 bits of an i64 slot.
+- `icall` = indirect call through a `fnaddr` ptr. Signature is NOT checked: caller must match the target fn exactly.
+- `spawn F, top, arg, tidp` = raw `clone` (VM|FS|FILES|SIGHAND|THREAD|SYSVSEM|PARENT_SETTID|CHILD_CLEARTID). F must be `(ptr) -> void`. `top` must be 16B aligned. Child runs F(arg) then exits the thread. Kernel writes tid to `*tidp` and zeroes + futex-wakes it on exit (use for join). Returns tid or -errno.
+- Process exit (`main` return) uses `exit_group`, killing all threads.
 - `str` = pointer to bytes in the code segment (read-only, no NUL added). Escapes: `\n \t \0 \\ \"`.
 - ABI: int/ptr/bool args rdi rsi rdx rcx r8 r9 (max 6), f64/f32/f32x8 args xmm/ymm0-7 (max 8), return rax/xmm0/ymm0. Block args via push/pop (f32x8 = 32B on stack).
 - `main() -> i64` is required; its return value is the process exit code. Literals: `42:i64`, `0xff:i64`, `1.5:f64`, `1.5:f32`, `0:ptr`, `1:bool`. No f32x8 literals: use `splat`.
@@ -86,6 +94,12 @@ CAST     = sitofp.f64(i64) fptosi.i64(f64) zext.i64(bool) fpext.f64(f32) fptrunc
    - Baseline (cloud Xeon 2.3GHz): 104,935 lines, 2,689 fns -> ~20 ms total (parse ~14, analyze ~2, codegen ~2). Lexing + type checking happen inside parse (no separate phases).
    - Debt: parse is ~70% of time (char-at-a-time scanning, strtoll for literals). Value names use a per-fn gen-stamped hash table (max 65,536 named values per fn).
 5. [ ] Stdlib: io_uring, 16-thread pinned pool (clone3, futex, sched_setaffinity), `--profile-json` via perf_event_open, SPIR-V hooks.
+   - [x] 5a thread pool: `std/thread.rig` = `thr_pool_new(n) -> ptr`, `thr_parallel_for(pool, fnaddr, ctx, n)` (job fn sig `(ptr ctx, i64 i) -> void`, caller thread also works), `thr_pool_join(pool)`. Workers pinned to core `idx & 63` (pin failure ignored on small boxes). Futex sleep/wake, no spinning. Uses `clone` not `clone3` (same semantics, simpler).
+     Pool header layout (bytes): 0 fn, 8 ctx, 16 n, 32 quit, 40 nthreads, 64 next (own line), 128 parked (own line), 192 gen (own line), 1024+64*i worker rec {pool, idx, tid_word}. Max 64 workers.
+     Correctness rule: parallel_for returns only after every worker has parked, so no straggler can touch `next` of the next job.
+   - [ ] 5b `--profile-json` via perf_event_open
+   - [ ] 5c io_uring
+   - [ ] 5d SPIR-V / Vulkan hooks
 
 ## Commands
 - `make` -> builds `build/rigc`

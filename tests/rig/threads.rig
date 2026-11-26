@@ -1,0 +1,75 @@
+import "std/thread.rig"
+
+fn work(%ctx: ptr, %i: i64) -> void {
+entry:
+  br spin(0:i64, %i)
+spin(%k: i64, %acc: i64):
+  %x: i64 = xor.i64 %acc, %k
+  %acc2: i64 = mul.i64 %x, 3:i64
+  %k2: i64 = add.i64 %k, 1:i64
+  %more: bool = lt.i64 %k2, 20000:i64
+  br %more, spin(%k2, %acc2), done(%acc2)
+done(%a: i64):
+  %o: i64 = mul.i64 %i, 8:i64
+  %slot: ptr = ptradd.ptr %ctx, %o
+  %sq: i64 = mul.i64 %i, %i
+  %z: i64 = and.i64 %a, 0:i64
+  %v: i64 = add.i64 %sq, %z
+  %prev: i64 = load.i64 %slot
+  %v2: i64 = add.i64 %prev, %v
+  store.i64 %slot, %v2
+  %tid: i64 = syscall 186:i64
+  %o2: i64 = add.i64 %o, 8192:i64
+  %s2: ptr = ptradd.ptr %ctx, %o2
+  store.i64 %s2, %tid
+  %cnt: ptr = ptradd.ptr %ctx, 16384:i64
+  %old: i64 = atomic_add.i64 %cnt, 1:i64
+  ret
+}
+
+fn main() -> i64 {
+entry:
+  %pool: ptr = call thr_pool_new(16:i64)
+  %m: i64 = syscall 9:i64, 0:i64, 20480:i64, 3:i64, 34:i64, -1:i64, 0:i64
+  %ctx: ptr = inttoptr.ptr %m
+  %f: ptr = fnaddr work
+  call thr_parallel_for(%pool, %f, %ctx, 1000:i64)
+  call thr_parallel_for(%pool, %f, %ctx, 1000:i64)
+  call thr_parallel_for(%pool, %f, %ctx, 1000:i64)
+  %me: i64 = syscall 186:i64
+  br loop(0:i64, 0:i64, 0:i64)
+loop(%i: i64, %sum: i64, %other: i64):
+  %o: i64 = mul.i64 %i, 8:i64
+  %p: ptr = ptradd.ptr %ctx, %o
+  %v: i64 = load.i64 %p
+  %sum2: i64 = add.i64 %sum, %v
+  %o2: i64 = add.i64 %o, 8192:i64
+  %p2: ptr = ptradd.ptr %ctx, %o2
+  %t: i64 = load.i64 %p2
+  %isother: bool = ne.i64 %t, %me
+  %w: i64 = zext.i64 %isother
+  %other2: i64 = add.i64 %other, %w
+  %i2: i64 = add.i64 %i, 1:i64
+  %more: bool = lt.i64 %i2, 1000:i64
+  br %more, loop(%i2, %sum2, %other2), check(%sum2, %other2)
+check(%s: i64, %ot: i64):
+  call thr_pool_join(%pool)
+  %cntp: ptr = ptradd.ptr %ctx, 16384:i64
+  %cnt: i64 = load.i64 %cntp
+  %okc: bool = eq.i64 %cnt, 3000:i64
+  br %okc, c2, bad1
+c2:
+  %oks: bool = eq.i64 %s, 998500500:i64
+  br %oks, c3, bad2
+c3:
+  %oko: bool = gt.i64 %ot, 0:i64
+  br %oko, good, bad3
+good:
+  ret 0:i64
+bad1:
+  ret 1:i64
+bad2:
+  ret 2:i64
+bad3:
+  ret 3:i64
+}
