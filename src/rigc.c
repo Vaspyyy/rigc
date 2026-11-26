@@ -7,6 +7,10 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <errno.h>
+#include <linux/perf_event.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
 
 typedef uint8_t u8;
 typedef uint16_t u16;
@@ -1422,17 +1426,111 @@ static void write_file(const char *path) {
   chmod(path, 0755);
 }
 
+typedef struct { const char *name; u32 type; u64 config; } PEv;
+#define HWC(c, op, res) ((u64)(c) | ((u64)(op) << 8) | ((u64)(res) << 16))
+static const PEv pevs[] = {
+    {"cycles", PERF_TYPE_HARDWARE, PERF_COUNT_HW_CPU_CYCLES},
+    {"instructions", PERF_TYPE_HARDWARE, PERF_COUNT_HW_INSTRUCTIONS},
+    {"branches", PERF_TYPE_HARDWARE, PERF_COUNT_HW_BRANCH_INSTRUCTIONS},
+    {"branch_misses", PERF_TYPE_HARDWARE, PERF_COUNT_HW_BRANCH_MISSES},
+    {"cache_refs", PERF_TYPE_HARDWARE, PERF_COUNT_HW_CACHE_REFERENCES},
+    {"cache_misses", PERF_TYPE_HARDWARE, PERF_COUNT_HW_CACHE_MISSES},
+    {"l1d_read_access", PERF_TYPE_HW_CACHE, HWC(PERF_COUNT_HW_CACHE_L1D, PERF_COUNT_HW_CACHE_OP_READ, PERF_COUNT_HW_CACHE_RESULT_ACCESS)},
+    {"l1d_read_miss", PERF_TYPE_HW_CACHE, HWC(PERF_COUNT_HW_CACHE_L1D, PERF_COUNT_HW_CACHE_OP_READ, PERF_COUNT_HW_CACHE_RESULT_MISS)},
+    {"llc_read_miss", PERF_TYPE_HW_CACHE, HWC(PERF_COUNT_HW_CACHE_LL, PERF_COUNT_HW_CACHE_OP_READ, PERF_COUNT_HW_CACHE_RESULT_MISS)},
+    {"task_clock_ns", PERF_TYPE_SOFTWARE, PERF_COUNT_SW_TASK_CLOCK},
+    {"page_faults", PERF_TYPE_SOFTWARE, PERF_COUNT_SW_PAGE_FAULTS},
+    {"context_switches", PERF_TYPE_SOFTWARE, PERF_COUNT_SW_CONTEXT_SWITCHES},
+    {"cpu_migrations", PERF_TYPE_SOFTWARE, PERF_COUNT_SW_CPU_MIGRATIONS},
+};
+#define NPEV (sizeof pevs / sizeof pevs[0])
+enum { PE_CYC, PE_INS, PE_BR, PE_BRM, PE_CR, PE_CM, PE_L1A, PE_L1M };
+
+static const char *errname(int e) {
+  return e == ENOENT ? "ENOENT: event not supported (no PMU, e.g. VM)" : e == EACCES || e == EPERM ? "EACCES: blocked by perf_event_paranoid"
+       : e == EOPNOTSUPP ? "EOPNOTSUPP" : e == EINVAL ? "EINVAL" : e == ENOSYS ? "ENOSYS: perf_event_open blocked (seccomp)" : "error";
+}
+
+static int profile_run(const char *path) {
+  int pp[2];
+  if (pipe(pp)) die("pipe_failed", "");
+  pid_t pid = fork();
+  if (pid < 0) die("fork_failed", "");
+  if (!pid) {
+    char c;
+    close(pp[1]);
+    if (read(pp[0], &c, 1) != 1) _exit(126);
+    execl(path, path, (char *)0);
+    _exit(127);
+  }
+  close(pp[0]);
+  int fds[NPEV], errs[NPEV];
+  for (u32 i = 0; i < NPEV; i++) {
+    struct perf_event_attr a;
+    memset(&a, 0, sizeof a);
+    a.size = sizeof a;
+    a.type = pevs[i].type;
+    a.config = pevs[i].config;
+    a.disabled = 1;
+    a.enable_on_exec = 1;
+    a.inherit = 1;
+    a.exclude_kernel = pevs[i].type != PERF_TYPE_SOFTWARE;
+    a.exclude_hv = pevs[i].type != PERF_TYPE_SOFTWARE;
+    a.read_format = PERF_FORMAT_TOTAL_TIME_ENABLED | PERF_FORMAT_TOTAL_TIME_RUNNING;
+    fds[i] = (int)syscall(SYS_perf_event_open, &a, pid, -1, -1, PERF_FLAG_FD_CLOEXEC);
+    errs[i] = fds[i] < 0 ? errno : 0;
+  }
+  u64 t0 = now_ns();
+  if (write(pp[1], "x", 1) != 1) die("pipe_failed", "");
+  close(pp[1]);
+  int st;
+  waitpid(pid, &st, 0);
+  u64 wall = now_ns() - t0;
+  double v[NPEV];
+  int have[NPEV], mux = 0;
+  for (u32 i = 0; i < NPEV; i++) {
+    u64 r[3] = {0, 0, 0};
+    have[i] = fds[i] >= 0 && read(fds[i], r, sizeof r) == sizeof r;
+    v[i] = have[i] && r[2] ? (double)r[0] * ((double)r[1] / (double)r[2]) : 0;
+    if (have[i] && r[2] && r[2] < r[1]) mux = 1;
+    if (fds[i] >= 0) close(fds[i]);
+  }
+  int paranoid = -99;
+  FILE *pf = fopen("/proc/sys/kernel/perf_event_paranoid", "r");
+  if (pf) { if (fscanf(pf, "%d", &paranoid) != 1) paranoid = -99; fclose(pf); }
+  printf("{\"exit\":%d,", WIFEXITED(st) ? WEXITSTATUS(st) : -1);
+  if (WIFSIGNALED(st)) printf("\"signal\":%d,", WTERMSIG(st));
+  printf("\"wall_ns\":%llu,\"counters\":{", (unsigned long long)wall);
+  for (u32 i = 0; i < NPEV; i++) {
+    printf("%s\"%s\":", i ? "," : "", pevs[i].name);
+    if (have[i]) printf("%.0f", v[i]); else printf("null");
+  }
+  printf("},\"derived\":{");
+#define RATIO(name, n, d, sep) do { printf("%s\"%s\":", sep, name); if (have[n] && have[d] && v[d] > 0) printf("%.4f", v[n] / v[d]); else printf("null"); } while (0)
+  RATIO("ipc", PE_INS, PE_CYC, "");
+  RATIO("branch_miss_rate", PE_BRM, PE_BR, ",");
+  RATIO("cache_miss_rate", PE_CM, PE_CR, ",");
+  RATIO("l1d_miss_rate", PE_L1M, PE_L1A, ",");
+#undef RATIO
+  printf("},\"multiplexed\":%s,\"perf_event_paranoid\":%d,\"unavailable\":{", mux ? "true" : "false", paranoid);
+  for (u32 i = 0, first = 1; i < NPEV; i++)
+    if (!have[i]) { printf("%s\"%s\":\"%s\"", first ? "" : ",", pevs[i].name, errname(errs[i])); first = 0; }
+  printf("}}\n");
+  return WIFEXITED(st) ? WEXITSTATUS(st) : 1;
+}
+
 int main(int argc, char **argv) {
   const char *outpath = "a.out", *inpath = 0;
-  int map = 0, timing = 0;
+  int map = 0, timing = 0, profile = 0;
   for (int i = 1; i < argc; i++) {
     if (!strcmp(argv[i], "-o") && i + 1 < argc) outpath = argv[++i];
     else if (!strcmp(argv[i], "--map")) map = 1;
     else if (!strcmp(argv[i], "--time")) timing = 1;
+    else if (!strcmp(argv[i], "--profile-json")) profile = 1;
     else if (argv[i][0] != '-' && !inpath) inpath = argv[i];
     else die("bad_arg", argv[i]);
   }
-  if (!inpath) die("no_input", "usage: rigc file.rig [-o out] [--map] [--time]");
+  if (!inpath) die("no_input", "usage: rigc file.rig [-o out] [--map] [--time] [--profile-json]");
   init_cls();
   arena = mmap(0, ARENA_RESERVE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
   if (arena == MAP_FAILED) die("mmap_failed", "");
@@ -1473,6 +1571,11 @@ int main(int argc, char **argv) {
     for (int i = 0; i < NPH; i++) { fprintf(stderr, "\"%s\":%llu,", phname[i], (unsigned long long)(ph[i] / 1000)); tot += ph[i]; }
     fprintf(stderr, "\"total\":%llu},\"lines\":%u,\"fns\":%u,\"ins\":%llu,\"bytes\":%u}\n", (unsigned long long)(tot / 1000), lines,
             nfns, (unsigned long long)total_ins, out.len);
+  }
+  if (profile && !map) {
+    char abs[4096];
+    if (!realpath(outpath, abs)) die("open_failed", outpath);
+    profile_run(abs);
   }
   return 0;
 }

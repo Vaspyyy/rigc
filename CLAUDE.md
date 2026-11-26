@@ -97,15 +97,24 @@ CAST     = sitofp.f64(i64) fptosi.i64(f64) zext.i64(bool) fpext.f64(f32) fptrunc
    - [x] 5a thread pool: `std/thread.rig` = `thr_pool_new(n) -> ptr`, `thr_parallel_for(pool, fnaddr, ctx, n)` (job fn sig `(ptr ctx, i64 i) -> void`, caller thread also works), `thr_pool_join(pool)`. Workers pinned to core `idx & 63` (pin failure ignored on small boxes). Futex sleep/wake, no spinning. Uses `clone` not `clone3` (same semantics, simpler).
      Pool header layout (bytes): 0 fn, 8 ctx, 16 n, 32 quit, 40 nthreads, 64 next (own line), 128 parked (own line), 192 gen (own line), 1024+64*i worker rec {pool, idx, tid_word}. Max 64 workers.
      Correctness rule: parallel_for returns only after every worker has parked, so no straggler can touch `next` of the next job.
-   - [ ] 5b `--profile-json` via perf_event_open
+   - [x] 5b `--profile-json`: compile, fork, child blocks on a pipe, parent opens perf counters on child pid (inherit=1 so threads count, enable_on_exec=1), child execs. Prints one JSON line to stdout:
+     `{"exit","signal"?,"wall_ns","counters":{cycles,instructions,branches,branch_misses,cache_refs,cache_misses,l1d_read_access,l1d_read_miss,llc_read_miss,task_clock_ns,page_faults,context_switches,cpu_migrations},"derived":{ipc,branch_miss_rate,cache_miss_rate,l1d_miss_rate},"multiplexed","perf_event_paranoid","unavailable":{name:reason}}`
+     Missing counters are `null` and listed in `unavailable` with the reason. Values are scaled by enabled/running when multiplexed. HW events exclude kernel; SW events do not.
+     Cloud VMs have no PMU: only SW counters work there (ENOENT for HW).
    - [ ] 5c io_uring
    - [ ] 5d SPIR-V / Vulkan hooks
+
+## Needs verification on the real 5800X (cloud box is an Intel Xeon VM, no PMU, 4 cores)
+- [ ] `--profile-json` hardware counters return numbers (cycles, instructions, ipc, l1d misses). Check `perf_event_paranoid` <= 2 if they show EACCES.
+- [ ] `std/thread.rig` pins 16 workers to cores 0-15 (on cloud only 0-3 exist; pin errors are ignored).
+- [ ] `make test` and `make bench` pass on Zen 3; record the 100k bench number here.
 
 ## Commands
 - `make` -> builds `build/rigc`
 - `make test` -> runs all oracle tests
 - `build/rigc file.rig -o out` -> compile to static ELF
 - `make bench` -> generate 100k lines, compile 5x, print best timing, fail if >= 100 ms or binary wrong
+- `build/rigc file.rig -o out --profile-json` -> compile, run `out` under perf counters, print profile JSON (stdout)
 - `build/rigc file.rig --time` -> stderr `{"us":{"read","parse","analyze","codegen","elf","write","total"},"lines","fns","ins","bytes"}`
 - Hard limits (`MAX_*` macros) fail with `{"err":"limit_exceeded","got":"<what>"}` instead of overflowing.
 - `build/rigc file.rig --map` -> one-line JSON manifest of fns (name, params, ret, addr, size) and soa layouts (cap, size, field offsets/bytes)

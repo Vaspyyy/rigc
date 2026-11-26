@@ -101,6 +101,19 @@ fails=0
 for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do timeout 10 "$T/threads"; [ $? = 0 ] || fails=$((fails+1)); done
 [ "$fails" = 0 ] && ok threads:stress20 || bad threads:stress20 "$fails failures"
 
+prof() {
+  name=$1 want=$2
+  out=$($R "tests/rig/$name.rig" -o "$T/prof_$name" --profile-json 2>&1)
+  echo "$out" | grep -q "^{\"exit\":$want," && ok "profile:$name:exit" || bad "profile:$name:exit" "$out"
+  echo "$out" | grep -qE '"task_clock_ns":[1-9][0-9]*' && ok "profile:$name:task_clock" || bad "profile:$name:task_clock" "$out"
+  for c in cycles instructions branch_misses l1d_read_miss; do
+    echo "$out" | grep -qE "\"counters\":\{.*\"$c\":[0-9]+|\"unavailable\":\{.*\"$c\":\"" && ok "profile:$name:$c" || bad "profile:$name:$c" "$out"
+  done
+  echo "$out" | grep -qE '"ipc":(null|[0-9.]+)' && ok "profile:$name:ipc" || bad "profile:$name:ipc" "$out"
+}
+prof loop 21
+prof threads 0
+
 err import_not_found
 err call_sig_spawn call_sig
 
