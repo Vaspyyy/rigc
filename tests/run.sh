@@ -65,9 +65,14 @@ ops exit42 'mov +eax,0x2a' 'ret' 'call' 'mov +rdi,rax' 'mov +eax,0x3c' 'syscall'
 nops exit42 'push +rbp' 'leave'
 
 run fib 1
-ops fib 'push +rbx' 'pop +rbx' 'push +rbp' 'pop +rbp' 'mov +rbx,rdi' 'cmp +rbx,0x2' '7d [0-9a-f]{2} +\sjge ' 'lea +rdi,\[rbx-0x1\]' 'lea +rdi,\[rbx-0x2\]' \
+ops fib 'push +rbx' 'pop +rbx' 'push +rbp' 'pop +rbp' 'mov +rbx,rdi' 'cmp +rdi,0x2' 'mov +rax,rdi' '7d [0-9a-f]{2} +\sjge ' 'lea +rdi,\[rbx-0x1\]' 'lea +rdi,\[rbx-0x2\]' \
   'mov +rbp,rax' 'add +rax,rbp' 'e8 [0-9a-f ]{11} +\scall' 'sete +r10b' 'movzx +r10d,r10b' 'cmp +rax,0x8cccc9'
 nops fib 'mov +rbp,rsp' 'sub +rsp'
+r1=$(dis "$T/fib" | grep -nE '\sret' | head -1 | cut -d: -f1); p1=$(dis "$T/fib" | grep -nE 'push +rbx' | head -1 | cut -d: -f1)
+[ "$r1" -lt "$p1" ] && ok fib:shrink_wrap || bad fib:shrink_wrap "$r1 $p1"
+$R tests/rig/fib.rig -o "$T/fib_ns" --no-shrink && "$T/fib_ns"; [ $? = 1 ] && ok fib:no_shrink:exit || bad fib:no_shrink:exit "$?"
+r1=$(dis "$T/fib_ns" | grep -nE '\sret' | head -1 | cut -d: -f1); p1=$(dis "$T/fib_ns" | grep -nE 'push +rbx' | head -1 | cut -d: -f1)
+[ "$p1" -lt "$r1" ] && ok fib:no_shrink:order || bad fib:no_shrink:order "$r1 $p1"
 
 run arith 87
 ops arith 'mov +r[a-z0-9]+,0x2a' 'cqo' 'mov +r11d,0x3' 'idiv +r11' 'shl +r[a-z0-9]+,0x2' 'shr +r[a-z0-9]+,0x1' 'shr +r[a-z0-9]+,0x20' \

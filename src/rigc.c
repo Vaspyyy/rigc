@@ -170,7 +170,7 @@ typedef struct W {
   FStr *fstrs;
   u32 nvals, cvals, nins, cins, nblks, cblks, nedges, cedges, nxargs, cxargs, nbpar, cbpar, nfc, cfc, nfs, cfs;
   u32 alloca_cur, cur, term;
-  u8 has_mem, has_hint, np, ret, is_worker, inl, inl_depth;
+  u8 has_mem, has_hint, np, ret, is_worker, inl, inl_depth, noframe;
   u8 pt[MAXP];
   u32 pids[MAXP];
   u32 fname_s, fname_n;
@@ -215,7 +215,7 @@ typedef struct {
   volatile u32 next_chunk;
   W *ws;
   u32 nthreads;
-  u32 regs_gp, regs_vec, chunk_bytes, relax;
+  u32 regs_gp, regs_vec, chunk_bytes, relax, shrink;
   const char *cache_path;
   const u8 *cache;
   u64 cache_len, cache_live;
@@ -2318,6 +2318,7 @@ static void emit_jump(u32 e, u32 next) {
 }
 
 static void emit_epilogue(void) {
+  if (w->noframe) { e8(0xC3); return; }
   u32 k = 0;
   for (u32 m = w->vcsmask; m; m &= m - 1) vx(0, 1, 0, 1, 0, 0x10, (u8)__builtin_ctz(m), MB(RSP, (i32)(w->vsave_off + 32 * k++)));
   if (w->frame) alu_ri(0, RR(RSP), (i32)w->frame);
@@ -2511,6 +2512,58 @@ static void emit_ins(Ins *x, u32 next) {
   tmp_end();
 }
 
+static void emit_prologue(void) {
+  for (int i = 0; i < 6; i++) if (w->csmask & (1u << gp_callee_list[i])) push_r(gp_callee_list[i]);
+  if (w->frame) alu_ri(5, RR(RSP), (i32)w->frame);
+  u32 k = 0;
+  for (u32 m = w->vcsmask; m; m &= m - 1) vx(0, 1, 0, 1, 0, 0x11, (u8)__builtin_ctz(m), MB(RSP, (i32)(w->vsave_off + 32 * k++)));
+  Loc d[MAXP], s[MAXP];
+  u32 n = 0, gi = 0, vi = 0;
+  for (u32 i = 0; i < w->np; i++) {
+    u8 t = w->pt[i];
+    n = pm_add(d, s, n, vloc(w->pids[i]), rloc(isvec(t) ? (u8)vi++ : int_arg_regs[gi++], t));
+  }
+  par_move(d, s, n);
+}
+static u32 sw_check(u32 *yb) {
+  if (!(w->csmask | w->vcsmask | w->frame) || w->nr < 3) return NONE;
+  Blk *B = w->blks;
+  Ins *I = w->ins;
+  Val *V = w->vals;
+  Ins *t = &I[B[0].last - 1];
+  if (t->op != O_BRC) return NONE;
+  Edge *e1 = &w->edges[t->aux], *e2 = &w->edges[t->aux2];
+  if (e1->na || e2->na || e1->blk == e2->blk || !e1->blk || !e2->blk) return NONE;
+  u32 X, Y, s2[2];
+  if (I[B[e1->blk].last - 1].op == O_RET) { X = e1->blk; Y = e2->blk; }
+  else if (I[B[e2->blk].last - 1].op == O_RET) { X = e2->blk; Y = e1->blk; }
+  else return NONE;
+  for (u32 k = 1; k < w->nr; k++) {
+    u32 ns = succs(w->rpo[k], s2);
+    for (u32 j = 0; j < ns; j++) if (s2[j] == 0 || s2[j] == X || s2[j] == Y) return NONE;
+  }
+  u32 ovg = 0, ovv = 0, gi = 0, vi = 0;
+  for (u32 i = 0; i < w->np; i++) {
+    Val *P = &V[w->pids[i]];
+    if (isvec(P->type)) { u32 r = vi++; if (P->reg != (i8)r) ovv |= 1u << r; }
+    else { u32 r = int_arg_regs[gi++]; if (P->reg != (i8)r) ovg |= 1u << r; }
+  }
+  for (int pass = 0; pass < 2; pass++) {
+    Blk *bb = &B[pass ? X : 0];
+    for (u32 i = bb->first; i < bb->last; i++) {
+      Ins *x = &I[i];
+      if (x->op == O_NOP) continue;
+      if (x->op == O_CALL || x->op == O_SYS || x->op == O_ALLOCA || (x->op == O_BIN && !isvec(x->t) && (x->sub == B_DIV || x->sub == B_REM))) return NONE;
+      if (x->dst != NONE && !(x->fl & F_FUSE)) {
+        Val *D = &V[x->dst];
+        if (D->reg < 0) return NONE;
+        if (((isvec(D->type) ? VC_CALLEE | ovv : GP_CALLEE | ovg) >> D->reg) & 1) return NONE;
+      }
+    }
+  }
+  *yb = Y;
+  return X;
+}
 static void emit_fn(void) {
   Blk *B = w->blks;
   u32 nvs = (u32)__builtin_popcount(w->vcsmask);
@@ -2537,20 +2590,26 @@ static void emit_fn(void) {
   w->fsr = TA(StrRef, w->nfs + 1);
   w->nfcr = w->nfsr = 0;
   w->tmpn = w->tmpmask = w->spadj = 0;
-  for (int i = 0; i < 6; i++) if (w->csmask & (1u << gp_callee_list[i])) push_r(gp_callee_list[i]);
-  if (w->frame) alu_ri(5, RR(RSP), (i32)w->frame);
-  u32 k = 0;
-  for (u32 m = w->vcsmask; m; m &= m - 1) vx(0, 1, 0, 1, 0, 0x11, (u8)__builtin_ctz(m), MB(RSP, (i32)(w->vsave_off + 32 * k++)));
-  Loc d[MAXP], s[MAXP];
-  u32 n = 0, gi = 0, vi = 0;
+  w->noframe = 0;
+  u32 swy = NONE, swx = g.shrink ? sw_check(&swy) : NONE;
+  i8 home[MAXP], areg[MAXP];
+  u32 gi = 0, vi = 0;
   for (u32 i = 0; i < w->np; i++) {
-    u8 t = w->pt[i];
-    n = pm_add(d, s, n, vloc(w->pids[i]), rloc(isvec(t) ? (u8)vi++ : int_arg_regs[gi++], t));
+    home[i] = w->vals[w->pids[i]].reg;
+    areg[i] = (i8)(isvec(w->pt[i]) ? vi++ : int_arg_regs[gi++]);
   }
-  par_move(d, s, n);
+  if (swx == NONE) emit_prologue();
   for (u32 q = 0; q < w->nr; q++) {
     u32 b = w->lay[q], next = q + 1 < w->nr ? w->lay[q + 1] : NONE;
+    if (swx != NONE) {
+      u8 pre = b == 0 || b == swx;
+      if (pre != w->noframe) {
+        for (u32 i = 0; i < w->np; i++) w->vals[w->pids[i]].reg = pre ? areg[i] : home[i];
+        w->noframe = pre;
+      }
+    }
     bind(b);
+    if (b == swy) emit_prologue();
     for (u32 i = B[b].first; i < B[b].last; i++) {
       Ins *x = &w->ins[i];
       if (x->op == O_NOP) continue;
@@ -3534,6 +3593,7 @@ int rigc_main(long *sp) {
   u32 threads = 0, regs = 99;
   g.chunk_bytes = 32768;
   g.relax = 1;
+  g.shrink = 1;
   for (int i = 1; i < argc; i++) {
     u64 v;
     if (streq(argv[i], "-o") && i + 1 < argc) outpath = argv[++i];
@@ -3541,6 +3601,7 @@ int rigc_main(long *sp) {
     else if (streq(argv[i], "--time")) timing = 1;
     else if (streq(argv[i], "--lits")) lits = 1;
     else if (streq(argv[i], "--no-relax")) g.relax = 0;
+    else if (streq(argv[i], "--no-shrink")) g.shrink = 0;
     else if (streq(argv[i], "--cache") && i + 1 < argc) g.cache_path = argv[++i];
     else if ((streq(argv[i], "--threads") || streq(argv[i], "--regs") || streq(argv[i], "--chunk")) && i + 1 < argc) {
       const char *o = argv[i++];
@@ -3581,7 +3642,7 @@ int rigc_main(long *sp) {
       }
   }
   if (g.cache_path) {
-    g.env = (K16){RIGC_VERSION ^ (u64)g.regs_gp << 32, g.regs_vec | (u64)g.relax << 32};
+    g.env = (K16){RIGC_VERSION ^ (u64)g.regs_gp << 32, g.regs_vec | (u64)g.relax << 32 | (u64)g.shrink << 33};
     for (u32 i = 0; i < g.nitems; i++)
       if (g.items[i].kind == 1 || g.items[i].inl) g.env = hash_text(src + g.items[i].s, g.items[i].e - g.items[i].s, g.env);
     cache_load();
