@@ -159,6 +159,18 @@ n=$(dis "$T/inline" | grep -cE '\scall ')
 sed -E 's/ @inline(\([0-9]\))?//' tests/rig/inline.rig > "$T/inline_plain.rig"
 $R "$T/inline_plain.rig" -o "$T/inline_plain" && "$T/inline_plain"; [ $? = 111 ] && ok inline:plain_same || bad inline:plain_same "$?"
 
+run hints 59
+ops hints 'prefetcht0 +BYTE PTR \[rdi\+r10\*8\+0x100\]' '0f 1f [0-9a-f ]+\snop' 'vfmadd231sd +xmm[0-9]+,xmm[0-9]+,xmm[0-9]+' 'vaddsd +xmm[0-9]+,xmm[0-9]+,xmm[0-9]+' \
+  'lea +r[a-z0-9]+,\[r[a-z0-9]+\+0x3\]' 'lea +r[a-z0-9]+,\[r[a-z0-9]+\+0x4\]'
+a1=$(dis "$T/hints" | grep -nE 'prefetcht0' | head -1 | cut -d: -f2 | tr -d ' \t')
+[ $(( 0x$a1 % 32 )) = 0 ] && ok hints:align32 || bad hints:align32 "$a1"
+[ "$(dis "$T/hints" | grep -cE 'prefetcht0')" = 5 ] && ok hints:unroll4 || bad hints:unroll4 "prefetch count"
+o=$(dis "$T/hints" | grep -nE 'lea +rax,\[rdi\+0x1\]|sub +rax,rdi' | cut -d: -f1 | tr '\n' ' ')
+set -- $o
+[ $# = 2 ] && [ "$(dis "$T/hints" | sed -n "${1}p" | grep -c lea)" = 1 ] && ok hints:cold_last || bad hints:cold_last "$o"
+sed -E 's/ @reduce//g; s/ @unroll\([0-9]+\)//; s/ align\([0-9]+\)//; s/ @prefetch\([a-z0-9]+, [0-9]+\)//; s/br\.prob\([0-9.]+\)/br/' tests/rig/hints.rig > "$T/hints_plain.rig"
+$R "$T/hints_plain.rig" -o "$T/hints_plain" && "$T/hints_plain"; [ $? = 59 ] && ok hints:plain_same || bad hints:plain_same "$?"
+
 for e in use_not_dominated undef_value type_mismatch missing_terminator call_sig block_args no_main undef_soa undef_field bad_op_type; do err "$e"; done
 err inline_sig call_sig
 err strict_comma syntax
@@ -169,6 +181,7 @@ err redefined_value
 err undef_fn
 err unreachable
 err redefined_fn
+err bad_unroll
 
 map=$($R tests/rig/fib.rig --map)
 echo "$map" | grep -q '"name":"fib","params":\["i64"\],"ret":"i64"' && ok map:fib || bad map:fib "$map"

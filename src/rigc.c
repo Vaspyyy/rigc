@@ -1527,6 +1527,7 @@ static void regalloc(u32 *order, u32 no, u32 *calls, u32 nc, Clob *oc, u32 noc, 
       for (u32 t = eh[v], k = 0; r < 0 && t && k < 3; k++) {
         Val *P = &V[t - 1];
         if (P->reg >= 0) { if (isvec(P->type) == (int)cls && ((freem >> P->reg) & 1)) r = P->reg; break; }
+        if (P->hreg != 0xFF && P->hpos == P->end && isvec(P->type) == (int)cls && ((freem >> P->hreg) & 1)) { r = P->hreg; break; }
         t = eh[t - 1];
       }
       if (r < 0) {
@@ -2902,6 +2903,183 @@ static void tmpl_save(Item *it) {
   g.tm_ht[h] = ++g.ntmpl;
 }
 
+static u32 push_edge(u32 blk) {
+  *PUSH(w->edges, w->nedges, w->cedges) = (Edge){.blk = blk, .xa = w->nxargs};
+  return w->nedges - 1;
+}
+INL void edge_arg(u32 e, u32 v) { xpush(v); use1(v); w->edges[e].na++; }
+static u32 emit_bin(u8 op, u8 sub, u8 t, u8 rt, u32 a, u32 b) {
+  u32 d = val_new(rt, 0, 0, NONE);
+  Ins x = mk(op, t);
+  x.sub = sub;
+  x.a = a;
+  x.b = b;
+  x.dst = d;
+  use1(a);
+  use1(b);
+  w->vals[d].def = w->nins;
+  ins_push(x);
+  return d;
+}
+static void emit_brc(u32 c, u32 e1, u32 e2) {
+  Ins x = mk(O_BRC, TV);
+  x.a = c;
+  x.sub = 128;
+  x.aux = e1;
+  x.aux2 = e2;
+  use1(c);
+  ins_push(x);
+}
+static __attribute__((noreturn)) void bad_unroll(u32 l, const char *why) {
+  Blk *L = &w->blks[l];
+  if (L->nn) fail("bad_unroll", L->ns, L->ns + L->nn, why);
+  fail("bad_unroll", w->fname_s, w->fname_s + w->fname_n, why);
+}
+static void unroll_block(u32 l) {
+  u32 n = w->blks[l].unroll, f0 = w->blks[l].first, l0 = w->blks[l].last, np = w->blks[l].np, pa0 = w->blks[l].pa, nv0 = w->nvals;
+  u8 al = w->blks[l].align;
+  Ins T = w->ins[l0 - 1];
+  if (T.op != O_BRC) bad_unroll(l, "block ending in br %more, self(...), exit(...)");
+  u32 e1 = T.aux, e2 = T.aux2, exitb = w->edges[e2].blk;
+  if (w->edges[e1].blk != l || exitb == l) bad_unroll(l, "block ending in br %more, self(...), exit(...)");
+  Val *V = w->vals;
+  u32 c = T.a, ci = V[c].def;
+  if ((V[c].fl & VF_CONST) || ci == NONE || ci < f0 || ci >= l0 || w->ins[ci].op != O_CMP || w->ins[ci].t != TI || w->ins[ci].sub != C_LT || V[c].nuse != 1)
+    bad_unroll(l, "%more: bool = lt.i64 %next, %bound used only by the br");
+  u32 i2 = w->ins[ci].a, bound = w->ins[ci].b, di = V[i2].def;
+  if ((V[i2].fl & VF_CONST) || di == NONE || di < f0 || di >= l0 || w->ins[di].op != O_BIN || w->ins[di].t != TI || w->ins[di].sub != B_ADD)
+    bad_unroll(l, "%next: i64 = add.i64 %i, STEP:i64 with %i a block param");
+  u32 iv = w->ins[di].a, stepv = w->ins[di].b, kind = NONE;
+  for (u32 j = 0; j < np; j++) if (w->bpar[pa0 + j] == iv) kind = j;
+  if (kind == NONE || !(V[stepv].fl & VF_CONST) || (i64)V[stepv].bits <= 0 || (i64)V[stepv].bits > (1 << 24) || w->xargs[w->edges[e1].xa + kind] != i2)
+    bad_unroll(l, "%next: i64 = add.i64 %i, STEP:i64 with %i a block param passed back as %next");
+  u64 step = V[stepv].bits;
+  u32 *cnt = tz(4ull * nv0), *vm = TA(u32, nv0), us[40];
+  for (u32 i = f0; i < l0; i++) {
+    u32 k = uses_of(&w->ins[i], us);
+    for (u32 j = 0; j < k; j++) cnt[us[j]]++;
+  }
+  u8 *inl = tz(nv0);
+  for (u32 j = 0; j < np; j++) inl[w->bpar[pa0 + j]] = 1;
+  for (u32 i = f0; i < l0; i++) if (w->ins[i].dst != NONE) inl[w->ins[i].dst] = 1;
+  for (u32 v = 0; v < nv0; v++)
+    if (inl[v] && !(V[v].fl & VF_CONST) && cnt[v] != V[v].nuse) bad_unroll(l, "values of an @unroll block leaving only through br args");
+  if (!(V[bound].fl & VF_CONST) && inl[bound]) bad_unroll(l, "loop bound defined outside the block");
+  u8 *red = tz(np);
+  u32 nred = 0;
+  for (u32 j = 0; j < np; j++) {
+    u32 pv = w->bpar[pa0 + j];
+    if (!(V[pv].fl & VF_REDUCE)) continue;
+    u32 a2 = w->xargs[w->edges[e1].xa + j], d2 = V[a2].def;
+    int ok = !(V[a2].fl & VF_CONST) && d2 != NONE && d2 >= f0 && d2 < l0 && V[pv].nuse == 1 && j != kind;
+    if (ok) {
+      Ins *A = &w->ins[d2];
+      ok = (A->op == O_BIN && A->sub == B_ADD && (A->a == pv || A->b == pv)) || (A->op == O_FMA && A->c == pv);
+      u32 ne = 0;
+      for (u32 q = 0; q < w->edges[e1].na; q++) ne += w->xargs[w->edges[e1].xa + q] == a2;
+      for (u32 q = 0; q < w->edges[e2].na; q++) ne += w->xargs[w->edges[e2].xa + q] == a2;
+      ok = ok && cnt[a2] == ne;
+    }
+    if (!ok) bad_unroll(l, "@reduce param updated once by add or fma(x, y, acc) and passed back");
+    red[j] = 1;
+    nred++;
+  }
+  if (np + nred * (n - 1) > MAXP) bad_unroll(l, "at most 16 block params after unrolling");
+  u32 u = anon_blk(), x2 = anon_blk(), r = anon_blk();
+  V = w->vals;
+  w->blks[r].first = f0;
+  w->blks[r].last = l0;
+  w->blks[r].pa = pa0;
+  w->blks[r].np = (u16)np;
+  w->edges[e1].blk = r;
+  u32 *P = TA(u32, np), *newp = TA(u32, np), *Q = TA(u32, np), *cur = TA(u32, np), *fin = TA(u32, np);
+  u32 *acc = TA(u32, (u64)np * n + 1), *acc2 = TA(u32, (u64)np * n + 1);
+  for (u32 j = 0; j < np; j++) P[j] = w->bpar[pa0 + j];
+  w->blks[l].pa = w->nbpar;
+  for (u32 j = 0; j < np; j++) { newp[j] = val_new(w->vals[P[j]].type, 0, 0, NONE); *PUSH(w->bpar, w->nbpar, w->cbpar) = newp[j]; }
+  u32 kstep = val_new(TI, VF_CONST, (u64)(n - 1) * step, NONE), boundv = bound;
+  w->blks[l].first = w->nins;
+  w->blks[l].unroll = 0;
+  w->blks[l].align = 0;
+  u32 t = emit_bin(O_BIN, B_ADD, TI, TI, newp[kind], kstep), gd = emit_bin(O_CMP, C_LT, TI, TB, t, boundv);
+  u32 eU = push_edge(u);
+  for (u32 j = 0; j < np; j++) edge_arg(eU, newp[j]);
+  for (u32 j = 0; j < np; j++)
+    if (red[j]) for (u32 k = 1; k < n; k++) edge_arg(eU, val_new(w->vals[P[j]].type, VF_CONST, 0, NONE));
+  u32 eR = push_edge(r);
+  for (u32 j = 0; j < np; j++) edge_arg(eR, newp[j]);
+  emit_brc(gd, eU, eR);
+  w->blks[l].last = w->nins;
+  w->blks[u].pa = w->nbpar;
+  w->blks[u].align = al;
+  for (u32 j = 0; j < np; j++) { Q[j] = val_new(w->vals[P[j]].type, 0, 0, NONE); *PUSH(w->bpar, w->nbpar, w->cbpar) = Q[j]; acc[j * n] = Q[j]; cur[j] = Q[j]; }
+  for (u32 j = 0; j < np; j++)
+    if (red[j]) for (u32 k = 1; k < n; k++) { acc[j * n + k] = val_new(w->vals[P[j]].type, 0, 0, NONE); *PUSH(w->bpar, w->nbpar, w->cbpar) = acc[j * n + k]; }
+  w->blks[u].np = (u16)(np + nred * (n - 1));
+  w->blks[u].first = w->nins;
+  for (u32 v = 0; v < nv0; v++) vm[v] = v;
+  for (u32 k = 0; k < n; k++) {
+    for (u32 j = 0; j < np; j++) vm[P[j]] = red[j] ? acc[j * n + k] : cur[j];
+    for (u32 i = f0; i + 1 < l0; i++) {
+      Ins x = w->ins[i];
+      if (i == ci) continue;
+      if (x.op == O_CALL || x.op == O_SYS) {
+        u32 xa = w->nxargs;
+        for (u32 j = 0; j < x.nx; j++) { u32 a = vm[w->xargs[x.xa + j]]; xpush(a); use1(a); }
+        x.xa = xa;
+        if (x.op == O_CALL) { FCall fc = w->fcalls[x.aux]; x.aux = w->nfc; *PUSH(w->fcalls, w->nfc, w->cfc) = fc; }
+      } else {
+        if (x.op == O_STR) { FStr fs = w->fstrs[x.aux]; x.aux = w->nfs; *PUSH(w->fstrs, w->nfs, w->cfs) = fs; }
+        if (x.a != NONE) { x.a = vm[x.a]; use1(x.a); }
+        if (x.b != NONE) { x.b = vm[x.b]; use1(x.b); }
+        if (x.c != NONE) { x.c = vm[x.c]; use1(x.c); }
+      }
+      if (x.dst != NONE) {
+        u32 nd = val_new(w->vals[x.dst].type, 0, 0, NONE);
+        vm[x.dst] = nd;
+        x.dst = nd;
+        w->vals[nd].def = w->nins;
+      }
+      ins_push(x);
+    }
+    for (u32 j = 0; j < np; j++) {
+      u32 a = vm[w->xargs[w->edges[e1].xa + j]];
+      if (red[j]) acc2[j * n + k] = a; else fin[j] = a;
+    }
+    if (k + 1 < n) for (u32 j = 0; j < np; j++) if (!red[j]) cur[j] = fin[j];
+  }
+  u32 t2 = emit_bin(O_BIN, B_ADD, TI, TI, fin[kind], kstep), g2 = emit_bin(O_CMP, C_LT, TI, TB, t2, boundv);
+  u32 eUU = push_edge(u);
+  for (u32 j = 0; j < np; j++) edge_arg(eUU, red[j] ? acc2[j * n] : fin[j]);
+  for (u32 j = 0; j < np; j++)
+    if (red[j]) for (u32 k = 1; k < n; k++) edge_arg(eUU, acc2[j * n + k]);
+  u32 eX = push_edge(x2);
+  emit_brc(g2, eUU, eX);
+  w->blks[u].last = w->nins;
+  w->blks[x2].first = w->nins;
+  w->blks[x2].pa = w->nbpar;
+  for (u32 j = 0; j < np; j++) {
+    if (!red[j]) continue;
+    u8 ty = w->vals[P[j]].type;
+    u32 sv = acc2[j * n];
+    for (u32 k = 1; k < n; k++) sv = emit_bin(O_BIN, B_ADD, ty, ty, sv, acc2[j * n + k]);
+    vm[w->xargs[w->edges[e1].xa + j]] = sv;
+    fin[j] = sv;
+  }
+  u32 mn = emit_bin(O_CMP, C_LT, TI, TB, fin[kind], boundv);
+  u32 eR2 = push_edge(r);
+  for (u32 j = 0; j < np; j++) edge_arg(eR2, fin[j]);
+  u32 eE = push_edge(exitb), nea = w->edges[e2].na;
+  for (u32 j = 0; j < nea; j++) edge_arg(eE, vm[w->xargs[w->edges[e2].xa + j]]);
+  emit_brc(mn, eR2, eE);
+  w->blks[x2].last = w->nins;
+}
+static void unroll_pass(void) {
+  u32 nb = w->nblks;
+  for (u32 l = 0; l < nb; l++)
+    if (w->blks[l].unroll >= 2) unroll_block(l);
+}
+
 static void compile_item(Item *it) {
   if (it->inl) {
     const Tmpl *T = &g.tmpls[it->t];
@@ -2920,6 +3098,7 @@ static void compile_item(Item *it) {
     w->ph[PH_PARSE] += __rdtsc() - t1;
   } else parse_item(it->s, it->e);
   u64 t2 = __rdtsc();
+  if (UNLIKELY(w->has_hint)) unroll_pass();
   prep();
   analyze();
   u64 t3 = __rdtsc();
