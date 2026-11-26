@@ -1,0 +1,47 @@
+fn sh(%a: i64, %n: i64) -> i64 {
+entry:
+  %x: i64 = shl.i64 %a, %n
+  %y: i64 = shr.i64 %x, %n
+  %z: i64 = sar.i64 %a, %n
+  %r: i64 = add.i64 %y, %z
+  ret %r
+}
+
+fn lea(%a: i64, %b: i64) -> i64 {
+entry:
+  %s: i64 = add.i64 %a, %b
+  %t: i64 = mul.i64 %a, 5:i64
+  %u: i64 = mul.i64 %b, 8:i64
+  %v: i64 = mul.i64 %a, 100:i64
+  %w: i64 = sub.i64 %b, %a
+  %n: i64 = sub.i64 7:i64, %a
+  %k: i64 = add.i64 %a, 1000:i64
+  %m: i64 = sub.i64 %a, 3:i64
+  %big: i64 = add.i64 %b, 0x123456789a:i64
+  %r1: i64 = add.i64 %s, %t
+  %r2: i64 = add.i64 %r1, %u
+  %r3: i64 = add.i64 %r2, %v
+  %r4: i64 = add.i64 %r3, %w
+  %r5: i64 = add.i64 %r4, %n
+  %r6: i64 = add.i64 %r5, %k
+  %r7: i64 = add.i64 %r6, %m
+  %r8: i64 = xor.i64 %r7, %big
+  ret %r8
+}
+
+fn subrev(%a: i64, %b: i64) -> i64 {
+entry:
+  %w: i64 = sub.i64 %b, %a
+  ret %w
+}
+
+fn main() -> i64 {
+entry:
+  %s: i64 = call sh(-1000:i64, 3:i64)
+  %l: i64 = call lea(17:i64, 9:i64)
+  %v: i64 = call subrev(50:i64, 8:i64)
+  %t: i64 = add.i64 %s, %l
+  %u: i64 = add.i64 %t, %v
+  %r: i64 = and.i64 %u, 255:i64
+  ret %r
+}

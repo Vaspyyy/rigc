@@ -14,16 +14,34 @@ run() {
   got=$("$T/$name"); code=$?
   [ "$code" = "$want" ] && ok "$name:exit" || bad "$name:exit" "$code"
   [ -z "$wantout" ] || { [ "$got" = "$wantout" ] && ok "$name:stdout" || bad "$name:stdout" "$got"; }
+  for regs in 0 1 2 3 6; do
+    for th in 1 3; do
+      if $R "tests/rig/$name.rig" -o "$T/s_$name" --regs $regs --threads $th --chunk 1 2>"$T/s_$name.err"; then
+        got2=$("$T/s_$name"); c2=$?
+        [ "$c2" = "$want" ] && [ "$got2" = "$got" ] && ok "$name:regs$regs:t$th" || bad "$name:regs$regs:t$th" "$c2"
+      else bad "$name:regs$regs:t$th" "$(cat "$T/s_$name.err")"; fi
+    done
+  done
 }
+
+dis() { objdump -D -b binary -m i386:x86-64 -M intel --start-address=128 "$1"; }
 
 ops() {
   name=$1; shift
-  dis=$(objdump -D -b binary -m i386:x86-64 -M intel --start-address=120 "$T/$name")
+  d=$(dis "$T/$name")
   for want in "$@"; do
-    echo "$dis" | grep -qE "$want" && ok "$name:op:$want" || bad "$name:op:$want" "missing"
+    echo "$d" | grep -qE "$want" && ok "$name:op:$want" || bad "$name:op:$want" "missing"
   done
-  echo "$dis" | grep -qE '\s((add|sub|mul|div)(sd|ss|ps)|movsd|movss|movaps|movups|ucomisd|cvtsi2sd|cvttsd2si|cvtss2sd|cvtsd2ss|movq|movd|broadcastss)\s' \
+  echo "$d" | grep -qE '\s((add|sub|mul|div)(sd|ss|ps)|movsd|movss|movaps|movups|ucomisd|cvtsi2sd|cvttsd2si|cvtss2sd|cvtsd2ss|movq|movd|broadcastss)\s' \
     && bad "$name:no_legacy_sse" "legacy SSE found" || ok "$name:no_legacy_sse"
+}
+
+nops() {
+  name=$1; shift
+  d=$(dis "$T/$name")
+  for no in "$@"; do
+    echo "$d" | grep -qE "$no" && bad "$name:absent:$no" "present" || ok "$name:absent:$no"
+  done
 }
 
 err() {
@@ -37,59 +55,100 @@ size=$(wc -c < "$T/exit42")
 [ "$size" -lt 2048 ] && ok exit42:size || bad exit42:size "$size"
 readelf -h "$T/exit42" | grep -q 'Advanced Micro Devices X86-64' && ok exit42:machine || bad exit42:machine readelf
 readelf -l "$T/exit42" | grep -q 'LOAD' && ok exit42:load || bad exit42:load readelf
-ops exit42 'push +rbp' 'mov +rbp,rsp' 'mov +rax,0x2a' 'leave' 'ret' 'mov +eax,0x3c' 'syscall'
+ops exit42 'mov +eax,0x2a' 'ret' 'call' 'mov +rdi,rax' 'mov +eax,0x3c' 'syscall'
+nops exit42 'push +rbp' 'leave'
 
 run fib 1
-ops fib 'push +rbx' 'pop +rbx' 'mov +rbx,rax' 'call' 'cmp +r(bx|1[2-5]),0x2' 'jge ' 'sub +r[a-z0-9]+,0x1' 'add +r[a-z0-9]+,r[a-z0-9]+' 'sete +al'
+ops fib 'push +rbx' 'pop +rbx' 'push +rbp' 'pop +rbp' 'mov +rbx,rdi' 'cmp +rbx,0x2' '7d [0-9a-f]{2} +\sjge ' 'lea +rdi,\[rbx-0x1\]' 'lea +rdi,\[rbx-0x2\]' \
+  'mov +rbp,rax' 'add +rax,rbp' 'e8 [0-9a-f ]{11} +\scall' 'sete +r10b' 'movzx +r10d,r10b' 'cmp +rax,0x8cccc9'
+nops fib 'mov +rbp,rsp' 'sub +rsp'
 
 run arith 87
-ops arith 'imul +r[a-z0-9]+,r[a-z0-9]+,0x6' 'cqo' 'idiv +rcx' 'mov +rax,rdx' 'shl +rax,cl' 'shr +rax,cl' 'sar +rax,cl' \
-  'xor +r[a-z0-9]+,0xff' 'and +r[a-z0-9]+,0xf0' 'or +r[a-z0-9]+,0x5' 'movabs +r[a-z0-9]+,0x100000000'
+ops arith 'mov +r[a-z0-9]+,0x2a' 'cqo' 'mov +r11d,0x3' 'idiv +r11' 'shl +r[a-z0-9]+,0x2' 'shr +r[a-z0-9]+,0x1' 'shr +r[a-z0-9]+,0x20' \
+  'xor +r[a-z0-9]+,0xff' 'and +r[a-z0-9]+,0xf0' 'or +r[a-z0-9]+,0x5' 'movabs +r[a-z0-9]+,0x300000000' 'mov +r[a-z0-9]+,0xfffffffffffffffc' \
+  'add +r[a-z0-9]+,rdx' 'sub +r[a-z0-9]+,r[a-z0-9]+'
 
 run cmp 91
-ops cmp 'setl' 'setle' 'setg' 'setge' 'sete' 'setne'
+ops cmp 'setl' 'setle' 'setg' 'setge' 'sete' 'setne' 'movzx +r[a-z0-9]+,r?[a-z0-9]+' 'test +r11,r11' 'cmp +r11,0x2'
 
 run f64 175
-ops f64 'vaddsd +xmm0,xmm0,xmm1' 'vsubsd' 'vmulsd' 'vdivsd' 'vucomisd +xmm0,xmm1' 'vcvttsd2si +rax,xmm0' \
-  'vcvtsi2sd +xmm0,xmm0,rax' 'vmovq +xmm[01],r11' 'vmovaps +xmm(8|9|1[0-5]),xmm0' 'seta' 'setae' 'setnp' 'setp'
+ops f64 'vmovsd +xmm[0-9]+,QWORD PTR \[rip\+0x' 'vaddsd +xmm[0-9]+,xmm[0-9]+,QWORD PTR \[rip\+0x' 'vsubsd' 'vmulsd' 'vdivsd' \
+  'vucomisd +xmm[0-9]+,xmm[0-9]+' 'vcvttsd2si +r[a-z0-9]+,xmm[0-9]+' 'vxorps +xmm[0-9]+,xmm[0-9]+,xmm[0-9]+' 'vcvtsi2sd +xmm[0-9]+,xmm[0-9]+,r11' \
+  'seta' 'setae' 'setnp' 'setp' 'and +[a-z0-9]+,r11b' 'or +[a-z0-9]+,r11b'
 
 run loop 21
-ops loop 'jmp' 'cmp +r[a-z0-9]+,r[a-z0-9]+' 'mov +rax,r[a-z0-9]+' 'mov +r[a-z0-9]+,rax'
+ops loop '7e [0-9a-f]{2} +\sjle ' 'cmp +r[a-z0-9]+,r[a-z0-9]+' 'mov +r11,r[a-z0-9]+' 'mov +r[a-z0-9]+,r11' 'imul +r[a-z0-9]+,r[a-z0-9]+,0xa' \
+  'xor +r[a-z0-9]+d,r[a-z0-9]+d' 'test +r[a-z0-9]+,r[a-z0-9]+' 'eb [0-9a-f]{2} +\sjmp '
 
 run calls 100
-ops calls 'mov +r8,' 'mov +r9,' 'mov +rdi,' 'mov +rsi,' 'mov +rdx,' 'mov +rcx,' 'vmovq +xmm1,r11'
+ops calls 'mov +r8d,0x5' 'mov +r9d,0x6' 'mov +edi,0x1' 'mov +esi,0x2' 'mov +edx,0x3' 'mov +ecx,0x4' 'lea +rdx,\[rdx\+rdx\*2\]' \
+  'lea +r8,\[r8\+r8\*4\]' 'imul +r9,r9,0x6' 'shl +rsi,0x1' 'shl +rcx,0x2' 'vmovsd +xmm[01],QWORD PTR \[rip\+0x' 'vcvtsi2sd +xmm[0-9]+,xmm[0-9]+,r[ds]i' \
+  'vmulsd +xmm[0-9]+,xmm[0-9]+,xmm[0-9]+' 'vaddsd +xmm0,xmm[0-9]+,xmm[0-9]+' 'push +rbx' 'mov +rbx,rax'
 
 run syscall 33
-ops syscall 'mov +r?ax,0x27' 'syscall'
+ops syscall 'mov +eax,0x27' 'syscall' 'test +rax,rax'
 
 run hello 0 hello
-ops hello 'lea +rax,\[rip\+0x' 'syscall'
+ops hello 'lea +rsi,\[rip\+0x' 'syscall' 'mov +edx,0x6' 'mov +edi,0x1' 'cmp +rax,0x6'
 
 run mmap 48
-ops mmap 'mov +r10,' 'mov +r8,' 'mov +r9,' 'mov +rax,QWORD PTR \[rcx\]' 'mov +QWORD PTR \[rcx\],rax'
+ops mmap 'mov +r10d,0x22' 'mov +r8,0xffffffffffffffff' 'xor +r9d,r9d' 'xor +edi,edi' 'mov +esi,0x1000' 'mov +edx,0x3' 'mov +eax,0x9' 'mov +eax,0xb' \
+  'mov +r[a-z0-9]+,QWORD PTR \[r[a-z0-9]+\]' 'mov +QWORD PTR \[r[a-z0-9]+\],r[a-z0-9]+' 'mov +QWORD PTR \[r[a-z0-9]+\],0x28' \
+  'add +r[a-z0-9]+,QWORD PTR \[r[a-z0-9]+\]' 'lea +r[a-z0-9]+,\[r[a-z0-9]+\+0x8\]'
 
 run soa_fma 136
-ops soa_fma 'vmovaps +ymm0,YMMWORD PTR \[rcx\]' 'vmovaps +YMMWORD PTR \[rcx\],ymm0' 'vfmadd231ps +ymm0,ymm1,ymm2' \
-  'vbroadcastss +ymm0,xmm0' 'vaddps +ymm0,ymm0,ymm1' 'vmovups +ymm0,YMMWORD PTR \[rcx\]' 'vmovups +YMMWORD PTR \[rcx\],ymm0' 'lea +rax,\[rsp\+0x' 'and +rax,0xffffffffffffffc0' \
-  'add +rax,0x40' 'vmovaps +ymm(8|9|1[0-5]),ymm0' 'vmovaps +ymm[012],ymm(8|9|1[0-5])' 'vmovss +DWORD PTR \[rcx\],xmm0' 'vmovss +xmm0,DWORD PTR \[rcx\]' 'vcvtsd2ss +xmm0,xmm0,xmm0' 'vcvtss2sd +xmm0,xmm0,xmm0'
+ops soa_fma 'vmovaps +ymm[0-9]+,YMMWORD PTR \[rdi\+r10\*4\]' 'vmovaps +YMMWORD PTR \[rdi\+r10\*4\],ymm[0-9]+' \
+  'vfmadd231ps +ymm[0-9]+,ymm[0-9]+,YMMWORD PTR \[rdi\+r10\*4\+0x40\]' 'vbroadcastss +ymm0,xmm0' 'vbroadcastss +ymm[0-9]+,DWORD PTR \[rip\+0x' \
+  'vaddps +ymm[0-9]+,ymm[0-9]+,YMMWORD PTR \[rdi\+r10\*4\]' 'vmovups +YMMWORD PTR \[r10\],ymm0' 'lea +rbx,\[rsp\+0x3f\]' 'and +rbx,0xffffffffffffffc0' \
+  'vmovss +DWORD PTR \[rdi\+r10\*4\],xmm0' 'vaddss +xmm0,xmm0,DWORD PTR \[r10\+r9\*4\]' 'vcvtsd2ss +xmm0,xmm0,xmm0' 'vcvtss2sd +xmm0,xmm0,xmm0' \
+  'mov +DWORD PTR \[rdi\+r10\*4\+0x40\],0x40000000' 'sub +rsp,0x120' 'add +rsp,0x120' 'vcvtsi2sd +xmm0,xmm0,r10' '7c [0-9a-f]{2} +\sjl '
 
 run scalar_vec 40
-ops scalar_vec 'vfmadd231sd +xmm0,xmm1,xmm2' 'vfmadd231ss +xmm0,xmm1,xmm2' 'vsubss' 'vmulss' 'vdivss' 'vdivps +ymm0,ymm0,ymm1' \
-  'vmulps +ymm0,ymm0,ymm1' 'vsubps +ymm0,ymm0,ymm1'
+ops scalar_vec 'vfmadd231sd +xmm[0-9]+,xmm[0-9]+,QWORD PTR \[rip\+0x' 'vfmadd231ss +xmm[0-9]+,xmm[0-9]+,DWORD PTR \[rip\+0x' 'vsubss' 'vmulss' 'vdivss' \
+  'vdivps +ymm[0-9]+,ymm[0-9]+,ymm[0-9]+' 'vmulps +ymm[0-9]+,ymm[0-9]+,ymm[0-9]+' 'vsubps +ymm[0-9]+,ymm[0-9]+,ymm[0-9]+' 'vmovss +xmm15,DWORD PTR \[rip\+0x' \
+  'vaddss +xmm[0-9]+,xmm[0-9]+,DWORD PTR \[r10\+0x1c\]'
 
 run regalloc 224
-ops regalloc 'push +r1[2-5]' 'mov +QWORD PTR \[rbp-0x' 'vmovsd +QWORD PTR \[rbp-0x' 'vmovups +YMMWORD PTR \[rbp-0x' \
-  'mov +r(si|di|8|9|10),rax'
+ops regalloc 'push +r1[2-5]' 'pop +r1[2-5]' 'push +rbp' 'vmovups +YMMWORD PTR \[rsp\],ymm12' 'vmovups +ymm12,YMMWORD PTR \[rsp\]' \
+  'vmovups +YMMWORD PTR \[rsp\+0x20\],ymm13' 'vbroadcastss +ymm13,xmm0' 'sub +rsp,0xa0' 'add +rsp,0xa0' 'mov +r12d,0xb' 'mov +ebp,0xa'
 
 run vecswap 12
-ops vecswap 'vmovaps +ymm0,ymm(8|9|1[0-5])' 'vmovaps +ymm(8|9|1[0-5]),ymm0'
+ops vecswap 'vmovaps +ymm15,ymm[0-9]+' 'vmovaps +ymm[0-9]+,ymm15' 'vmovaps +xmm15,xmm[0-9]+' 'vmovaps +xmm[0-9]+,xmm15' 'add +r10,0xffffffffffffffff|sub +r10,0x1'
 
 run aluregs 34
 ops aluregs 'imul +r[a-z0-9]+,r[a-z0-9]+$' 'xor +r[a-z0-9]+,r[a-z0-9]+$' 'and +r[a-z0-9]+,r[a-z0-9]+$' 'or +r[a-z0-9]+,r[a-z0-9]+$' 'sub +r[a-z0-9]+,r[a-z0-9]+$'
 
 run fcmpbr 20
-ops fcmpbr 'vucomisd' 'ja ' 'jae ' 'jb ' 'jbe '
-objdump -D -b binary -m i386:x86-64 -M intel --start-address=120 "$T/fcmpbr" | grep -qE '\s(set[a-z]+|test)\s' && bad fcmpbr:fused "setcc/test left" || ok fcmpbr:fused
+ops fcmpbr 'vucomisd +xmm[0-9]+,QWORD PTR \[rip\+0x' 'vucomisd +xmm15,xmm0' 'ja ' 'jae ' 'jb '
+nops fcmpbr '\s(set[a-z]+|test)\s'
+
+run modes 100
+ops modes 'shlx +r10,rdi,rsi' 'shrx +r10,r10,rsi' 'sarx +rdi,rdi,rsi' 'lea +r[a-z0-9]+,\[rdi\+rsi\*1\]' 'lea +r[a-z0-9]+,\[rdi\+rdi\*4\]' 'shl +r[a-z0-9]+,0x3' \
+  'imul +r[a-z0-9]+,rdi,0x64' 'lea +r[a-z0-9]+,\[rdi\+0x3e8\]' 'movabs +r11,0x123456789a' 'mov +rdi,0xfffffffffffffc18' 'mov +eax,0x7' 'sub +rax,rdi'
+$R tests/rig/modes.rig -o "$T/modes_r1" --regs 1 && "$T/modes_r1"; [ $? = 100 ] && ok modes:regs1:exit || bad modes:regs1:exit "$?"
+d=$(dis "$T/modes_r1")
+for want in 'neg +rax' 'mov +r11,QWORD PTR \[rsp' 'mov +QWORD PTR \[rsp(\+0x[0-9a-f]+)?\],r(11|ax|di|si)' 'shlx +r11,QWORD PTR \[rsp' 'push +r[a-z0-9]+' 'add +rax,QWORD PTR \[rsp'; do
+  echo "$d" | grep -qE "$want" && ok "modes:regs1:op:$want" || bad "modes:regs1:op:$want" missing
+done
+$R tests/rig/loop.rig -o "$T/loop_r0" --regs 0 && "$T/loop_r0"; [ $? = 21 ] && ok loop:regs0:exit || bad loop:regs0:exit "$?"
+d=$(dis "$T/loop_r0")
+for want in 'push +QWORD PTR \[rsp' 'pop +QWORD PTR \[rsp' 'cmp +r11,QWORD PTR \[rsp|cmp +QWORD PTR \[rsp' 'mov +QWORD PTR \[rsp(\+0x[0-9a-f]+)?\],0x'; do
+  echo "$d" | grep -qE "$want" && ok "loop:regs0:op:$want" || bad "loop:regs0:op:$want" missing
+done
+
+run memops 154
+ops memops 'mov +QWORD PTR \[rdi\+r10\*8\],r9' 'mov +DWORD PTR \[rdi\+r10\*8\+0x204\],0x3ff80000' 'add +r9,QWORD PTR \[rdi\+r10\*8\]' \
+  'vaddsd +xmm0,xmm0,QWORD PTR \[rdi\+r10\*8\+0x200\]' 'cmp +r10,QWORD PTR \[rsi\]' 'mov +QWORD PTR \[rdi\+0x1f8\],0x7' '7c [0-9a-f]{2} +\sjl ' \
+  'idiv +r11' 'mov +QWORD PTR \[rbp\+0x0\],0x40'
+nops memops 'mov +rax,r10' 'shl +r[a-z0-9]+,0x3'
+
+run fmaforms 34
+ops fmaforms 'vfmadd213ps +ymm0,ymm1,ymm2' 'vfmadd213sd +xmm0,xmm1,QWORD PTR \[rip\+0x' 'vmovups +YMMWORD PTR \[rsp\+0x20\],ymm12' \
+  'vmovups +ymm12,YMMWORD PTR \[rsp\+0x20\]' 'vaddps +ymm0,ymm15,ymm0' 'vmovups +ymm15,YMMWORD PTR \[rsp\]' 'vsubsd +xmm0,xmm0,xmm1'
+
+run vecmem 3
+ops vecmem 'vmovaps +YMMWORD PTR \[r10\],ymm0' 'vmovups +YMMWORD PTR \[r10\+0x24\],ymm0' 'vmovaps +ymm0,YMMWORD PTR \[r10\]' \
+  'vmovups +ymm1,YMMWORD PTR \[r10\+0x24\]' 'c5 fc 58 d1 +\svaddps +ymm2,ymm0,ymm1' 'vmulps +ymm2,ymm2,ymm0' 'vsubps +ymm2,ymm2,ymm1' 'vmovss +xmm0,DWORD PTR \[r10\]'
 
 for e in use_not_dominated undef_value type_mismatch missing_terminator call_sig block_args no_main undef_soa undef_field bad_op_type; do err "$e"; done
 
@@ -99,13 +158,19 @@ echo "$map" | grep -q '"name":"fib","params":\["i64"\],"ret":"i64"' && ok map:fi
 map=$($R tests/rig/soa_fma.rig --map)
 echo "$map" | grep -q '"soa":\[{"name":"Bodies","cap":16,"size":128,"fields":\[{"name":"px","type":"f32","off":0,"bytes":64},{"name":"vx","type":"f32","off":64,"bytes":64}\]}\]' && ok map:soa || bad map:soa "$map"
 
+python3 tools/litcheck.py $R 4000 7 "$T/lits.txt" || fail=1
+
 for seed in 2 3; do
   python3 tools/gen.py 10000 $seed > "$T/gen$seed.rig"
-  if $R "$T/gen$seed.rig" -o "$T/gen$seed" 2>"$T/gen$seed.err"; then
-    "$T/gen$seed"; c=$?
-    [ "$c" = 0 ] && ok "gen10k:seed$seed" || bad "gen10k:seed$seed" "exit $c"
-  else bad "gen10k:seed$seed" "$(cat "$T/gen$seed.err")"; fi
+  for cfg in "99 1 32768" "99 4 2048" "0 2 4096" "2 3 1" "4 1 32768"; do
+    set -- $cfg
+    if $R "$T/gen$seed.rig" -o "$T/gen$seed" --regs $1 --threads $2 --chunk $3 2>"$T/gen$seed.err"; then
+      "$T/gen$seed"; c=$?
+      [ "$c" = 0 ] && ok "gen10k:seed$seed:regs$1:t$2" || bad "gen10k:seed$seed:regs$1:t$2" "exit $c"
+    else bad "gen10k:seed$seed:regs$1:t$2" "$(cat "$T/gen$seed.err")"; fi
+  done
 done
+$R "$T/gen2.rig" -o "$T/gen2a" --threads 1 && $R "$T/gen2.rig" -o "$T/gen2b" --threads 4 && cmp -s "$T/gen2a" "$T/gen2b" && ok deterministic:threads || bad deterministic:threads "output differs by thread count"
 
 start=$(date +%s%N); "$T/fib"; end=$(date +%s%N)
 echo "{\"bench\":\"fib35\",\"ms\":$(( (end - start) / 1000000 ))}"

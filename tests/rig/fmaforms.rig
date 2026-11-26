@@ -1,0 +1,37 @@
+fn f231(%a: f32x8, %b: f32x8, %c: f32x8) -> f32x8 {
+entry:
+  %r: f32x8 = fma.f32x8 %a, %b, %c
+  ret %r
+}
+
+fn f213(%a: f32x8, %b: f32x8, %c: f32x8) -> f32x8 {
+entry:
+  %r: f32x8 = fma.f32x8 %a, %b, %c
+  %s: f32x8 = add.f32x8 %r, %c
+  %t: f32x8 = add.f32x8 %s, %b
+  ret %t
+}
+
+fn sc(%a: f64, %b: f64) -> f64 {
+entry:
+  %r: f64 = fma.f64 %a, %b, 0.25:f64
+  %s: f64 = sub.f64 %r, %b
+  ret %s
+}
+
+fn main() -> i64 {
+entry:
+  %x: f32x8 = splat.f32x8 2.0:f32
+  %y: f32x8 = splat.f32x8 3.0:f32
+  %z: f32x8 = splat.f32x8 1.0:f32
+  %p: f32x8 = call f231(%x, %y, %z)
+  %q: f32x8 = call f213(%x, %y, %z)
+  %s: f32x8 = add.f32x8 %p, %q
+  %tmp: ptr = alloca 32:i64
+  store.f32x8 %tmp, %s
+  %e: f32 = load.f32 %tmp
+  %ed: f64 = fpext.f64 %e
+  %g: f64 = call sc(%ed, 2.0:f64)
+  %gi: i64 = fptosi.i64 %g
+  ret %gi
+}
