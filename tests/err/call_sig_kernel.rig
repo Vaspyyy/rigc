@@ -1,0 +1,10 @@
+kernel fn k(%n: i64) -> void {
+entry:
+  ret
+}
+
+fn main() -> i64 {
+entry:
+  call k(1:i64)
+  ret 0:i64
+}

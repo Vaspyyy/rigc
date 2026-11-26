@@ -1,0 +1,10 @@
+fn w(%a: i64) -> void {
+entry:
+  ret
+}
+fn main() -> i64 {
+entry:
+  %s: ptr = alloca 64:i64
+  %t: i64 = spawn w, %s, %s, %s
+  ret 0:i64
+}

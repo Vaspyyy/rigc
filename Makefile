@@ -9,10 +9,16 @@ build/rigc: src/rigc.c
 test: build/rigc
 	@sh tests/run.sh
 
+build/rigvk: tools/rigvk.c
+	@mkdir -p build
+	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -o $@ $< -lvulkan
+
+gpu: build/rigvk
+
 bench: build/rigc
 	@python3 tools/bench.py
 
 clean:
 	rm -rf build
 
-.PHONY: test bench clean
+.PHONY: test bench gpu clean

@@ -1,0 +1,155 @@
+import "std/gpu.rig"
+
+kernel fn saxpy(%x: ptr, %y: ptr, %a: f32, %n: i64) -> void {
+entry:
+  %i: i64 = global_id 0:i64
+  %in: bool = lt.i64 %i, %n
+  br %in, body, done
+body:
+  %o: i64 = mul.i64 %i, 4:i64
+  %px: ptr = ptradd.ptr %x, %o
+  %py: ptr = ptradd.ptr %y, %o
+  %xv: f32 = load.f32 %px
+  %yv: f32 = load.f32 %py
+  %r: f32 = fma.f32 %a, %xv, %yv
+  store.f32 %py, %r
+  br done
+done:
+  ret
+}
+
+kernel fn sumsq(%out: ptr, %n: i64) -> void
+  workgroup [32, 1, 1]
+{
+entry:
+  %i: i64 = global_id 0:i64
+  %in: bool = lt.i64 %i, %n
+  br %in, start, done
+start:
+  br loop(0:i64, 0:i64)
+loop(%k: i64, %acc: i64):
+  %sq: i64 = mul.i64 %k, %k
+  %acc2: i64 = add.i64 %acc, %sq
+  %k2: i64 = add.i64 %k, 1:i64
+  %more: bool = le.i64 %k2, %i
+  br %more, loop(%k2, %acc2), fin(%acc2)
+fin(%s: i64):
+  %o: i64 = mul.i64 %i, 8:i64
+  %p: ptr = ptradd.ptr %out, %o
+  %odd: i64 = and.i64 %i, 1:i64
+  %isodd: bool = eq.i64 %odd, 1:i64
+  br %isodd, neg, pos(%s)
+neg:
+  %ns: i64 = sub.i64 0:i64, %s
+  br pos(%ns)
+pos(%v: i64):
+  store.i64 %p, %v
+  br done
+done:
+  ret
+}
+
+fn run(%force_copy: i64) -> i64 {
+entry:
+  %helper: ptr = str "build/rigvk\0"
+  %g: ptr = call gpu_open(%helper, 1048576:i64, %force_copy)
+  %null: bool = eq.ptr %g, 0:ptr
+  br %null, e10, loaded
+loaded:
+  %mod: ptr = spirv_module
+  %lr: i64 = call gpu_load(%g, %mod)
+  %heap: ptr = call gpu_heap(%g)
+  %y: ptr = ptradd.ptr %heap, 4096:i64
+  br fill(0:i64)
+fill(%i: i64):
+  %o: i64 = mul.i64 %i, 4:i64
+  %px: ptr = ptradd.ptr %heap, %o
+  %py: ptr = ptradd.ptr %y, %o
+  %fd: f64 = sitofp.f64 %i
+  %f: f32 = fptrunc.f32 %fd
+  store.f32 %px, %f
+  store.f32 %py, 1.0:f32
+  %i2: i64 = add.i64 %i, 1:i64
+  %more: bool = lt.i64 %i2, 1000:i64
+  br %more, fill(%i2), go
+go:
+  %pc: ptr = call gpu_pc(%g)
+  %dx: ptr = call gpu_addr(%g, %heap)
+  %dy: ptr = call gpu_addr(%g, %y)
+  store.ptr %pc, %dx
+  %pc1: ptr = ptradd.ptr %pc, 8:i64
+  store.ptr %pc1, %dy
+  %pc2: ptr = ptradd.ptr %pc, 16:i64
+  store.f32 %pc2, 2.0:f32
+  %pc3: ptr = ptradd.ptr %pc, 24:i64
+  store.i64 %pc3, 1000:i64
+  %name: ptr = str "saxpy\0"
+  %st: i64 = call gpu_dispatch(%g, %name, 16:i64, 1:i64, 1:i64)
+  %stok: bool = eq.i64 %st, 0:i64
+  br %stok, check(0:i64), e11
+check(%j: i64):
+  %more2: bool = lt.i64 %j, 1000:i64
+  br %more2, chk(%j), k2
+chk(%k: i64):
+  %o2: i64 = mul.i64 %k, 4:i64
+  %py2: ptr = ptradd.ptr %y, %o2
+  %v: f32 = load.f32 %py2
+  %vd: f64 = fpext.f64 %v
+  %vi: i64 = fptosi.i64 %vd
+  %k2x: i64 = mul.i64 %k, 2:i64
+  %want: i64 = add.i64 %k2x, 1:i64
+  %same: bool = eq.i64 %vi, %want
+  %k3: i64 = add.i64 %k, 1:i64
+  br %same, check(%k3), e12
+k2:
+  %out: ptr = ptradd.ptr %heap, 65536:i64
+  %dout: ptr = call gpu_addr(%g, %out)
+  store.ptr %pc, %dout
+  store.i64 %pc1, 100:i64
+  %name2: ptr = str "sumsq\0"
+  %st2: i64 = call gpu_dispatch(%g, %name2, 4:i64, 1:i64, 1:i64)
+  %st2ok: bool = eq.i64 %st2, 0:i64
+  br %st2ok, c2(0:i64, 0:i64), e13
+c2(%i3: i64, %acc: i64):
+  %more3: bool = lt.i64 %i3, 100:i64
+  br %more3, c2b(%i3, %acc), fin
+c2b(%i4: i64, %acc4: i64):
+  %sq: i64 = mul.i64 %i4, %i4
+  %acc5: i64 = add.i64 %acc4, %sq
+  %odd: i64 = and.i64 %i4, 1:i64
+  %isodd: bool = eq.i64 %odd, 1:i64
+  %neg: i64 = sub.i64 0:i64, %acc5
+  %oz: i64 = mul.i64 %odd, %neg
+  %ev: i64 = sub.i64 1:i64, %odd
+  %pz: i64 = mul.i64 %ev, %acc5
+  %wantv: i64 = add.i64 %oz, %pz
+  %o3: i64 = mul.i64 %i4, 8:i64
+  %p3: ptr = ptradd.ptr %out, %o3
+  %got: i64 = load.i64 %p3
+  %eq3: bool = eq.i64 %got, %wantv
+  %i5: i64 = add.i64 %i4, 1:i64
+  br %eq3, c2(%i5, %acc5), e14
+fin:
+  %mode: i64 = call gpu_mode(%g)
+  call gpu_close(%g)
+  ret %mode
+e10:
+  ret 10:i64
+e11:
+  ret 11:i64
+e12:
+  ret 12:i64
+e13:
+  ret 13:i64
+e14:
+  ret 14:i64
+}
+
+fn main() -> i64 {
+entry:
+  %a: i64 = call run(0:i64)
+  %b: i64 = call run(1:i64)
+  %a10: i64 = mul.i64 %a, 10:i64
+  %r: i64 = add.i64 %a10, %b
+  ret %r
+}

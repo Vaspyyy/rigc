@@ -11,7 +11,7 @@ Never trust hand-written x86 ModR/M / REX / VEX bitfields without this. Run `mak
 No human reads, edits, or formats this code. Only LLMs. Optimize for: LLM token efficiency, zero ambiguity, compile speed, runtime speed on the target.
 - No prose comments. Use `require` / `ensure` / `invariant` contracts in `.rig`; use `assert`-style checks in C.
 - No colored or pretty output. All errors, dumps, and timings are single-line compact JSON on stderr:
-  `{"err":"<code>","span":[start,end],"line":N,"expected":"...","got":"..."}`
+  `{"err":"<code>","file":"path","span":[start,end],"line":N,"expected":"...","got":"..."}` (`span` = byte offsets into all loaded files concatenated, `line` = line in `file`)
 
 ## Target lock
 - `x86_64-linux-znver3` only (Ryzen 7 5800X: 8C/16T, AVX2, 2x256-bit FMA, 64B lines, L1d 32KiB, L2 512KiB, L3 32MiB).
@@ -24,22 +24,22 @@ No human reads, edits, or formats this code. Only LLMs. Optimize for: LLM token 
 - Global register variables: `w` (r15) = per-thread context `W`, `cp` (r14) = code emit pointer, `tp` (r13) = token cursor. Never call code that clobbers them.
 - Memory: `mmap` MAP_NORESERVE, 1 GiB region set per thread (`tmp` reset per fn, `code`, `meta`, call refs, string refs, name table). Bump allocation, never `free()`. Source is `mmap`ed with zero padding.
 - Pipeline:
-  1. `scan` (serial, AVX2): items = lines starting with `fn ` / `soa ` at column 0. Parse all `soa`. Parse every `@inline` fn into a template.
+  1. `scan` (serial, AVX2): items = lines starting with `fn ` / `soa ` / `import ` / `kernel fn ` at column 0. If there is any `import`, all files are read into one contiguous buffer (each file once) and scanned again. Parse all `soa`. Compile every `kernel fn` to SPIR-V (serial, source order). Parse every `@inline` fn into a template.
   2. Chunks = consecutive items >= `--chunk` bytes (default 32768). Threads (raw `clone` + futex, main thread works too) take chunks from an atomic counter. Output is identical for any thread count.
   3. Per fn: [cache lookup] -> `lex` (AVX2, token = whitespace/bracket-delimited word) -> `parse` to flat `Ins[]` (values = u32 ids, use counts kept while parsing; `@inline` call sites expand templates in place) -> `unroll_pass` -> `prep` (cmp+br fusion, address folding `[base+idx*scale+disp]`, load-op fusion) -> `analyze` (RPO, dominators = strict-SSA check `use_not_dominated`, interval hull + back-edge extension, loop-depth weights) -> `regalloc` (linear scan, hints, weighted eviction) -> `emit_fn` -> `finish_fn` (rel8 relaxation, alignment padding, per-fn const pool, copy into chunk).
-  4. `link` (serial): fn table, `call_sig`/`undef_fn`/`no_main`, patch call rel32 and string `lea`, entry stub, strings. `writev`.
+  4. `link` (serial): fn table, `call_sig`/`undef_fn`/`no_main`, effects closure over direct calls (`effect_violation`), patch call/`fnaddr`/`spawn` rel32 and string `lea`, entry stub, strings. `writev`.
 - Errors in worker threads: recorded per chunk, lowest chunk index is reported (deterministic).
 - Custom ABI (not SysV): no frame pointer, no stack alignment guarantee, rsp-relative spill slots.
   - GPR pool (14): rax rcx rdx rsi rdi r8 r9 r10 (caller-saved) + rbx rbp r12-r15 (callee-saved). Scratch: r11. Extra temps are pushed/popped (`tmp_gp`).
   - Vector pool: ymm0-11 caller-saved, ymm12-14 callee-saved, ymm15 scratch.
-  - Args: int/ptr/bool rdi rsi rdx rcx r8 r9 (max 6), f64/f32/f32x8 ymm0-7 (max 8). Return rax / ymm0. Entry stub: `call main; mov rdi,rax; mov eax,60; syscall`.
-  - Clobbers: call = all caller-saved; syscall = rax rcx r11 + used arg regs; div/rem = rax rdx (dividend may sit in rax if it dies there).
+  - Args: int/ptr/bool rdi rsi rdx rcx r8 r9 (max 6), f64/f32/f32x8 ymm0-7 (max 8). Return rax / ymm0. Entry stub: `call main; mov rdi,rax; mov eax,231; syscall` (exit_group, kills all threads).
+  - Clobbers: call/icall = all caller-saved; syscall = rax rcx r11 + used arg regs; spawn = rax rcx rdx rsi rdi r10 r11; div/rem = rax rdx (dividend may sit in rax if it dies there); atomic_cas = rax (expected value may sit in rax).
   - Hints (in order): use-site reg (call arg, ret, syscall arg) -> edge-target param reg (chained) -> dying operand reg -> incoming edge arg reg -> fixed result reg.
   - No free reg -> evict the active value with the lowest loop-weighted use count, or spill the new one. Slots never reused.
   - Block args / call args / fn params = parallel move (cycle temp r11 / ymm15, mem->mem via push/pop).
   - Shrink-wrap: if the entry block branches to a `ret` block and neither needs the frame, the prologue moves to the other successor.
 - Emit rules: `lea` for 3-operand add / mul by 3,5,9; `shl` for mul by 2^k; BMI2 `shlx/shrx/sarx` for variable shifts; `test r,r` for cmp 0; `xor r32,r32` zero; imm8 forms; rel8 jumps; 2-byte VEX when possible; float consts rip-relative from a per-fn pool; aligned `load.f32x8` may fuse into the consumer (then it no longer faults on misalignment).
-- Cache (`--cache FILE`): key = 128-bit hash of the fn item text mixed with env (compiler version, `--regs`, relax/shrink flags, all `soa` texts, all `@inline` fn texts). Entry = code + call refs + string refs (names/strings stored inline). Append-only; rewritten compact when > 4x live size. Any mismatch -> recompile, never wrong code.
+- Cache (`--cache FILE`): key = 128-bit hash of the fn item text mixed with env (compiler version, `--regs`, relax/shrink/contracts flags, all `soa`, `kernel` and `@inline` fn texts). Entry = code + call refs + string refs (names/strings stored inline). Append-only; rewritten compact when > 4x live size. Any mismatch -> recompile, never wrong code.
 - Goal: self-host rigc in rigc ASAP.
 
 ## Language: `.rig` = typed SSA source
@@ -48,14 +48,14 @@ No human reads, edits, or formats this code. Only LLMs. Optimize for: LLM token 
 - Plain-word ops: `add`, `fma`, `load`, `br`, `ret`.
 - Blocks with params: `loop(%i: i64):`, `br loop(%next)`.
 - Hardware types map 1:1 to ymm: `f32x8 f64x4 i32x8 u8x32` (only `f32x8` implemented).
-- Fn headers carry `effects [...]`, `require`, `ensure`, optional `perf_budget {...}` (not parsed yet).
+- Fn headers carry `effects [...]`, `require`, `ensure`, optional `perf_budget {...}` (`perf_budget` not parsed yet).
 - `soa` structs: each field is its own 64B-aligned array.
 - `syscall(num, a1..a6)` is a builtin. No glibc ever.
-- No build files: `rigc main.rig` follows imports (imports not implemented yet).
+- No build files: `rigc main.rig` follows imports.
 
 ## Canonical layout (strict, enforced by the lexer)
 - Tokens are separated by whitespace or by `( ) [ ] { } "`. Everything else belongs to a word.
-- `fn` / `soa` start at column 0. Anything else at column 0 inside a fn is a block label.
+- `fn` / `soa` / `import` / `kernel fn` start at column 0. Anything else at column 0 inside a fn is a clause, `{`, or a block label.
 - `,` and `:` attach to the word before them: `%a, %b`, `%x: i64`, `entry:`, `1:i64,`. `op.type` is one word. `->` and `=` are words.
 - After `)` a separator is its own word: `loop(%i2), done` and `loop(%i: i64):`.
 - Value names: any word chars. Fn / block / soa / field names: `[A-Za-z_][A-Za-z0-9_]*`. `fn` and `soa` are reserved.
@@ -63,15 +63,26 @@ No human reads, edits, or formats this code. Only LLMs. Optimize for: LLM token 
 
 ## Grammar as implemented
 ```
-program  = (fn | soa)*
+program  = (import | fn | kernel | soa)*
+kernel   = "kernel" fn                                          (+ clause "workgroup" "[" X "," Y "," Z "]", default [64,1,1])
+import   = "import" "\"" PATH "\""          (std/x.rig -> <rigc>/../std/x.rig, else relative to importing file; each file loaded once)
 soa      = "soa" NAME "[" CAP "]" "{" FIELD ":" (i64|f64|f32) ("," ...)* "}"
-fn       = "fn" NAME "(" params? ")" "->" TYPE ["@inline" | "@inline(" DEPTH ")"] "{" block+ "}"
+fn       = "fn" NAME "(" params? ")" "->" TYPE ["@inline" | "@inline(" DEPTH ")"] clause* "{" block+ "}"
+clause   = "effects" "[" EFFECT ("," EFFECT)* "]"                 EFFECT = pure | no_syscall | no_alloc | leaf
+         | "require" "{" (inst | "check" opnd(bool))* "}"
+         | "ensure" ("(" "%"NAME ")")? "{" (inst | "check" opnd(bool))* "}"   (name binds the return value; omit for void)
 params   = "%"NAME ":" TYPE ["@reduce"] ("," ...)*
 block    = LABEL ["(" params ")"] ["@unroll(" N ")"] ["align(" 16|32|64 ")"] ":" inst* term      (LABEL ":" when no params/hints)
-inst     = "%"NAME ":" TYPE "=" rhs | "call" NAME "(" args? ")" | ("store"|"storeu") "." TYPE opnd(ptr) "," opnd
+inst     = "%"NAME ":" TYPE "=" rhs | "call" NAME "(" args? ")" | "icall" opnd(ptr) "(" args? ")"
+         | ("store"|"storeu") "." TYPE opnd(ptr) "," opnd | ("store8"|"store32") ".i64" opnd(ptr) "," opnd
+         | "atomic_store.i64" opnd(ptr) "," opnd | "fence"
 rhs      = OP "." TYPE opnd "," opnd | "fma." VT opnd "," opnd "," opnd | CAST "." TYPE opnd
-         | ("load"|"loadu") "." TYPE opnd(ptr) ["@prefetch(" l1|l2|l3 "," BYTES ")"] | "ptradd.ptr" opnd(ptr) "," opnd(i64)
-         | "call" NAME "(" args? ")" | "syscall" opnd ("," opnd)*
+         | ("load"|"loadu") "." TYPE opnd(ptr) ["@prefetch(" l1|l2|l3 "," BYTES ")"] | ("load8"|"load32") ".i64" opnd(ptr)
+         | "ptradd.ptr" opnd(ptr) "," opnd(i64)
+         | "call" NAME "(" args? ")" | "icall" opnd(ptr) "(" args? ")" | "syscall" opnd ("," opnd)*
+         | "atomic_add.i64" p "," v | "atomic_cas.i64" p "," expected "," new | "atomic_load.i64" p   (all return old/current i64)
+         | "global_id" 0|1|2:i64 (kernel only) | "spirv_module" (ptr to [u64 nbytes][SPIR-V words] of all kernels)
+         | "fnaddr" NAME | "spawn" NAME "," opnd(stack_top ptr) "," opnd(arg ptr) "," opnd(tid_word ptr)
          | "alloca" (LITERAL:i64 | SOANAME) | "sizeof" SOANAME | "field" SOANAME "." FIELD "," opnd(ptr) | "str" "\"...\""
 term     = "ret" opnd? | "br" target | "br" opnd "," target "," target | "br.prob(" P ")" opnd "," target "," target
 target   = LABEL ("(" args ")")?
@@ -86,12 +97,19 @@ CAST     = sitofp.f64(i64) fptosi.i64(f64) zext.i64(bool) fpext.f64(f32) fptrunc
 - `fma.T a, b, c` = a*b + c. `load/store.f32x8` = aligned (`vmovaps`), `loadu/storeu.f32x8` = unaligned. `load/store` of `i64 ptr bool` move 8 bytes.
 - `alloca` is static per instruction (same address every loop iteration), 64B aligned, lives until fn returns. Max 1 GiB per fn; use mmap via `syscall 9` beyond that.
 - `soa NAME[CAP]`: field k is a 64B-aligned array at `field` offset = sum of previous fields' `round64(CAP*elem_size)`. `sizeof` = total bytes.
+- `load8/load32.i64` zero-extend 1/4 bytes into i64; `store8/store32.i64` write only the low 1/4 bytes (needed for u32 ring indices next to kernel-written fields). For signed i32: `shl 32` then `sar 32`.
+- Contracts: `require` runs before the entry block (can use params). `ensure` runs on every `ret` (every `ret v` becomes `br __post(v)`), can use params + the bound return value, not body values. A failed `check` writes `{"contract":"require|ensure","fn":NAME,"check":K}\n` to fd 2 and exit_group(134). K counts checks per clause from 0. `--no-contracts` compiles checks away (clause values still computed). Trap blocks are laid out cold (end of fn). Contracts of an `@inline` fn are inlined with it.
+- Effects (checked at link time, transitively through direct calls and `spawn`): `pure` = no store/atomic write/fence/syscall/spawn/icall (loads allowed); `no_syscall` = no syscall/spawn/icall; `no_alloc` = no alloca/icall; `leaf` = no calls in this fn (an inlined call still counts). Violation -> `effect_violation` at the clause. `--map` shows declared `effects`, inferred `does` (syscall, alloc, write, indirect, call) and require/ensure counts.
+- Atomics: `atomic_add` = lock xadd, `atomic_cas` = lock cmpxchg, `atomic_store` = xchg (seq_cst), `atomic_load` = mov (x86 acquire), `fence` = mfence. i64 only. Futex words are the low 32 bits of an i64 slot.
+- `icall` = indirect call through a `fnaddr` ptr (`call rax`). Signature is NOT checked: caller must match the target fn exactly. `fnaddr` of an `@inline` fn gives its out-of-line copy.
+- `spawn F, top, arg, tidp` = raw `clone` (VM|FS|FILES|SIGHAND|THREAD|SYSVSEM|PARENT_SETTID|CHILD_CLEARTID). F must be `(ptr) -> void`. `top` must be 16B aligned. Child runs F(arg) then exits the thread. Kernel writes tid to `*tidp` and zeroes + futex-wakes it on exit (use for join). Returns tid or -errno.
+- Process exit (`main` return) uses `exit_group`, killing all threads.
 - `str` = pointer to bytes after the code (read-only, no NUL added). Escapes: `\n \t \0 \\ \"`. One line only.
 - `main() -> i64` is required; its return value is the process exit code. Literals: `42:i64`, `0xff:i64`, `1.5:f64`, `1.5:f32`, `0:ptr`, `1:bool`. No f32x8 literals: use `splat`.
 - Float/vector code is VEX only. Tests assert zero legacy SSE.
 
 ## Hints (all explicit, none change results except `@reduce`)
-- `@inline` on a fn: every call site (in any fn, any order in the file) is replaced by the body. `@inline(d)`: self-recursive calls are also expanded `d` levels (0..6), in the fn itself and at call sites. An `@inline` fn only inlines other `@inline` fns defined above it.
+- `@inline` on a fn: every call site (in any fn, any order in the file) is replaced by the body. A single-block `@inline` fn is spliced straight into the calling block (so it can be called inside an `@unroll` block); others split the block. `@inline(d)`: self-recursive calls are also expanded `d` levels (0..6), in the fn itself and at call sites. An `@inline` fn only inlines other `@inline` fns defined above it.
 - `@unroll(n)` (2..16) on a self-loop block. Required shape, else `bad_unroll`:
   `L(%i: i64, ...) @unroll(n):` ... `%next: i64 = add.i64 %i, STEP:i64` (STEP > 0) ... `%more: bool = lt.i64 %next, %bound` ... `br %more, L(%next, ...), exit(...)`.
   `%bound` is a literal or defined outside the block; values defined in the block leave only through `br` args; `%i + n*STEP` must not overflow.
@@ -104,15 +122,41 @@ CAST     = sitofp.f64(i64) fptosi.i64(f64) zext.i64(bool) fpext.f64(f32) fptrunc
 ## Vertical slices (do one at a time, each ends in a running binary)
 1. [x] Raw ELF64 hello: `_start` -> write "hello\n" -> exit(42). Binary < 2 KB.
 2. [x] Typed SSA parser + i64/f64 arithmetic, blocks, branches, calls. `fib(35)` runs native. `rigc --map`.
-   - Debt: `effects`/`require`/`ensure`/`perf_budget`, `mod`, imports not parsed yet.
+   - Debt: `perf_budget`, `mod` not parsed yet.
 3. [x] Pointers, slices, `soa`, `f32x8` with VEX `vmovaps`/`vfmadd231ps`. Zero legacy SSE in objdump.
-   - Debt: no i32/u32/u8/i32x8/f64x4/u8x32 yet; no f32 compares; no byte loads; slices = ptr + i64 by convention; soa capacity is compile-time only.
+   - Debt: no i32/u32/u8 value types (use load8/load32 + shifts); no i32x8/f64x4/u8x32; no f32 compares; slices = ptr + i64 by convention; soa capacity is compile-time only.
 4. [x] 100k-LOC synthetic generator + per-phase timings JSON in microseconds.
    - `tools/gen.py LINES SEED [hints]` simulates every fn in Python and bakes the expected hash into `main`; binary exits 0 iff compiler output matches.
 4b. [x] Speed pass: no-libc build, AVX2 lexer, strict layout, new backend (addressing modes, fusion, custom ABI, shrink-wrap), threads, `--cache`, `@inline`, `@unroll`/`@reduce`, `br.prob`, `@prefetch`, `align`.
    - Baseline numbers of the previous compiler: `bench/baseline.json` (cloud Xeon 2.1 GHz, 4 vCPU). `python3 tools/bench.py --compare bench/baseline.json` prints the table.
-   - Debt: per-fn clobber sets (conflicts with per-fn parallel compile and cache), live-range splitting, loop rotation for while-style loops, parallel `scan`, f64 `eq/ne` branch fusion, hint propagation through `zext`.
+   - Debt: per-fn clobber sets (conflicts with per-fn parallel compile and cache), live-range splitting, loop rotation for while-style loops, parallel `scan`, f64 `eq/ne` branch fusion, hint propagation through `zext`, `not_in_kernel` reports the fn name span (not the statement), `@unroll` needs a single-block loop (multi-block `@inline` callees inside it -> `bad_unroll`).
 5. [ ] Stdlib: io_uring, 16-thread pinned pool (clone3, futex, sched_setaffinity), `--profile-json` via perf_event_open, SPIR-V hooks.
+   - [x] 5a thread pool: `std/thread.rig` = `thr_pool_new(n) -> ptr`, `thr_parallel_for(pool, fnaddr, ctx, n)` (job fn sig `(ptr ctx, i64 i) -> void`, caller thread also works), `thr_pool_join(pool)`. Workers pinned to core `idx & 63` (pin failure ignored on small boxes). Futex sleep/wake, no spinning. Uses `clone` not `clone3` (same semantics, simpler).
+     Pool header layout (bytes): 0 fn, 8 ctx, 16 n, 32 quit, 40 nthreads, 64 next (own line), 128 parked (own line), 192 gen (own line), 1024+64*i worker rec {pool, idx, tid_word}. Max 64 workers.
+     Correctness rule: parallel_for returns only after every worker has parked, so no straggler can touch `next` of the next job.
+   - [x] 5b `--profile-json`: compile, fork, child blocks on a pipe, parent opens perf counters on child pid (inherit=1 so threads count, enable_on_exec=1), child execs. Prints one JSON line to stdout:
+     `{"exit","signal"?,"wall_ns","counters":{cycles,instructions,branches,branch_misses,cache_refs,cache_misses,l1d_read_access,l1d_read_miss,llc_read_miss,task_clock_ns,page_faults,context_switches,cpu_migrations},"derived":{ipc,branch_miss_rate,cache_miss_rate,l1d_miss_rate},"multiplexed","perf_event_paranoid","unavailable":{name:reason}}`
+     Missing counters are `null` and listed in `unavailable` with the reason. Values are scaled by enabled/running when multiplexed. HW events exclude kernel; SW events do not.
+     Cloud VMs have no PMU: only SW counters work there (ENOENT for HW).
+   - [x] 5c io_uring: `std/uring.rig` = `uring_new(entries) -> ptr` (null on failure), `uring_prep_rw(u, op, fd, buf, len, off) -> i64` (returns user_data tag = SQ tail, or -1 if full), `uring_submit(u, n, wait) -> i64` (io_uring_enter, GETEVENTS if wait>0), `uring_reap(u, out16) -> i64` (1 if a CQE was popped: out[0]=user_data, out[8]=res sign-extended).
+     Assumes IORING_FEAT_SINGLE_MMAP (kernel >= 5.4). Opcodes: NOP 0, READ 22, WRITE 23 (off -1 = current position for pipes/tty).
+     Control block (mmap'd 4 KiB): 0 fd, 8 ring ptr, 16 sqes ptr, 24 sq_entries, 256.. io_uring_params (sq_off at 296.., cq_off at 336..).
+   - [x] 5d GPU (verified on lavapipe in cloud; RTX 3070 pending):
+     - `kernel fn` -> SPIR-V 1.5 (Vulkan 1.2), PhysicalStorageBuffer64: a kernel `ptr` is a GPU buffer device address, so ptradd/load/store work like CPU code. Params arrive as push constants, 8 bytes per param in order (max 16 = 128 B). Types: i64, ptr, f32, f64 (bool only as values).
+     - Kernel subset: int/bool/f32/f64 ops, cmp, casts (no splat), fma (GLSL Fma), load/store.{i64,ptr,f32,f64} (aligned), ptradd, global_id, br, ret. No calls/syscalls/alloca/atomics/vectors/contracts (`not_in_kernel`).
+     - Structured CFG is derived automatically: block params -> OpPhi; loop = header with exactly one back edge (latch = continue target) and exactly one exit block (= loop merge); other conditional branches get OpSelectionMerge at the immediate post-dominator unless they break/continue. Violations -> `kernel_cfg` with a hint (e.g. "add a separate join block" when two constructs would share a merge).
+     - `rigc f.rig --spirv out.spv` writes the module (main optional then). Every kernel test is validated with `spirv-val --target-env vulkan1.2`.
+     - `tools/rigvk.c` (C, links libvulkan; `make gpu` -> build/rigvk) is the only libc/Vulkan code. rig binaries stay static/no-libc and talk to it over a shared memfd (dup2'd to fd 3 in the helper) + cross-process futexes.
+       shm layout: ctl page [0 req, 8 done, 16 cmd(1 dispatch, 2 quit), 24 status, 32 spv_off=4096, 40/48/56 gx/gy/gz, 64 dev_base, 72 heap_off=1052672, 80 ready(1 ok, -1 fail), 88 mode(1 zero-copy, 2 copy), 96 force_copy, 128..255 push constants, 256..511 entry name, 512 pid, 520 fd, 528 size, 600 argv, 704 timespec] | 1 MiB SPIR-V area at 4096 | heap.
+       Zero-copy via VK_EXT_external_memory_host (imports the shm heap); fallback: host-visible buffer + memcpy in/out per dispatch. Pipelines cached by (module hash, entry name).
+     - `std/gpu.rig`: `gpu_open(helper_path, heap_bytes, force_copy) -> ptr` (null on failure), `gpu_load(g, spirv_module)`, `gpu_heap(g)`, `gpu_addr(g, cpu_ptr_in_heap) -> gpu ptr`, `gpu_pc(g)` (write params at +8k), `gpu_dispatch(g, "name\0", gx, gy, gz) -> status` (0 ok, -2 helper died), `gpu_mode(g)`, `gpu_close(g)`. Waits use 1 s futex timeouts + wait4(WNOHANG) so a dead helper never hangs the caller.
+     - Cloud setup used: apt `spirv-tools mesa-vulkan-drivers libvulkan-dev vulkan-tools` (lavapipe = CPU Vulkan 1.4).
+
+## Needs verification on the real 5800X (cloud box is an Intel Xeon VM, no PMU, 4 cores)
+- [ ] `--profile-json` hardware counters return numbers (cycles, instructions, ipc, l1d misses). Check `perf_event_paranoid` <= 2 if they show EACCES.
+- [ ] `std/thread.rig` pins 16 workers to cores 0-15 (on cloud only 0-3 exist; pin errors are ignored).
+- [ ] `make test` and `make bench` pass on Zen 3; record the 100k bench number here.
+- [ ] `make gpu && make test` runs `tests/gpu/e2e.rig` on the RTX 3070 (rigvk picks the discrete GPU). Check `gpu_mode` (1 = zero-copy via external_memory_host). Needs `spirv-tools`, `vulkan-headers`/`libvulkan-dev` and the NVIDIA Vulkan driver.
 
 ## Commands
 - `make` -> builds `build/rigc`
@@ -122,6 +166,10 @@ CAST     = sitofp.f64(i64) fptosi.i64(f64) zext.i64(bool) fpext.f64(f32) fptrunc
 - `--time` -> stderr `{"us":{"read","scan","lex","parse","analyze","codegen","link","write","total"},"lines","fns","ins","bytes","threads","par_us","pre_us"}`. Phase values are CPU time summed over threads; `total` is wall time.
 - `--map` -> one-line JSON manifest of fns (name, params, ret, addr, size) and soa layouts; writes no binary
 - `--threads N` (default: online CPUs, max 64), `--chunk BYTES`, `--cache FILE`
+- `make gpu` -> build/rigvk (needs vulkan headers + libvulkan; the only libc code in the repo)
+- `--spirv out.spv` -> write the SPIR-V module of all `kernel fn`s (`main` optional then)
+- `--no-contracts` -> drop require/ensure checks
+- `--profile-json` -> compile, run the binary under perf counters, print one JSON line to stdout
 - Test-only: `--regs N` (shrink both register pools), `--no-relax`, `--no-shrink`, `--lits` (file of `literal:type` lines -> hex bits)
 - Tests: `tests/rig/*.rig` (run + exit code + objdump opcodes), `tests/err/*.rig` (must fail with the given code). Wire new ones into `tests/run.sh`.
 

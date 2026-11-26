@@ -61,7 +61,7 @@ size=$(wc -c < "$T/exit42")
 [ "$size" -lt 2048 ] && ok exit42:size || bad exit42:size "$size"
 readelf -h "$T/exit42" | grep -q 'Advanced Micro Devices X86-64' && ok exit42:machine || bad exit42:machine readelf
 readelf -l "$T/exit42" | grep -q 'LOAD' && ok exit42:load || bad exit42:load readelf
-ops exit42 'mov +eax,0x2a' 'ret' 'call' 'mov +rdi,rax' 'mov +eax,0x3c' 'syscall'
+ops exit42 'mov +eax,0x2a' 'ret' 'call' 'mov +rdi,rax' 'mov +eax,0xe7' 'syscall'
 nops exit42 'push +rbp' 'leave'
 
 run fib 1
@@ -190,6 +190,97 @@ set -- $o
 [ $# = 2 ] && [ "$(dis "$T/hints" | sed -n "${1}p" | grep -c lea)" = 1 ] && ok hints:cold_last || bad hints:cold_last "$o"
 sed -E 's/ @reduce//g; s/ @unroll\([0-9]+\)//; s/ align\([0-9]+\)//; s/ @prefetch\([a-z0-9]+, [0-9]+\)//; s/br\.prob\([0-9.]+\)/br/' tests/rig/hints.rig > "$T/hints_plain.rig"
 $R "$T/hints_plain.rig" -o "$T/hints_plain" && "$T/hints_plain"; [ $? = 59 ] && ok hints:plain_same || bad hints:plain_same "$?"
+
+run mix 36
+sed -E 's/ @reduce//g; s/ @unroll\([0-9]+\)//; s/ @inline(\([0-9]\))?//' tests/rig/mix.rig > "$T/mix_plain.rig"
+$R "$T/mix_plain.rig" -o "$T/mix_plain" && "$T/mix_plain"; [ $? = 36 ] && ok mix:plain_same || bad mix:plain_same "$?"
+[ "$(dis "$T/mix" | grep -cE 'imul +r[a-z0-9]+,r[a-z0-9]+$')" -ge 4 ] && ok mix:unroll_inline || bad mix:unroll_inline "inline helper not spliced into unrolled loop"
+
+run atomics 140
+ops atomics 'lock xadd QWORD PTR \[r10\],rbx' 'lock cmpxchg QWORD PTR \[r10\],r11' 'xchg +QWORD PTR \[r10\],r11' 'mfence' 'call +rax' 'lea +rax,\[rip' \
+  'mov +eax,0xf' 'mov +rbp,rax'
+
+run threads 0
+ops threads 'mov +edi,0x350f00' 'mov +eax,0x38' 'xor +ebp,ebp' 'call +rax' 'sub +rsi,0x10' 'mov +QWORD PTR \[rsi\],r11' 'mov +QWORD PTR \[rsi\+0x8\],rax' 'mov +rdx,r10'
+fails=0
+for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do timeout 10 "$T/threads"; [ $? = 0 ] || fails=$((fails+1)); done
+[ "$fails" = 0 ] && ok threads:stress20 || bad threads:stress20 "$fails failures"
+
+run narrow 0
+ops narrow 'movzx +edi,BYTE PTR \[r10\+0x8\]' 'mov +r8d,DWORD PTR \[r10\]' 'mov +BYTE PTR \[r10\+0x8\],0xff' 'mov +DWORD PTR \[r10\],0x34567890'
+$R tests/rig/narrow.rig -o "$T/narrow_r0" --regs 0 && "$T/narrow_r0"; [ $? = 0 ] && ok narrow:regs0:exit || bad narrow:regs0:exit "$?"
+d=$(dis "$T/narrow_r0")
+for want in 'movzx +eax,BYTE PTR \[r11' 'mov +eax,DWORD PTR \[r11\]' 'push +rax' 'pop +rax'; do
+  echo "$d" | grep -qE "$want" && ok "narrow:regs0:op:$want" || bad "narrow:regs0:op:$want" missing
+done
+
+run uring 0 "hello from io_uring"
+[ "$(cat "$T/uring.txt")" = "rigc ring!" ] && ok uring:file || bad uring:file "$(cat "$T/uring.txt")"
+fails=0
+for i in 1 2 3 4 5 6 7 8 9 10; do "$T/uring" >/dev/null; [ $? = 0 ] || fails=$((fails+1)); done
+[ "$fails" = 0 ] && ok uring:stress10 || bad uring:stress10 "$fails failures"
+
+run contracts 156
+ops contracts 'mov +edi,0x86' 'mov +eax,0xe7' 'lea +rsi,\[rip\+0x' 'mov +edi,0x2'
+for t in contract_req_fail:require:safe_div contract_ens_fail:ensure:bad_abs; do
+  n=${t%%:*}; rest=${t#*:}; kind=${rest%%:*}; fn=${rest#*:}
+  for regs in 99 0 2; do
+    $R "tests/rig/$n.rig" -o "$T/$n" --regs $regs 2>/dev/null
+    e=$("$T/$n" 2>&1 >/dev/null); c=$?
+    [ "$c" = 134 ] && [ "$e" = "{\"contract\":\"$kind\",\"fn\":\"$fn\",\"check\":0}" ] && ok "contract:$n:regs$regs" || bad "contract:$n:regs$regs" "exit $c $e"
+  done
+done
+$R tests/rig/contract_ens_fail.rig -o "$T/nocontracts" --no-contracts && "$T/nocontracts"; c=$?
+[ "$c" = 251 ] && ok contract:no_contracts || bad contract:no_contracts "exit $c"
+map=$($R tests/rig/contracts.rig --map)
+echo "$map" | grep -q '"name":"safe_div"[^}]*"effects":\["pure","no_syscall","no_alloc","leaf"\],"does":\[\],"require":1,"ensure":1' && ok map:effects || bad map:effects "$map"
+echo "$map" | grep -q '"name":"main"[^}]*"does":\["call"\]' && ok map:does || bad map:does "$map"
+err effect_violation
+err effect_violation_pure effect_violation
+err unknown_effect
+
+for k in kernels e2e; do
+  if $R "tests/gpu/$k.rig" -o "$T/gpu_$k" --spirv "$T/$k.spv" 2>"$T/$k.err" && [ "$(head -c 4 "$T/$k.spv" | od -An -tx1 | tr -d ' ')" = "03022307" ]; then ok "spirv:$k:magic"
+  else bad "spirv:$k:magic" "$(head -3 "$T/$k.err")"; fi
+  $R "tests/gpu/$k.rig" -o "$T/gpu2_$k" --spirv "$T/${k}2.spv" --threads 3 --chunk 1 2>/dev/null && cmp -s "$T/$k.spv" "$T/${k}2.spv" && ok "spirv:$k:deterministic" || bad "spirv:$k:deterministic" differs
+done
+python3 - "$T/gpu_e2e" "$T/e2e.spv" <<'PY' && ok spirv:e2e:embedded || bad spirv:e2e:embedded "blob not in binary"
+import sys
+b = open(sys.argv[1], "rb").read(); s = open(sys.argv[2], "rb").read()
+i = b.find(s)
+sys.exit(0 if i >= 8 and int.from_bytes(b[i - 8:i], "little") == len(s) else 1)
+PY
+if command -v spirv-val >/dev/null; then
+  for k in kernels e2e; do
+    spirv-val --target-env vulkan1.2 "$T/$k.spv" 2>"$T/$k.val" && ok "spirv_val:$k" || bad "spirv_val:$k" "$(head -3 "$T/$k.val")"
+  done
+else echo '{"test":"spirv_val","skipped":"spirv-val not installed"}'; fi
+if [ -f /usr/include/vulkan/vulkan.h ] && make -s build/rigvk >/dev/null 2>&1 && command -v vulkaninfo >/dev/null && vulkaninfo --summary >/dev/null 2>&1; then
+  fails=0
+  for i in 1 2 3 4 5; do timeout 60 "$T/gpu_e2e"; c=$?; [ "$c" = 12 ] || fails=$((fails+1)); done
+  [ "$fails" = 0 ] && ok gpu:e2e5 || bad gpu:e2e5 "$fails failures (last exit $c)"
+else echo '{"test":"gpu:e2e","skipped":"no vulkan headers/device"}'; fi
+err not_in_kernel
+err kernel_sig
+err kernel_cfg
+err call_sig_kernel call_sig
+
+prof() {
+  name=$1 want=$2
+  out=$($R "tests/rig/$name.rig" -o "$T/prof_$name" --profile-json 2>&1)
+  echo "$out" | grep -q "^{\"exit\":$want," && ok "profile:$name:exit" || bad "profile:$name:exit" "$out"
+  echo "$out" | grep -qE '"task_clock_ns":[1-9][0-9]*' && ok "profile:$name:task_clock" || bad "profile:$name:task_clock" "$out"
+  for c in cycles instructions branch_misses l1d_read_miss; do
+    echo "$out" | grep -qE "\"counters\":\{.*\"$c\":[0-9]+|\"unavailable\":\{.*\"$c\":\"" && ok "profile:$name:$c" || bad "profile:$name:$c" "$out"
+  done
+  echo "$out" | grep -qE '"ipc":(null|[0-9.]+)' && ok "profile:$name:ipc" || bad "profile:$name:ipc" "$out"
+  echo "$out" | python3 -c 'import json,sys; json.loads(sys.stdin.read())' 2>/dev/null && ok "profile:$name:json" || bad "profile:$name:json" "$out"
+}
+prof loop 21
+prof threads 0
+
+err import_not_found
+err call_sig_spawn call_sig
 
 for e in use_not_dominated undef_value type_mismatch missing_terminator call_sig block_args no_main undef_soa undef_field bad_op_type; do err "$e"; done
 err inline_sig call_sig

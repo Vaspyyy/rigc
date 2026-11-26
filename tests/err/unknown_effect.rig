@@ -1,0 +1,10 @@
+fn f() -> i64
+  effects [fast]
+{
+entry:
+  ret 0:i64
+}
+fn main() -> i64 {
+entry:
+  ret 0:i64
+}

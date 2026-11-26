@@ -1,0 +1,154 @@
+fn thr_futex_wait(%p: ptr, %v: i64) -> void {
+entry:
+  %r: i64 = syscall 202:i64, %p, 128:i64, %v, 0:i64
+  ret
+}
+
+fn thr_futex_wake(%p: ptr) -> void {
+entry:
+  %r: i64 = syscall 202:i64, %p, 129:i64, 2147483647:i64
+  ret
+}
+
+fn thr_worker(%rec: ptr) -> void {
+entry:
+  %pool: ptr = load.ptr %rec
+  %ip: ptr = ptradd.ptr %rec, 8:i64
+  %idx: i64 = load.i64 %ip
+  %mask: ptr = alloca 8:i64
+  %core: i64 = and.i64 %idx, 63:i64
+  %bit: i64 = shl.i64 1:i64, %core
+  store.i64 %mask, %bit
+  %pin: i64 = syscall 203:i64, 0:i64, 8:i64, %mask
+  %genp: ptr = ptradd.ptr %pool, 192:i64
+  %nextp: ptr = ptradd.ptr %pool, 64:i64
+  %parkp: ptr = ptradd.ptr %pool, 128:i64
+  %np: ptr = ptradd.ptr %pool, 16:i64
+  %ctxp: ptr = ptradd.ptr %pool, 8:i64
+  %quitp: ptr = ptradd.ptr %pool, 32:i64
+  br wait(0:i64)
+wait(%seen: i64):
+  %g: i64 = atomic_load.i64 %genp
+  %same: bool = eq.i64 %g, %seen
+  br %same, sleep, woke
+sleep:
+  call thr_futex_wait(%genp, %seen)
+  br wait(%seen)
+woke:
+  %q: i64 = atomic_load.i64 %quitp
+  %quit: bool = ne.i64 %q, 0:i64
+  br %quit, done, item(%g)
+item(%gen: i64):
+  %i: i64 = atomic_add.i64 %nextp, 1:i64
+  %n: i64 = load.i64 %np
+  %more: bool = lt.i64 %i, %n
+  br %more, run(%gen, %i), park(%gen)
+run(%gen2: i64, %i2: i64):
+  %fn: ptr = load.ptr %pool
+  %ctx: ptr = load.ptr %ctxp
+  icall %fn(%ctx, %i2)
+  br item(%gen2)
+park(%gen3: i64):
+  %old: i64 = atomic_add.i64 %parkp, 1:i64
+  call thr_futex_wake(%parkp)
+  br wait(%gen3)
+done:
+  ret
+}
+
+fn thr_pool_new(%n: i64) -> ptr {
+entry:
+  %m: i64 = syscall 9:i64, 0:i64, 65536:i64, 3:i64, 34:i64, -1:i64, 0:i64
+  %pool: ptr = inttoptr.ptr %m
+  %ntp: ptr = ptradd.ptr %pool, 40:i64
+  store.i64 %ntp, %n
+  %ssz: i64 = mul.i64 %n, 262144:i64
+  %sm: i64 = syscall 9:i64, 0:i64, %ssz, 3:i64, 34:i64, -1:i64, 0:i64
+  %stacks: ptr = inttoptr.ptr %sm
+  br loop(0:i64)
+loop(%i: i64):
+  %more: bool = lt.i64 %i, %n
+  br %more, body, out
+body:
+  %ro: i64 = mul.i64 %i, 64:i64
+  %ro2: i64 = add.i64 %ro, 1024:i64
+  %rec: ptr = ptradd.ptr %pool, %ro2
+  store.ptr %rec, %pool
+  %ip: ptr = ptradd.ptr %rec, 8:i64
+  store.i64 %ip, %i
+  %tp: ptr = ptradd.ptr %rec, 16:i64
+  %i1: i64 = add.i64 %i, 1:i64
+  %so: i64 = mul.i64 %i1, 262144:i64
+  %top: ptr = ptradd.ptr %stacks, %so
+  %tid: i64 = spawn thr_worker, %top, %rec, %tp
+  br loop(%i1)
+out:
+  ret %pool
+}
+
+fn thr_parallel_for(%pool: ptr, %fn: ptr, %ctx: ptr, %n: i64) -> void {
+entry:
+  store.ptr %pool, %fn
+  %cp: ptr = ptradd.ptr %pool, 8:i64
+  store.ptr %cp, %ctx
+  %np: ptr = ptradd.ptr %pool, 16:i64
+  store.i64 %np, %n
+  %parkp: ptr = ptradd.ptr %pool, 128:i64
+  atomic_store.i64 %parkp, 0:i64
+  %nextp: ptr = ptradd.ptr %pool, 64:i64
+  atomic_store.i64 %nextp, 0:i64
+  %genp: ptr = ptradd.ptr %pool, 192:i64
+  %old: i64 = atomic_add.i64 %genp, 1:i64
+  call thr_futex_wake(%genp)
+  br item
+item:
+  %i: i64 = atomic_add.i64 %nextp, 1:i64
+  %more: bool = lt.i64 %i, %n
+  br %more, run(%i), waitall
+run(%i2: i64):
+  icall %fn(%ctx, %i2)
+  br item
+waitall:
+  %ntp: ptr = ptradd.ptr %pool, 40:i64
+  %nt: i64 = load.i64 %ntp
+  br w
+w:
+  %p: i64 = atomic_load.i64 %parkp
+  %all: bool = eq.i64 %p, %nt
+  br %all, fin, sl
+sl:
+  call thr_futex_wait(%parkp, %p)
+  br w
+fin:
+  ret
+}
+
+fn thr_pool_join(%pool: ptr) -> void {
+entry:
+  %quitp: ptr = ptradd.ptr %pool, 32:i64
+  atomic_store.i64 %quitp, 1:i64
+  %genp: ptr = ptradd.ptr %pool, 192:i64
+  %old: i64 = atomic_add.i64 %genp, 1:i64
+  call thr_futex_wake(%genp)
+  %ntp: ptr = ptradd.ptr %pool, 40:i64
+  %nt: i64 = load.i64 %ntp
+  br loop(0:i64)
+loop(%i: i64):
+  %more: bool = lt.i64 %i, %nt
+  br %more, chk(%i), out
+chk(%j: i64):
+  %ro: i64 = mul.i64 %j, 64:i64
+  %ro2: i64 = add.i64 %ro, 1040:i64
+  %tp: ptr = ptradd.ptr %pool, %ro2
+  %t: i64 = atomic_load.i64 %tp
+  %gone: bool = eq.i64 %t, 0:i64
+  br %gone, next(%j), sl(%j, %tp, %t)
+sl(%k: i64, %tp2: ptr, %t2: i64):
+  %r: i64 = syscall 202:i64, %tp2, 0:i64, %t2, 0:i64
+  br chk(%k)
+next(%k2: i64):
+  %k3: i64 = add.i64 %k2, 1:i64
+  br loop(%k3)
+out:
+  ret
+}

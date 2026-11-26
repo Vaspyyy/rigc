@@ -1,0 +1,4 @@
+kernel fn k(%n: i64) -> i64 {
+entry:
+  ret 0:i64
+}

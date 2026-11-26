@@ -1,0 +1,144 @@
+fn uring_new(%entries: i64) -> ptr {
+entry:
+  %m: i64 = syscall 9:i64, 0:i64, 4096:i64, 3:i64, 34:i64, -1:i64, 0:i64
+  %cb: ptr = inttoptr.ptr %m
+  %params: ptr = ptradd.ptr %cb, 256:i64
+  %fd: i64 = syscall 425:i64, %entries, %params
+  %bad: bool = lt.i64 %fd, 0:i64
+  br %bad, fail, ok
+fail:
+  ret 0:ptr
+ok:
+  store.i64 %cb, %fd
+  %p0: ptr = ptradd.ptr %cb, 256:i64
+  %sqn: i64 = load32.i64 %p0
+  %p1: ptr = ptradd.ptr %cb, 260:i64
+  %cqn: i64 = load32.i64 %p1
+  %p2: ptr = ptradd.ptr %cb, 320:i64
+  %arroff: i64 = load32.i64 %p2
+  %p3: ptr = ptradd.ptr %cb, 356:i64
+  %cqesoff: i64 = load32.i64 %p3
+  %sq4: i64 = mul.i64 %sqn, 4:i64
+  %sqsz: i64 = add.i64 %arroff, %sq4
+  %cq16: i64 = mul.i64 %cqn, 16:i64
+  %cqsz: i64 = add.i64 %cqesoff, %cq16
+  %bigger: bool = gt.i64 %sqsz, %cqsz
+  br %bigger, map(%sqsz), map(%cqsz)
+map(%sz: i64):
+  %ring: i64 = syscall 9:i64, 0:i64, %sz, 3:i64, 32769:i64, %fd, 0:i64
+  %sqesz: i64 = mul.i64 %sqn, 64:i64
+  %sqes: i64 = syscall 9:i64, 0:i64, %sqesz, 3:i64, 32769:i64, %fd, 268435456:i64
+  %rbad: bool = lt.i64 %ring, 0:i64
+  %sbad: bool = lt.i64 %sqes, 0:i64
+  %anybad: bool = or.bool %rbad, %sbad
+  br %anybad, fail, done
+done:
+  %rp: ptr = ptradd.ptr %cb, 8:i64
+  %ringp: ptr = inttoptr.ptr %ring
+  store.ptr %rp, %ringp
+  %sp: ptr = ptradd.ptr %cb, 16:i64
+  %sqesp: ptr = inttoptr.ptr %sqes
+  store.ptr %sp, %sqesp
+  %np: ptr = ptradd.ptr %cb, 24:i64
+  store.i64 %np, %sqn
+  ret %cb
+}
+
+fn uring_field(%u: ptr, %off: i64) -> ptr {
+entry:
+  %rp: ptr = ptradd.ptr %u, 8:i64
+  %r: ptr = load.ptr %rp
+  %op: ptr = ptradd.ptr %u, %off
+  %o: i64 = load32.i64 %op
+  %f: ptr = ptradd.ptr %r, %o
+  ret %f
+}
+
+fn uring_prep_rw(%u: ptr, %op: i64, %fd: i64, %addr: ptr, %len: i64, %off: i64) -> i64 {
+entry:
+  %tailp: ptr = call uring_field(%u, 300:i64)
+  %headp: ptr = call uring_field(%u, 296:i64)
+  %maskp: ptr = call uring_field(%u, 304:i64)
+  %arrp: ptr = call uring_field(%u, 320:i64)
+  %tail: i64 = load32.i64 %tailp
+  %head: i64 = load32.i64 %headp
+  %d: i64 = sub.i64 %tail, %head
+  %used: i64 = and.i64 %d, 0xffffffff:i64
+  %np: ptr = ptradd.ptr %u, 24:i64
+  %n: i64 = load.i64 %np
+  %full: bool = ge.i64 %used, %n
+  br %full, isfull, go
+isfull:
+  ret -1:i64
+go:
+  %mask: i64 = load32.i64 %maskp
+  %idx: i64 = and.i64 %tail, %mask
+  %sp: ptr = ptradd.ptr %u, 16:i64
+  %sqes: ptr = load.ptr %sp
+  %so: i64 = mul.i64 %idx, 64:i64
+  %sqe: ptr = ptradd.ptr %sqes, %so
+  %fd32: i64 = and.i64 %fd, 0xffffffff:i64
+  %fdhi: i64 = shl.i64 %fd32, 32:i64
+  %w0: i64 = or.i64 %op, %fdhi
+  store.i64 %sqe, %w0
+  %s8: ptr = ptradd.ptr %sqe, 8:i64
+  store.i64 %s8, %off
+  %s16: ptr = ptradd.ptr %sqe, 16:i64
+  store.ptr %s16, %addr
+  %s24: ptr = ptradd.ptr %sqe, 24:i64
+  %len32: i64 = and.i64 %len, 0xffffffff:i64
+  store.i64 %s24, %len32
+  %s32: ptr = ptradd.ptr %sqe, 32:i64
+  store.i64 %s32, %tail
+  %s40: ptr = ptradd.ptr %sqe, 40:i64
+  store.i64 %s40, 0:i64
+  %s48: ptr = ptradd.ptr %sqe, 48:i64
+  store.i64 %s48, 0:i64
+  %s56: ptr = ptradd.ptr %sqe, 56:i64
+  store.i64 %s56, 0:i64
+  %ao: i64 = mul.i64 %idx, 4:i64
+  %slot: ptr = ptradd.ptr %arrp, %ao
+  store32.i64 %slot, %idx
+  %t1: i64 = add.i64 %tail, 1:i64
+  store32.i64 %tailp, %t1
+  ret %tail
+}
+
+fn uring_submit(%u: ptr, %n: i64, %wait: i64) -> i64 {
+entry:
+  %fd: i64 = load.i64 %u
+  %w: bool = ne.i64 %wait, 0:i64
+  %flags: i64 = zext.i64 %w
+  %r: i64 = syscall 426:i64, %fd, %n, %wait, %flags, 0:i64, 0:i64
+  ret %r
+}
+
+fn uring_reap(%u: ptr, %out: ptr) -> i64 {
+entry:
+  %headp: ptr = call uring_field(%u, 336:i64)
+  %tailp: ptr = call uring_field(%u, 340:i64)
+  %maskp: ptr = call uring_field(%u, 344:i64)
+  %cqesp: ptr = call uring_field(%u, 356:i64)
+  %head: i64 = load32.i64 %headp
+  %tail: i64 = load32.i64 %tailp
+  %empty: bool = eq.i64 %head, %tail
+  br %empty, none, some
+none:
+  ret 0:i64
+some:
+  %mask: i64 = load32.i64 %maskp
+  %idx: i64 = and.i64 %head, %mask
+  %co: i64 = mul.i64 %idx, 16:i64
+  %cqe: ptr = ptradd.ptr %cqesp, %co
+  %ud: i64 = load.i64 %cqe
+  %rp: ptr = ptradd.ptr %cqe, 8:i64
+  %r32: i64 = load32.i64 %rp
+  %rs: i64 = shl.i64 %r32, 32:i64
+  %res: i64 = sar.i64 %rs, 32:i64
+  store.i64 %out, %ud
+  %o8: ptr = ptradd.ptr %out, 8:i64
+  store.i64 %o8, %res
+  %h1: i64 = add.i64 %head, 1:i64
+  store32.i64 %headp, %h1
+  ret 1:i64
+}

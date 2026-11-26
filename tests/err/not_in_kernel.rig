@@ -1,0 +1,5 @@
+kernel fn k(%n: i64) -> void {
+entry:
+  %p: i64 = syscall 39:i64
+  ret
+}
