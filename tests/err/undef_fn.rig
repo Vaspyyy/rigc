@@ -1,0 +1,5 @@
+fn main() -> i64 {
+entry:
+  %a: i64 = call nope(1:i64)
+  ret %a
+}

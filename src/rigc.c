@@ -112,7 +112,22 @@ typedef struct { u32 at, ns, nn; u64 nh, sig; u32 s, e; u8 na, ret; } CallRef;
 typedef struct { u32 at, s, e; } StrRef;
 typedef struct { u32 ns, nn; u64 nh, sig; u32 off, size, cr0, ncr, sr0, nsr, chunk; u8 np, ret; } FnRec;
 typedef struct { u32 ns, nn; u32 cap; u8 nf, ft[MAXP]; u32 fs[MAXP], fn[MAXP]; u64 foff[MAXP], fbytes[MAXP], size; } Soa;
-typedef struct { u32 s, e; u8 kind, inl; } Item;
+typedef struct { u32 s, e, t; u8 kind, inl; } Item;
+typedef struct {
+  u32 ns, nn;
+  u64 nh, sig;
+  u32 nvals, nins, nblks, nedges, nxargs, nbpar, nfc, nfs, alloca_cur;
+  Val *vals;
+  Ins *ins;
+  Blk *blks;
+  Edge *edges;
+  u32 *xargs, *bpar;
+  FCall *fcalls;
+  FStr *fstrs;
+  u32 pids[MAXP];
+  u8 pt[MAXP];
+  u8 np, ret, depth, has_mem, has_hint;
+} Tmpl;
 struct W;
 typedef struct {
   u32 i0, i1;
@@ -152,7 +167,7 @@ typedef struct W {
   FStr *fstrs;
   u32 nvals, cvals, nins, cins, nblks, cblks, nedges, cedges, nxargs, cxargs, nbpar, cbpar, nfc, cfc, nfs, cfs;
   u32 alloca_cur, cur, term;
-  u8 has_mem, has_hint, np, ret, is_worker, _p;
+  u8 has_mem, has_hint, np, ret, is_worker, inl, inl_depth;
   u8 pt[MAXP];
   u32 pids[MAXP];
   u32 fname_s, fname_n;
@@ -188,6 +203,9 @@ typedef struct {
   u32 nsoas;
   u32 *soa_ht;
   u32 soa_mask;
+  Tmpl *tmpls;
+  u32 ntmpl, tm_mask;
+  u32 *tm_ht;
   Chunk *chunks;
   u32 nchunks;
   volatile u32 next_chunk;
@@ -921,14 +939,25 @@ static void parse_br(int prob) {
   ins_push(x);
 }
 
-static void parse_call(Ins *x, u8 ret, u32 s0) {
+static u32 expand(const Tmpl *T, const u32 *args, u32 d, int top);
+static const Tmpl *tmpl_find(u64 nh, const u8 *name, u32 nn) {
+  u32 h = (u32)nh & g.tm_mask;
+  while (g.tm_ht[h]) {
+    const Tmpl *T = &g.tmpls[g.tm_ht[h] - 1];
+    if (T->nh == nh && T->nn == nn && !memcmp(src + T->ns, name, nn)) return T;
+    h = (h + 1) & g.tm_mask;
+  }
+  return 0;
+}
+static int parse_call(Ins *x, u8 ret, u32 s0, u32 *res) {
   u32 ns = TKS, nn = TKE - TKS;
   if (UNLIKELY(!idok(src + ns, nn))) fail("syntax", ns, TKE, "fn name");
   tp += 2;
   expect('(');
   x->op = O_CALL;
   x->t = ret;
-  x->xa = w->nxargs;
+  u32 xa = w->nxargs;
+  x->xa = xa;
   FCall fc = {.ns = ns, .nn = nn, .nh = fn_hash(src + ns, nn), .ret = ret, .s = s0};
   u32 ni = 0, nv = 0;
   if (!tok_is(')')) for (;;) {
@@ -940,9 +969,26 @@ static void parse_call(Ins *x, u8 ret, u32 s0) {
   }
   expect(')');
   fc.e = tp[-1];
+  if (g.ntmpl) {
+    const Tmpl *T = tmpl_find(fc.nh, src + ns, nn);
+    if (T) {
+      if (fc.na != T->np || fc.sig != T->sig || ret != T->ret) fail("call_sig", s0, fc.e, "args/result matching fn signature");
+      u32 args[MAXP];
+      for (u32 j = 0; j < fc.na; j++) {
+        args[j] = w->xargs[xa + j];
+        Val *v = &w->vals[args[j]];
+        if (!(v->fl & VF_CONST)) v->nuse--;
+      }
+      w->nxargs = xa;
+      *res = expand(T, args, 0, 0);
+      return 1;
+    }
+  }
+  x = &w->ins[w->nins];
   x->nx = fc.na;
   x->aux = w->nfc;
   *PUSH(w->fcalls, w->nfc, w->cfc) = fc;
+  return 0;
 }
 
 static u32 parse_str_lit(void) {
@@ -1068,9 +1114,19 @@ static void parse_def(void) {
     break;
   }
   case KW_CALL:
-    parse_call(x, (u8)t, s);
-    rt = (u8)t;
     if (t == TV) fail("type_mismatch", s, t1, "non-void result; use bare call for void");
+    {
+      u32 rid = NONE;
+      if (parse_call(x, (u8)t, s, &rid)) {
+        K16 k = keyn(src + s, e - s - 1);
+        Slot *q = nslot(k, src + s, e - s - 1);
+        if (UNLIKELY(q->gen == w->gen)) fail("redefined_value", s, e - 1, "unique SSA name");
+        *q = (Slot){k.a, k.b, rid, w->gen, s, e - s - 1};
+        w->vns[rid] = s;
+        return;
+      }
+    }
+    rt = (u8)t;
     break;
   case KW_SYS: {
     x->op = O_SYS;
@@ -1212,7 +1268,7 @@ static void parse_body(void) {
       if (UNLIKELY(w->term)) fail("unreachable", s, s, "block label before instruction");
       tp += 2;
       if (o->kw == KW_BR || o->kw == KW_BRP) { parse_br(o->kw == KW_BRP); w->term = 1; }
-      else if (o->kw == KW_CALL) { Ins *x = ins_slot(); parse_call(x, TV, s); w->nins++; }
+      else if (o->kw == KW_CALL) { Ins *x = ins_slot(); u32 rid; if (!parse_call(x, TV, s, &rid)) w->nins++; }
       else if (o->kw == KW_STORE) {
         Opnd p = operand();
         comma(p);
@@ -1439,7 +1495,7 @@ static void prep(void) {
   }
 }
 
-static void regalloc(u32 *order, u32 no, u32 *calls, u32 nc, Clob *oc, u32 noc, u32 *phv) {
+static void regalloc(u32 *order, u32 no, u32 *calls, u32 nc, Clob *oc, u32 noc, u32 *phv, u32 *eh) {
   Val *V = w->vals;
   Ins *I = w->ins;
   u32 until[2][16] __attribute__((aligned(32))) = {{0}};
@@ -1468,7 +1524,12 @@ static void regalloc(u32 *order, u32 no, u32 *calls, u32 nc, Clob *oc, u32 noc, 
     int r = -1;
     if (LIKELY(freem)) {
       if (X->hreg != 0xFF && (X->hpos == e || X->hpos == HP_ALWAYS) && ((freem >> X->hreg) & 1)) r = X->hreg;
-      else {
+      for (u32 t = eh[v], k = 0; r < 0 && t && k < 3; k++) {
+        Val *P = &V[t - 1];
+        if (P->reg >= 0) { if (isvec(P->type) == (int)cls && ((freem >> P->reg) & 1)) r = P->reg; break; }
+        t = eh[t - 1];
+      }
+      if (r < 0) {
         int fixed = -1;
         if (X->def != NONE) {
           Ins *x = &I[X->def];
@@ -1642,7 +1703,7 @@ static void analyze(void) {
   } else memcpy(lay, rpo, 4ull * nr);
   w->lay = lay;
 
-  u32 *order = TA(u32, nv + 1), *calls = TA(u32, w->nins + 1), *phv = tz(4ull * nv);
+  u32 *order = TA(u32, nv + 1), *calls = TA(u32, w->nins + 1), *phv = tz(8ull * nv), *eh = phv + nv;
   Clob *oc = TA(Clob, w->nins + 1);
   u32 no = 0, nc = 0, noc = 0;
   u32 ni = 0, nvv = 0;
@@ -1714,15 +1775,15 @@ static void analyze(void) {
       case O_BRC: {
         if (!(x->fl & F_FUSE)) USE(x->a);
         Edge *E = &w->edges[x->aux2];
-        for (u32 j = 0; j < E->na; j++) USE(w->xargs[E->xa + j]);
         Blk *t = &B[E->blk];
+        for (u32 j = 0; j < E->na; j++) { u32 a = w->xargs[E->xa + j]; USE(a); eh[a] = w->bpar[t->pa + j] + 1; }
         if (t->hedge == NONE) t->hedge = x->aux2;
       }
       /* fallthrough */
       case O_BR: {
         Edge *E = &w->edges[x->aux];
-        for (u32 j = 0; j < E->na; j++) USE(w->xargs[E->xa + j]);
         Blk *t = &B[E->blk];
+        for (u32 j = 0; j < E->na; j++) { u32 a = w->xargs[E->xa + j]; USE(a); eh[a] = w->bpar[t->pa + j] + 1; }
         if (t->hedge == NONE) t->hedge = x->aux;
         continue;
       }
@@ -1769,7 +1830,7 @@ static void analyze(void) {
         if (bh[j] > X->start && be[j] > X->end) X->end = be[j];
     }
   }
-  regalloc(order, no, calls, nc, oc, noc, phv);
+  regalloc(order, no, calls, nc, oc, noc, phv, eh);
 }
 
 INL u32 coff(void) { return (u32)(cp - w->fbuf); }
@@ -2614,15 +2675,7 @@ static void finish_fn(void) {
   C->nsr += w->nfsr;
 }
 
-static void compile_item(u32 s, u32 e) {
-  u64 t0 = __rdtsc();
-  w->tmp.p = w->tmp0;
-  w->gen++;
-  w->item_s = s;
-  w->item_e = e;
-  w->toks = TA(u32, 2 * (u64)(e - s) + 160);
-  u32 nt = w->ntok = lex(s, e, w->toks);
-  u64 t1 = __rdtsc();
+static void fn_arrays(u32 nt) {
   u32 hs = 32;
   while (hs < nt) hs <<= 1;
   if ((u64)hs * sizeof(Slot) <= (u64)(w->hrg.end - w->hrg.p)) w->ht = (Slot *)w->hrg.p;
@@ -2650,6 +2703,18 @@ static void compile_item(u32 s, u32 e) {
   w->has_mem = w->has_hint = 0;
   w->cur = NONE;
   w->term = 1;
+}
+
+static void parse_item(u32 s, u32 e) {
+  u64 t0 = __rdtsc();
+  w->tmp.p = w->tmp0;
+  w->gen++;
+  w->item_s = s;
+  w->item_e = e;
+  w->toks = TA(u32, 2 * (u64)(e - s) + 160);
+  u32 nt = w->ntok = lex(s, e, w->toks);
+  u64 t1 = __rdtsc();
+  fn_arrays(nt);
   tp = w->toks + 2;
   u32 ns = TKS, nn = TKE - TKS;
   if (UNLIKELY(!idok(src + ns, nn))) fail("syntax", ns, TKE, "fn name");
@@ -2664,12 +2729,15 @@ static void compile_item(u32 s, u32 e) {
   if (UNLIKELY(rt < 0)) fail("unknown_type", TKS, TKE, "i64|f64|f32|f32x8|ptr|bool|void");
   w->ret = (u8)rt;
   tp += 2;
+  w->inl = w->inl_depth = 0;
   if (TKE - TKS == 7 && !memcmp(src + TKS, "@inline", 7)) {
     tp += 2;
+    w->inl = 1;
     if (tok_is('(')) {
       tp += 2;
-      u64 v = tok_uint("inline depth 0..8");
-      if (v > 8) fail("bad_literal", tp[-2], tp[-1], "inline depth 0..8");
+      u64 v = tok_uint("inline depth 0..6");
+      if (v > 6) fail("bad_literal", tp[-2], tp[-1], "inline depth 0..6");
+      w->inl_depth = (u8)v;
       expect(')');
     }
   }
@@ -2688,6 +2756,169 @@ static void compile_item(u32 s, u32 e) {
     for (u32 j = 0; ok && j < E->na; j++) ok = w->vals[w->xargs[E->xa + j]].type == w->vals[w->bpar[B->pa + j]].type;
     if (UNLIKELY(!ok)) fail("block_args", E->s, E->e, "args matching block params");
   }
+  w->ph[PH_LEX] += t1 - t0;
+  w->ph[PH_PARSE] += __rdtsc() - t1;
+}
+
+INL void use1(u32 v) { if (!(w->vals[v].fl & VF_CONST)) w->vals[v].nuse++; }
+static u32 copy_edge(const Tmpl *T, u32 e, const u32 *vmap, const u32 *bmap) {
+  const Edge *te = &T->edges[e];
+  Edge E = {.blk = bmap[te->blk], .xa = w->nxargs, .na = te->na, .s = te->s, .e = te->e};
+  for (u32 j = 0; j < te->na; j++) { u32 a = vmap[T->xargs[te->xa + j]]; xpush(a); use1(a); }
+  *PUSH(w->edges, w->nedges, w->cedges) = E;
+  return w->nedges - 1;
+}
+static u32 anon_blk(void) {
+  u32 b = blk_new(0, 0);
+  w->blks[b].defined = 1;
+  return b;
+}
+static u32 expand(const Tmpl *T, const u32 *args, u32 d, int top) {
+  u32 *vmap = TA(u32, T->nvals + 1), *bmap = TA(u32, T->nblks + 1);
+  for (u32 i = 0; i < T->nvals; i++) vmap[i] = val_new(T->vals[i].type, T->vals[i].fl & (VF_CONST | VF_REDUCE), T->vals[i].bits, NONE);
+  for (u32 j = 0; j < T->np; j++) vmap[T->pids[j]] = args[j];
+  for (u32 b = 0; b < T->nblks; b++) bmap[b] = anon_blk();
+  u32 cont = NONE, res = NONE;
+  if (!top) {
+    cont = anon_blk();
+    if (T->ret != TV) res = val_new(T->ret, 0, 0, NONE);
+    Ins x = mk(O_BR, TV);
+    *PUSH(w->edges, w->nedges, w->cedges) = (Edge){.blk = bmap[0], .xa = w->nxargs};
+    x.aux = w->nedges - 1;
+    ins_push(x);
+    w->blks[w->cur].last = w->nins;
+  }
+  u32 abase = w->alloca_cur;
+  w->alloca_cur += T->alloca_cur;
+  w->has_mem |= T->has_mem;
+  w->has_hint |= T->has_hint;
+  for (u32 b = 0; b < T->nblks; b++) {
+    const Blk *tb = &T->blks[b];
+    u32 nb = bmap[b];
+    w->cur = nb;
+    w->blks[nb].first = w->nins;
+    w->blks[nb].np = tb->np;
+    w->blks[nb].pa = w->nbpar;
+    w->blks[nb].align = tb->align;
+    w->blks[nb].unroll = tb->unroll;
+    for (u32 j = 0; j < tb->np; j++) *PUSH(w->bpar, w->nbpar, w->cbpar) = vmap[T->bpar[tb->pa + j]];
+    for (u32 i = tb->first; i < tb->last; i++) {
+      Ins x = T->ins[i];
+      switch (x.op) {
+      case O_RET:
+        if (top) { if (x.a != NONE) { x.a = vmap[x.a]; use1(x.a); } break; }
+        {
+          Edge E = {.blk = cont, .xa = w->nxargs};
+          if (x.a != NONE) { u32 a = vmap[x.a]; xpush(a); use1(a); E.na = 1; }
+          *PUSH(w->edges, w->nedges, w->cedges) = E;
+          x = mk(O_BR, TV);
+          x.aux = w->nedges - 1;
+        }
+        break;
+      case O_BR: x.aux = copy_edge(T, x.aux, vmap, bmap); break;
+      case O_BRC:
+        x.a = vmap[x.a];
+        use1(x.a);
+        x.aux = copy_edge(T, x.aux, vmap, bmap);
+        x.aux2 = copy_edge(T, x.aux2, vmap, bmap);
+        break;
+      case O_CALL: {
+        const FCall *fc = &T->fcalls[x.aux];
+        u32 a2[MAXP];
+        for (u32 j = 0; j < x.nx; j++) a2[j] = vmap[T->xargs[x.xa + j]];
+        if (d < T->depth && fc->nh == T->nh && fc->nn == T->nn && !memcmp(src + fc->ns, src + T->ns, T->nn)) {
+          u32 r = expand(T, a2, d + 1, 0);
+          if (x.dst != NONE) vmap[x.dst] = r;
+          continue;
+        }
+        x.xa = w->nxargs;
+        for (u32 j = 0; j < x.nx; j++) { xpush(a2[j]); use1(a2[j]); }
+        x.aux = w->nfc;
+        *PUSH(w->fcalls, w->nfc, w->cfc) = *fc;
+        break;
+      }
+      case O_SYS: {
+        u32 xa = w->nxargs;
+        for (u32 j = 0; j < x.nx; j++) { u32 a = vmap[T->xargs[x.xa + j]]; xpush(a); use1(a); }
+        x.xa = xa;
+        break;
+      }
+      case O_ALLOCA: x.aux += abase; break;
+      case O_STR:
+        *PUSH(w->fstrs, w->nfs, w->cfs) = T->fstrs[x.aux];
+        x.aux = w->nfs - 1;
+        break;
+      default:
+        if (x.a != NONE) { x.a = vmap[x.a]; use1(x.a); }
+        if (x.b != NONE) { x.b = vmap[x.b]; use1(x.b); }
+        if (x.c != NONE) { x.c = vmap[x.c]; use1(x.c); }
+        break;
+      }
+      if (x.dst != NONE) { x.dst = vmap[x.dst]; w->vals[x.dst].def = w->nins; }
+      ins_push(x);
+    }
+    w->blks[w->cur].last = w->nins;
+  }
+  if (top) { w->term = 1; return NONE; }
+  w->cur = cont;
+  w->blks[cont].first = w->nins;
+  w->blks[cont].pa = w->nbpar;
+  if (res != NONE) { w->blks[cont].np = 1; *PUSH(w->bpar, w->nbpar, w->cbpar) = res; }
+  w->term = 0;
+  return res;
+}
+
+static void *keep(const void *p, u64 n) {
+  void *q = ra(&w->meta, n + 8, 8);
+  memcpy(q, p, n);
+  return q;
+}
+static void tmpl_save(Item *it) {
+  Tmpl *T = &g.tmpls[g.ntmpl];
+  memset(T, 0, sizeof *T);
+  T->ns = w->fname_s;
+  T->nn = w->fname_n;
+  T->nh = fn_hash(src + T->ns, T->nn);
+  if (tmpl_find(T->nh, src + T->ns, T->nn)) fail("redefined_fn", T->ns, T->ns + T->nn, "unique fn name");
+  T->np = w->np;
+  T->ret = w->ret;
+  T->depth = w->inl_depth;
+  T->has_mem = w->has_mem;
+  T->has_hint = w->has_hint;
+  for (u32 i = 0; i < w->np; i++) { T->pt[i] = w->pt[i]; T->pids[i] = w->pids[i]; T->sig |= (u64)w->pt[i] << (4 * i); }
+  T->nvals = w->nvals; T->nins = w->nins; T->nblks = w->nblks; T->nedges = w->nedges;
+  T->nxargs = w->nxargs; T->nbpar = w->nbpar; T->nfc = w->nfc; T->nfs = w->nfs; T->alloca_cur = w->alloca_cur;
+  T->vals = keep(w->vals, sizeof(Val) * (u64)w->nvals);
+  T->ins = keep(w->ins, sizeof(Ins) * (u64)w->nins);
+  T->blks = keep(w->blks, sizeof(Blk) * (u64)w->nblks);
+  T->edges = keep(w->edges, sizeof(Edge) * (u64)w->nedges);
+  T->xargs = keep(w->xargs, 4ull * w->nxargs);
+  T->bpar = keep(w->bpar, 4ull * w->nbpar);
+  T->fcalls = keep(w->fcalls, sizeof(FCall) * (u64)w->nfc);
+  T->fstrs = keep(w->fstrs, sizeof(FStr) * (u64)w->nfs);
+  u32 h = (u32)T->nh & g.tm_mask;
+  while (g.tm_ht[h]) h = (h + 1) & g.tm_mask;
+  it->t = g.ntmpl;
+  g.tm_ht[h] = ++g.ntmpl;
+}
+
+static void compile_item(Item *it) {
+  if (it->inl) {
+    const Tmpl *T = &g.tmpls[it->t];
+    u64 t1 = __rdtsc();
+    w->tmp.p = w->tmp0;
+    w->gen++;
+    w->item_s = it->s;
+    w->item_e = it->e;
+    fn_arrays(2 * T->nins + 64);
+    w->fname_s = T->ns;
+    w->fname_n = T->nn;
+    w->np = T->np;
+    w->ret = T->ret;
+    for (u32 j = 0; j < T->np; j++) { w->pt[j] = T->pt[j]; w->pids[j] = val_new(T->pt[j], 0, 0, NONE); }
+    expand(T, w->pids, 0, 1);
+    w->ph[PH_PARSE] += __rdtsc() - t1;
+  } else parse_item(it->s, it->e);
   u64 t2 = __rdtsc();
   prep();
   analyze();
@@ -2695,8 +2926,6 @@ static void compile_item(u32 s, u32 e) {
   emit_fn();
   finish_fn();
   u64 t4 = __rdtsc();
-  w->ph[PH_LEX] += t1 - t0;
-  w->ph[PH_PARSE] += t2 - t1;
   w->ph[PH_ANALYZE] += t3 - t2;
   w->ph[PH_CODEGEN] += t4 - t3;
   w->st_ins += w->nins;
@@ -2716,7 +2945,7 @@ static void run_chunk(Chunk *C) {
   C->srefs = (StrRef *)(((u64)w->srg.p + 3) & ~3ull);
   w->srg.p = (u8 *)C->srefs;
   for (u32 i = C->i0; i < C->i1; i++)
-    if (g.items[i].kind == 0) compile_item(g.items[i].s, g.items[i].e);
+    if (g.items[i].kind == 0) compile_item(&g.items[i]);
   u32 len = (u32)(w->code.p - C->code), pl = (len + 63) & ~63u;
   u8 *q = ra(&w->code, pl - len, 1);
   memset(q, 0xCC, pl - len);
@@ -2745,8 +2974,8 @@ static void join_report(void) {
 }
 
 static void scan_add(Item *it, u32 *n, u32 q) {
-  if (src[q] == 'f' && src[q + 1] == 'n' && src[q + 2] == ' ') it[(*n)++] = (Item){q, 0, 0, 0};
-  else if (src[q] == 's' && src[q + 1] == 'o' && src[q + 2] == 'a' && src[q + 3] == ' ') it[(*n)++] = (Item){q, 0, 1, 0};
+  if (src[q] == 'f' && src[q + 1] == 'n' && src[q + 2] == ' ') it[(*n)++] = (Item){q, 0, 0, 0, 0};
+  else if (src[q] == 's' && src[q + 1] == 'o' && src[q + 2] == 'a' && src[q + 3] == ' ') it[(*n)++] = (Item){q, 0, 0, 1, 0};
 }
 static void scan(void) {
   u32 L = g.srclen, n = 0, lines = 0;
@@ -2763,7 +2992,18 @@ static void scan(void) {
   }
   u32 first = n ? it[0].s : L;
   for (u32 i = 0; i < first; i++) if (src[i] > 0x20) fail("syntax", i, i, "fn|soa at line start");
-  for (u32 i = 0; i < n; i++) it[i].e = i + 1 < n ? it[i + 1].s : L;
+  const __m256i atv = _mm256_set1_epi8('@');
+  for (u32 i = 0; i < n; i++) {
+    it[i].e = i + 1 < n ? it[i + 1].s : L;
+    if (it[i].kind) continue;
+    for (u32 q = it[i].s; q < it[i].e; q += 32) {
+      __m256i v = _mm256_loadu_si256((const __m256i *)(src + q));
+      u32 nl = (u32)_mm256_movemask_epi8(_mm256_cmpeq_epi8(v, nlv)), at = (u32)_mm256_movemask_epi8(_mm256_cmpeq_epi8(v, atv));
+      if (nl) at &= (nl & (0u - nl)) - 1;
+      if (at) it[i].inl = 1;
+      if (nl | at) break;
+    }
+  }
   g.nitems = n;
   g.lines = lines;
 }
@@ -2959,6 +3199,19 @@ int rigc_main(long *sp) {
   g.soa_ht = ra(&w0.meta, 4ull * (g.soa_mask + 1), 8);
   for (u32 i = 0; i < g.nitems; i++)
     if (g.items[i].kind == 1) { w0.tmp.p = w0.tmp0; parse_soa(g.items[i].s, g.items[i].e); }
+  u32 ninl = 0;
+  for (u32 i = 0; i < g.nitems; i++) ninl += g.items[i].inl;
+  if (ninl) {
+    g.tm_mask = 15;
+    while (g.tm_mask < 2 * ninl + 2) g.tm_mask = g.tm_mask * 2 + 1;
+    g.tmpls = ra(&w0.meta, sizeof(Tmpl) * (u64)ninl, 8);
+    g.tm_ht = ra(&w0.meta, 4ull * (g.tm_mask + 1), 8);
+    for (u32 i = 0; i < g.nitems; i++)
+      if (g.items[i].inl) {
+        parse_item(g.items[i].s, g.items[i].e);
+        if (w0.inl) tmpl_save(&g.items[i]); else g.items[i].inl = 0;
+      }
+  }
   g.chunks = ra(&w0.meta, sizeof(Chunk) * ((u64)g.srclen / (g.chunk_bytes ? g.chunk_bytes : 1) + 2), 8);
   u32 acc = 0, open = 0;
   for (u32 i = 0; i < g.nitems; i++) {

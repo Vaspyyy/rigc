@@ -45,9 +45,11 @@ nops() {
 }
 
 err() {
-  name=$1
-  out=$($R "tests/err/$name.rig" -o "$T/err_$name" 2>&1); code=$?
-  [ "$code" = 1 ] && echo "$out" | grep -q "\"err\":\"$name\"" && ok "err:$name" || bad "err:$name" "$out"
+  name=$1 code_want=${2-$1}
+  for th in 1 3; do
+    out=$($R "tests/err/$name.rig" -o "$T/err_$name" --threads $th --chunk 1 2>&1); code=$?
+    [ "$code" = 1 ] && echo "$out" | grep -q "\"err\":\"$code_want\"" && ok "err:$name:t$th" || bad "err:$name:t$th" "$out"
+  done
 }
 
 run exit42 42
@@ -150,7 +152,23 @@ run vecmem 3
 ops vecmem 'vmovaps +YMMWORD PTR \[r10\],ymm0' 'vmovups +YMMWORD PTR \[r10\+0x24\],ymm0' 'vmovaps +ymm0,YMMWORD PTR \[r10\]' \
   'vmovups +ymm1,YMMWORD PTR \[r10\+0x24\]' 'c5 fc 58 d1 +\svaddps +ymm2,ymm0,ymm1' 'vmulps +ymm2,ymm2,ymm0' 'vsubps +ymm2,ymm2,ymm1' 'vmovss +xmm0,DWORD PTR \[r10\]'
 
+run inline 111
+ops inline 'imul +r[a-z0-9]+,r[a-z0-9]+' 'vmulsd +xmm0,xmm0,QWORD PTR \[rip\+0x' 'idiv +r11'
+n=$(dis "$T/inline" | grep -cE '\scall ')
+[ "$n" = 4 ] && ok inline:calls_left || bad inline:calls_left "$n"
+sed -E 's/ @inline(\([0-9]\))?//' tests/rig/inline.rig > "$T/inline_plain.rig"
+$R "$T/inline_plain.rig" -o "$T/inline_plain" && "$T/inline_plain"; [ $? = 111 ] && ok inline:plain_same || bad inline:plain_same "$?"
+
 for e in use_not_dominated undef_value type_mismatch missing_terminator call_sig block_args no_main undef_soa undef_field bad_op_type; do err "$e"; done
+err inline_sig call_sig
+err strict_comma syntax
+err indented_fn syntax
+err bad_literal
+err unknown_type
+err redefined_value
+err undef_fn
+err unreachable
+err redefined_fn
 
 map=$($R tests/rig/fib.rig --map)
 echo "$map" | grep -q '"name":"fib","params":\["i64"\],"ret":"i64"' && ok map:fib || bad map:fib "$map"

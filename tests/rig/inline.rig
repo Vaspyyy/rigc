@@ -1,0 +1,92 @@
+soa P[8] { v: i64 }
+
+fn sq(%x: i64) -> i64 @inline {
+entry:
+  %r: i64 = mul.i64 %x, %x
+  ret %r
+}
+
+fn clamp(%x: i64, %lo: i64, %hi: i64) -> i64 @inline {
+entry:
+  %a: bool = lt.i64 %x, %lo
+  br %a, low, mid
+low:
+  ret %lo
+mid:
+  %b: bool = gt.i64 %x, %hi
+  br %b, high, ok
+high:
+  ret %hi
+ok:
+  ret %x
+}
+
+fn sumsq(%n: i64) -> i64 @inline {
+entry:
+  br loop(0:i64, 0:i64)
+loop(%i: i64, %acc: i64):
+  %s: i64 = call sq(%i)
+  %acc2: i64 = add.i64 %acc, %s
+  %i2: i64 = add.i64 %i, 1:i64
+  %more: bool = lt.i64 %i2, %n
+  br %more, loop(%i2, %acc2), done(%acc2)
+done(%r: i64):
+  ret %r
+}
+
+fn poke(%p: ptr, %v: i64) -> void @inline {
+entry:
+  %tmp: ptr = alloca 16:i64
+  store.i64 %tmp, %v
+  %w: i64 = load.i64 %tmp
+  %w2: i64 = add.i64 %w, 1:i64
+  store.i64 %p, %w2
+  ret
+}
+
+fn half(%x: f64) -> f64 @inline {
+entry:
+  %r: f64 = mul.f64 %x, 0.5:f64
+  ret %r
+}
+
+fn fact(%n: i64) -> i64 @inline(3) {
+entry:
+  %c: bool = le.i64 %n, 1:i64
+  br %c, base, rec
+base:
+  ret 1:i64
+rec:
+  %n1: i64 = sub.i64 %n, 1:i64
+  %f: i64 = call fact(%n1)
+  %r: i64 = mul.i64 %n, %f
+  ret %r
+}
+
+fn outer(%a: i64) -> i64 {
+entry:
+  %s: i64 = call sumsq(5:i64)
+  %c: i64 = call clamp(%a, 3:i64, 9:i64)
+  %c2: i64 = call clamp(%s, 0:i64, 20:i64)
+  %b: ptr = alloca P
+  call poke(%b, %c)
+  %v: i64 = load.i64 %b
+  %h: f64 = call half(7.0:f64)
+  %hi: i64 = fptosi.i64 %h
+  %f: i64 = call fact(10:i64)
+  %fm: i64 = rem.i64 %f, 97:i64
+  %t1: i64 = add.i64 %s, %c
+  %t2: i64 = add.i64 %t1, %c2
+  %t3: i64 = add.i64 %t2, %v
+  %t4: i64 = add.i64 %t3, %hi
+  %t5: i64 = add.i64 %t4, %fm
+  ret %t5
+}
+
+fn main() -> i64 {
+entry:
+  %r: i64 = call outer(100:i64)
+  %r2: i64 = call sq(3:i64)
+  %o: i64 = add.i64 %r, %r2
+  ret %o
+}
