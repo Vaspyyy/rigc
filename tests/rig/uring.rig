@@ -1,0 +1,89 @@
+import "std/uring.rig"
+
+fn reap_sum(%u: ptr, %k: i64) -> i64 {
+entry:
+  %out: ptr = alloca 16:i64
+  br loop(0:i64, 0:i64)
+loop(%got: i64, %sum: i64):
+  %done: bool = ge.i64 %got, %k
+  br %done, fin(%sum), try(%got, %sum)
+try(%g: i64, %s: i64):
+  %r: i64 = call uring_reap(%u, %out)
+  %none: bool = eq.i64 %r, 0:i64
+  br %none, fin(-1000:i64), take(%g, %s)
+take(%g2: i64, %s2: i64):
+  %rp: ptr = ptradd.ptr %out, 8:i64
+  %res: i64 = load.i64 %rp
+  %s3: i64 = add.i64 %s2, %res
+  %g3: i64 = add.i64 %g2, 1:i64
+  br loop(%g3, %s3)
+fin(%total: i64):
+  ret %total
+}
+
+fn main() -> i64 {
+entry:
+  %u: ptr = call uring_new(8:i64)
+  %null: bool = eq.ptr %u, 0:ptr
+  br %null, e10, a
+a:
+  %msg: ptr = str "hello from io_uring\n"
+  %t0: i64 = call uring_prep_rw(%u, 23:i64, 1:i64, %msg, 20:i64, -1:i64)
+  %t1: i64 = call uring_prep_rw(%u, 0:i64, 0:i64, 0:ptr, 0:i64, 0:i64)
+  %t2: i64 = call uring_prep_rw(%u, 0:i64, 0:i64, 0:ptr, 0:i64, 0:i64)
+  %t3: i64 = call uring_prep_rw(%u, 0:i64, 0:i64, 0:ptr, 0:i64, 0:i64)
+  %sub: i64 = call uring_submit(%u, 4:i64, 4:i64)
+  %ok1: bool = eq.i64 %sub, 4:i64
+  br %ok1, b, e11
+b:
+  %s: i64 = call reap_sum(%u, 4:i64)
+  %ok2: bool = eq.i64 %s, 20:i64
+  br %ok2, c, e12
+c:
+  %path: ptr = str "build/t/uring.txt\0"
+  %fd: i64 = syscall 257:i64, -100:i64, %path, 578:i64, 420:i64
+  %fbad: bool = lt.i64 %fd, 0:i64
+  br %fbad, e13, d
+d:
+  %data: ptr = str "rigc ring!"
+  %t4: i64 = call uring_prep_rw(%u, 23:i64, %fd, %data, 10:i64, 0:i64)
+  %sub2: i64 = call uring_submit(%u, 1:i64, 1:i64)
+  %w: i64 = call reap_sum(%u, 1:i64)
+  %ok3: bool = eq.i64 %w, 10:i64
+  br %ok3, e, e14
+e:
+  %buf: ptr = alloca 16:i64
+  %t5: i64 = call uring_prep_rw(%u, 22:i64, %fd, %buf, 10:i64, 0:i64)
+  %sub3: i64 = call uring_submit(%u, 1:i64, 1:i64)
+  %rd: i64 = call reap_sum(%u, 1:i64)
+  %ok4: bool = eq.i64 %rd, 10:i64
+  br %ok4, cmp(0:i64), e15
+cmp(%i: i64):
+  %more: bool = lt.i64 %i, 10:i64
+  br %more, chk(%i), good
+chk(%j: i64):
+  %pa: ptr = ptradd.ptr %buf, %j
+  %pb: ptr = ptradd.ptr %data, %j
+  %x: i64 = load8.i64 %pa
+  %y: i64 = load8.i64 %pb
+  %same: bool = eq.i64 %x, %y
+  %j2: i64 = add.i64 %j, 1:i64
+  br %same, cmp(%j2), e16
+good:
+  %cl: i64 = syscall 3:i64, %fd
+  ret 0:i64
+e10:
+  ret 10:i64
+e11:
+  ret 11:i64
+e12:
+  ret 12:i64
+e13:
+  ret 13:i64
+e14:
+  ret 14:i64
+e15:
+  ret 15:i64
+e16:
+  ret 16:i64
+}

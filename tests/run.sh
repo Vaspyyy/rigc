@@ -101,6 +101,15 @@ fails=0
 for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do timeout 10 "$T/threads"; [ $? = 0 ] || fails=$((fails+1)); done
 [ "$fails" = 0 ] && ok threads:stress20 || bad threads:stress20 "$fails failures"
 
+run narrow 0
+ops narrow 'movzx +eax,BYTE PTR \[rcx\]' 'mov +eax,DWORD PTR \[rcx\]' 'mov +BYTE PTR \[rcx\],al' 'mov +DWORD PTR \[rcx\],eax'
+
+run uring 0 "hello from io_uring"
+[ "$(cat "$T/uring.txt")" = "rigc ring!" ] && ok uring:file || bad uring:file "$(cat "$T/uring.txt")"
+fails=0
+for i in 1 2 3 4 5 6 7 8 9 10; do "$T/uring" >/dev/null; [ $? = 0 ] || fails=$((fails+1)); done
+[ "$fails" = 0 ] && ok uring:stress10 || bad uring:stress10 "$fails failures"
+
 prof() {
   name=$1 want=$2
   out=$($R "tests/rig/$name.rig" -o "$T/prof_$name" --profile-json 2>&1)

@@ -529,8 +529,16 @@ static Ins parse_call(u8 declret, u32 s, int indirect) {
   return x;
 }
 
+enum { M_NORMAL, M_UNALIGNED, M_W8, M_W32 };
+static u8 mem_mode(Str w, int is_load) {
+  const char *const *n = is_load ? (const char *const[]){"load", "loadu", "load8", "load32"} : (const char *const[]){"store", "storeu", "store8", "store32"};
+  for (u8 i = 0; i < 4; i++) if (str_is(w, n[i])) return i;
+  return 0xFF;
+}
+
 static void parse_store(Str w) {
-  int unaligned = str_is(w, "storeu");
+  u8 mode = mem_mode(w, 0);
+  int unaligned = mode == M_UNALIGNED;
   expect('.');
   u8 t = parse_type();
   Opnd p = operand();
@@ -538,9 +546,10 @@ static void parse_store(Str w) {
   expect(',');
   Opnd v = operand();
   need(v, t);
-  if (t == TV || (unaligned && t != TV8)) fail("bad_op_type", w.s, pos, "store.{i64|f64|f32|ptr|bool|f32x8} | storeu.f32x8");
+  if (t == TV || (unaligned && t != TV8) || (mode >= M_W8 && t != TI))
+    fail("bad_op_type", w.s, pos, "store.{i64|f64|f32|ptr|bool|f32x8} | storeu.f32x8 | store8.i64 | store32.i64");
   Ins x = mk(O_STORE, t);
-  x.sub = (u8)unaligned;
+  x.sub = mode;
   x.a = p.id;
   x.b = v.id;
   push_ins(x);
@@ -680,11 +689,12 @@ static void parse_def(void) {
       x.op = O_CAST;
       x.sub = (u8)ci;
       rt = sfx;
-    } else if (str_is(op, "load") || str_is(op, "loadu")) {
+    } else if (mem_mode(op, 1) != 0xFF) {
       x.op = O_LOAD;
-      x.sub = (u8)str_is(op, "loadu");
+      x.sub = mem_mode(op, 1);
       need(a, TP);
-      if (sfx == TV || (x.sub && sfx != TV8)) fail("bad_op_type", op.s, pos, "load.{i64|f64|f32|ptr|bool|f32x8} | loadu.f32x8");
+      if (sfx == TV || (x.sub == M_UNALIGNED && sfx != TV8) || (x.sub >= M_W8 && sfx != TI))
+        fail("bad_op_type", op.s, pos, "load.{i64|f64|f32|ptr|bool|f32x8} | loadu.f32x8 | load8.i64 | load32.i64");
       rt = sfx;
     } else if (str_is(op, "ptradd")) {
       if (sfx != TP) fail("bad_op_type", op.s, pos, "ptradd.ptr");
@@ -860,6 +870,8 @@ static void emit_ins(Ins *x, u32 next, Fn *F, Ins *prev) {
     gload(RCX, x->a);
     if (x->t == TV8) vmem(x->sub ? 0x10 : 0x28, x->t, 0, 1, 0);
     else if (isvec(x->t)) vmem(0x10, x->t, 0, 1, 0);
+    else if (x->sub == M_W8) emitn("\x0F\xB6\x01", 3);
+    else if (x->sub == M_W32) emitn("\x8B\x01", 2);
     else emitn("\x48\x8B\x01", 3);
     valstore(x->dst);
     break;
@@ -868,6 +880,8 @@ static void emit_ins(Ins *x, u32 next, Fn *F, Ins *prev) {
     valload(x->b);
     if (x->t == TV8) vmem(x->sub ? 0x11 : 0x29, x->t, 0, 1, 0);
     else if (isvec(x->t)) vmem(0x11, x->t, 0, 1, 0);
+    else if (x->sub == M_W8) emitn("\x88\x01", 2);
+    else if (x->sub == M_W32) emitn("\x89\x01", 2);
     else emitn("\x48\x89\x01", 3);
     break;
   case O_PTRADD:
@@ -1166,7 +1180,7 @@ static void parse_fn(void) {
     }
     Str w = ident("instruction or block label");
     if (str_is(w, "br") || str_is(w, "ret") || str_is(w, "call") || str_is(w, "icall") || str_is(w, "store") ||
-        str_is(w, "storeu") || str_is(w, "atomic_store") || str_is(w, "fence")) {
+        str_is(w, "storeu") || str_is(w, "store8") || str_is(w, "store32") || str_is(w, "atomic_store") || str_is(w, "fence")) {
       if (term) fail("unreachable", s, s, "block label before instruction");
       if (str_is(w, "br")) { parse_br(); term = 1; }
       else if (str_is(w, "call") || str_is(w, "icall")) push_ins(parse_call(TV, s, str_is(w, "icall")));

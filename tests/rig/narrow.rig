@@ -1,0 +1,27 @@
+fn main() -> i64 {
+entry:
+  %m: ptr = alloca 16:i64
+  store.i64 %m, -1:i64
+  %p8: ptr = ptradd.ptr %m, 8:i64
+  store.i64 %p8, -1:i64
+  store32.i64 %m, 0x1234567890:i64
+  %w: i64 = load.i64 %m
+  %hi: i64 = shr.i64 %w, 32:i64
+  %lo: i64 = load32.i64 %m
+  store8.i64 %p8, 0x1ff:i64
+  %b0: i64 = load8.i64 %p8
+  %p9: ptr = ptradd.ptr %m, 9:i64
+  %b1: i64 = load8.i64 %p9
+  %c1: bool = eq.i64 %hi, 0xffffffff:i64
+  %c2: bool = eq.i64 %lo, 0x34567890:i64
+  %c3: bool = eq.i64 %b0, 0xff:i64
+  %c4: bool = eq.i64 %b1, 0xff:i64
+  %a1: bool = and.bool %c1, %c2
+  %a2: bool = and.bool %c3, %c4
+  %a3: bool = and.bool %a1, %a2
+  br %a3, good, bad
+good:
+  ret 0:i64
+bad:
+  ret 1:i64
+}

@@ -54,9 +54,10 @@ fn       = "fn" NAME "(" params? ")" "->" TYPE "{" block+ "}"
 params   = "%"NAME ":" TYPE ("," ...)*
 block    = LABEL ("(" params ")")? ":" inst* term
 inst     = "%"NAME ":" TYPE "=" rhs | "call" NAME "(" args? ")" | "icall" opnd(ptr) "(" args? ")"
-         | ("store"|"storeu") "." TYPE opnd(ptr) "," opnd | "atomic_store.i64" opnd(ptr) "," opnd | "fence"
+         | ("store"|"storeu") "." TYPE opnd(ptr) "," opnd | ("store8"|"store32") ".i64" opnd(ptr) "," opnd
+         | "atomic_store.i64" opnd(ptr) "," opnd | "fence"
 rhs      = OP "." TYPE opnd "," opnd | "fma." VT opnd "," opnd "," opnd | CAST "." TYPE opnd
-         | ("load"|"loadu") "." TYPE opnd(ptr) | "ptradd.ptr" opnd(ptr) "," opnd(i64)
+         | ("load"|"loadu") "." TYPE opnd(ptr) | ("load8"|"load32") ".i64" opnd(ptr) | "ptradd.ptr" opnd(ptr) "," opnd(i64)
          | "call" NAME "(" args? ")" | "icall" opnd(ptr) "(" args? ")" | "syscall" opnd ("," opnd)*
          | "atomic_add.i64" p "," v | "atomic_cas.i64" p "," expected "," new | "atomic_load.i64" p   (all return old/current i64)
          | "fnaddr" NAME | "spawn" NAME "," opnd(stack_top ptr) "," opnd(arg ptr) "," opnd(tid_word ptr)
@@ -74,6 +75,7 @@ CAST     = sitofp.f64(i64) fptosi.i64(f64) zext.i64(bool) fpext.f64(f32) fptrunc
 - `fma.T a, b, c` = a*b + c (vfmadd231). `load/store.f32x8` = aligned `vmovaps` (32B alignment required, faults otherwise); `loadu/storeu.f32x8` = `vmovups`.
 - `alloca` is static per instruction (same address every loop iteration), 64B aligned, lives until fn returns. Max 1 GiB per fn; use mmap via `syscall 9` beyond that.
 - `soa NAME[CAP]`: field k is a 64B-aligned array at `field` offset = sum of previous fields' `round64(CAP*elem_size)`. `sizeof` = total bytes.
+- `load8/load32.i64` zero-extend 1/4 bytes into i64; `store8/store32.i64` write only the low 1/4 bytes (needed for u32 ring indices next to kernel-written fields). For signed i32: `shl 32` then `sar 32`.
 - Atomics: `atomic_add` = lock xadd, `atomic_cas` = lock cmpxchg, `atomic_store` = xchg (seq_cst), `atomic_load` = mov (x86 acquire), `fence` = mfence. i64 only. Futex words are the low 32 bits of an i64 slot.
 - `icall` = indirect call through a `fnaddr` ptr. Signature is NOT checked: caller must match the target fn exactly.
 - `spawn F, top, arg, tidp` = raw `clone` (VM|FS|FILES|SIGHAND|THREAD|SYSVSEM|PARENT_SETTID|CHILD_CLEARTID). F must be `(ptr) -> void`. `top` must be 16B aligned. Child runs F(arg) then exits the thread. Kernel writes tid to `*tidp` and zeroes + futex-wakes it on exit (use for join). Returns tid or -errno.
@@ -88,7 +90,7 @@ CAST     = sitofp.f64(i64) fptosi.i64(f64) zext.i64(bool) fpext.f64(f32) fptrunc
 2. [x] Typed SSA parser + i64/f64 arithmetic, blocks, branches, calls, stack frames. `fib(35)` runs native. Add `rigc --map`.
    - Debt: `effects`/`require`/`ensure`/`perf_budget`, `mod`, imports not parsed yet.
 3. [x] Pointers, slices, `soa`, `f32x8` with VEX `vmovaps`/`vfmadd231ps`. Zero legacy SSE in objdump.
-   - Debt: no i32/u32/u8/i32x8/f64x4/u8x32 yet; no f32 compares; no byte loads; slices = ptr + i64 by convention (no slice type); soa capacity is compile-time only.
+   - Debt: no i32/u32/u8 value types (use load8/load32 + shifts); no i32x8/f64x4/u8x32; no f32 compares; slices = ptr + i64 by convention (no slice type); soa capacity is compile-time only.
 4. [x] 100k-LOC synthetic generator + per-phase timings JSON in microseconds.
    - `tools/gen.py LINES SEED` emits int chains (all ops incl div/rem/shifts), loops with block params, if/else diamonds, calls, soa + f32x8 fma kernels. It simulates every fn in Python (i64 wraparound, C trunc division) and bakes the expected hash into `main`; binary exits 0 iff compiler output matches.
    - Baseline (cloud Xeon 2.3GHz): 104,935 lines, 2,689 fns -> ~20 ms total (parse ~14, analyze ~2, codegen ~2). Lexing + type checking happen inside parse (no separate phases).
@@ -101,7 +103,9 @@ CAST     = sitofp.f64(i64) fptosi.i64(f64) zext.i64(bool) fpext.f64(f32) fptrunc
      `{"exit","signal"?,"wall_ns","counters":{cycles,instructions,branches,branch_misses,cache_refs,cache_misses,l1d_read_access,l1d_read_miss,llc_read_miss,task_clock_ns,page_faults,context_switches,cpu_migrations},"derived":{ipc,branch_miss_rate,cache_miss_rate,l1d_miss_rate},"multiplexed","perf_event_paranoid","unavailable":{name:reason}}`
      Missing counters are `null` and listed in `unavailable` with the reason. Values are scaled by enabled/running when multiplexed. HW events exclude kernel; SW events do not.
      Cloud VMs have no PMU: only SW counters work there (ENOENT for HW).
-   - [ ] 5c io_uring
+   - [x] 5c io_uring: `std/uring.rig` = `uring_new(entries) -> ptr` (null on failure), `uring_prep_rw(u, op, fd, buf, len, off) -> i64` (returns user_data tag = SQ tail, or -1 if full), `uring_submit(u, n, wait) -> i64` (io_uring_enter, GETEVENTS if wait>0), `uring_reap(u, out16) -> i64` (1 if a CQE was popped: out[0]=user_data, out[8]=res sign-extended).
+     Assumes IORING_FEAT_SINGLE_MMAP (kernel >= 5.4). Opcodes: NOP 0, READ 22, WRITE 23 (off -1 = current position for pipes/tty).
+     Control block (mmap'd 4 KiB): 0 fd, 8 ring ptr, 16 sqes ptr, 24 sq_entries, 256.. io_uring_params (sq_off at 296.., cq_off at 336..).
    - [ ] 5d SPIR-V / Vulkan hooks
 
 ## Needs verification on the real 5800X (cloud box is an Intel Xeon VM, no PMU, 4 cores)
