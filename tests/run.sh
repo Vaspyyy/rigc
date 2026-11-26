@@ -127,6 +127,23 @@ err effect_violation
 err effect_violation_pure effect_violation
 err unknown_effect
 
+if command -v spirv-val >/dev/null; then
+  for k in kernels e2e; do
+    if $R "tests/gpu/$k.rig" -o "$T/gpu_$k" --spirv "$T/$k.spv" 2>"$T/$k.err" && spirv-val --target-env vulkan1.2 "$T/$k.spv" 2>"$T/$k.val"; then
+      ok "spirv_val:$k"
+    else bad "spirv_val:$k" "$(cat "$T/$k.err" "$T/$k.val" | head -3)"; fi
+  done
+else echo '{"test":"spirv_val","skipped":"spirv-val not installed"}'; fi
+if [ -f /usr/include/vulkan/vulkan.h ] && make -s build/rigvk >/dev/null 2>&1 && command -v vulkaninfo >/dev/null && vulkaninfo --summary >/dev/null 2>&1; then
+  fails=0
+  for i in 1 2 3 4 5; do timeout 60 "$T/gpu_e2e"; c=$?; [ "$c" = 12 ] || fails=$((fails+1)); done
+  [ "$fails" = 0 ] && ok gpu:e2e5 || bad gpu:e2e5 "$fails failures (last exit $c)"
+else echo '{"test":"gpu:e2e","skipped":"no vulkan headers/device"}'; fi
+err not_in_kernel
+err kernel_sig
+err kernel_cfg
+err call_sig_kernel call_sig
+
 prof() {
   name=$1 want=$2
   out=$($R "tests/rig/$name.rig" -o "$T/prof_$name" --profile-json 2>&1)

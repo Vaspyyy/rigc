@@ -8,10 +8,16 @@ build/rigc: src/rigc.c
 test: build/rigc
 	@sh tests/run.sh
 
+build/rigvk: tools/rigvk.c
+	@mkdir -p build
+	$(CC) $(CFLAGS) -o $@ $< -lvulkan
+
+gpu: build/rigvk
+
 bench: build/rigc
 	@sh tests/bench.sh
 
 clean:
 	rm -rf build
 
-.PHONY: test bench clean
+.PHONY: test bench gpu clean

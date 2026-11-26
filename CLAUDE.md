@@ -47,7 +47,8 @@ No human reads, edits, or formats this code. Only LLMs. Optimize for: LLM token 
 
 ## Grammar as implemented (slice 3)
 ```
-program  = (import | fn | soa)*
+program  = (import | fn | kernel | soa)*
+kernel   = "kernel" fn                                          (+ clause "workgroup" "[" X "," Y "," Z "]", default [64,1,1])
 import   = "import" "\"" PATH "\""          (std/x.rig -> <rigc>/../std/x.rig, else relative to importing file; deduped)
 soa      = "soa" NAME "[" CAP "]" "{" FIELD ":" (i64|f64|f32) ("," ...)* "}"
 fn       = "fn" NAME "(" params? ")" "->" TYPE clause* "{" block+ "}"
@@ -63,6 +64,7 @@ rhs      = OP "." TYPE opnd "," opnd | "fma." VT opnd "," opnd "," opnd | CAST "
          | ("load"|"loadu") "." TYPE opnd(ptr) | ("load8"|"load32") ".i64" opnd(ptr) | "ptradd.ptr" opnd(ptr) "," opnd(i64)
          | "call" NAME "(" args? ")" | "icall" opnd(ptr) "(" args? ")" | "syscall" opnd ("," opnd)*
          | "atomic_add.i64" p "," v | "atomic_cas.i64" p "," expected "," new | "atomic_load.i64" p   (all return old/current i64)
+         | "global_id" 0|1|2:i64 (kernel only) | "spirv_module" (ptr to [u64 nbytes][SPIR-V words] of all kernels)
          | "fnaddr" NAME | "spawn" NAME "," opnd(stack_top ptr) "," opnd(arg ptr) "," opnd(tid_word ptr)
          | "alloca" (LITERAL:i64 | SOANAME) | "sizeof" SOANAME | "field" SOANAME "." FIELD "," opnd(ptr) | "str" "\"...\""
 term     = "ret" opnd? | "br" target | "br" opnd "," target "," target
@@ -111,18 +113,30 @@ CAST     = sitofp.f64(i64) fptosi.i64(f64) zext.i64(bool) fpext.f64(f32) fptrunc
    - [x] 5c io_uring: `std/uring.rig` = `uring_new(entries) -> ptr` (null on failure), `uring_prep_rw(u, op, fd, buf, len, off) -> i64` (returns user_data tag = SQ tail, or -1 if full), `uring_submit(u, n, wait) -> i64` (io_uring_enter, GETEVENTS if wait>0), `uring_reap(u, out16) -> i64` (1 if a CQE was popped: out[0]=user_data, out[8]=res sign-extended).
      Assumes IORING_FEAT_SINGLE_MMAP (kernel >= 5.4). Opcodes: NOP 0, READ 22, WRITE 23 (off -1 = current position for pipes/tty).
      Control block (mmap'd 4 KiB): 0 fd, 8 ring ptr, 16 sqes ptr, 24 sq_entries, 256.. io_uring_params (sq_off at 296.., cq_off at 336..).
-   - [ ] 5d SPIR-V / Vulkan hooks
+   - [x] 5d GPU (verified on lavapipe in cloud; RTX 3070 pending):
+     - `kernel fn` -> SPIR-V 1.5 (Vulkan 1.2), PhysicalStorageBuffer64: a kernel `ptr` is a GPU buffer device address, so ptradd/load/store work like CPU code. Params arrive as push constants, 8 bytes per param in order (max 16 = 128 B). Types: i64, ptr, f32, f64 (bool only as values).
+     - Kernel subset: int/bool/f32/f64 ops, cmp, casts (no splat), fma (GLSL Fma), load/store.{i64,ptr,f32,f64} (aligned), ptradd, global_id, br, ret. No calls/syscalls/alloca/atomics/vectors/contracts (`not_in_kernel`).
+     - Structured CFG is derived automatically: block params -> OpPhi; loop = header with exactly one back edge (latch = continue target) and exactly one exit block (= loop merge); other conditional branches get OpSelectionMerge at the immediate post-dominator unless they break/continue. Violations -> `kernel_cfg` with a hint (e.g. "add a separate join block" when two constructs would share a merge).
+     - `rigc f.rig --spirv out.spv` writes the module (main optional then). Every kernel test is validated with `spirv-val --target-env vulkan1.2`.
+     - `tools/rigvk.c` (C, links libvulkan; `make gpu` -> build/rigvk) is the only libc/Vulkan code. rig binaries stay static/no-libc and talk to it over a shared memfd (dup2'd to fd 3 in the helper) + cross-process futexes.
+       shm layout: ctl page [0 req, 8 done, 16 cmd(1 dispatch, 2 quit), 24 status, 32 spv_off=4096, 40/48/56 gx/gy/gz, 64 dev_base, 72 heap_off=1052672, 80 ready(1 ok, -1 fail), 88 mode(1 zero-copy, 2 copy), 96 force_copy, 128..255 push constants, 256..511 entry name, 512 pid, 520 fd, 528 size, 600 argv, 704 timespec] | 1 MiB SPIR-V area at 4096 | heap.
+       Zero-copy via VK_EXT_external_memory_host (imports the shm heap); fallback: host-visible buffer + memcpy in/out per dispatch. Pipelines cached by (module hash, entry name).
+     - `std/gpu.rig`: `gpu_open(helper_path, heap_bytes, force_copy) -> ptr` (null on failure), `gpu_load(g, spirv_module)`, `gpu_heap(g)`, `gpu_addr(g, cpu_ptr_in_heap) -> gpu ptr`, `gpu_pc(g)` (write params at +8k), `gpu_dispatch(g, "name\0", gx, gy, gz) -> status` (0 ok, -2 helper died), `gpu_mode(g)`, `gpu_close(g)`. Waits use 1 s futex timeouts + wait4(WNOHANG) so a dead helper never hangs the caller.
+     - Cloud setup used: apt `spirv-tools mesa-vulkan-drivers libvulkan-dev vulkan-tools` (lavapipe = CPU Vulkan 1.4).
 
 ## Needs verification on the real 5800X (cloud box is an Intel Xeon VM, no PMU, 4 cores)
 - [ ] `--profile-json` hardware counters return numbers (cycles, instructions, ipc, l1d misses). Check `perf_event_paranoid` <= 2 if they show EACCES.
 - [ ] `std/thread.rig` pins 16 workers to cores 0-15 (on cloud only 0-3 exist; pin errors are ignored).
 - [ ] `make test` and `make bench` pass on Zen 3; record the 100k bench number here.
+- [ ] `make gpu && make test` runs `tests/gpu/e2e.rig` on the RTX 3070 (rigvk picks the discrete GPU). Check `gpu_mode` (1 = zero-copy via external_memory_host). Needs `spirv-tools`, `vulkan-headers`/`libvulkan-dev` and the NVIDIA Vulkan driver.
 
 ## Commands
 - `make` -> builds `build/rigc`
 - `make test` -> runs all oracle tests
 - `build/rigc file.rig -o out` -> compile to static ELF
 - `make bench` -> generate 100k lines, compile 5x, print best timing, fail if >= 100 ms or binary wrong
+- `make gpu` -> build/rigvk (needs vulkan headers + libvulkan)
+- `build/rigc file.rig --spirv out.spv` -> write the SPIR-V module of all `kernel fn`s
 - `build/rigc file.rig --no-contracts` -> drop require/ensure checks
 - `build/rigc file.rig -o out --profile-json` -> compile, run `out` under perf counters, print profile JSON (stdout)
 - `build/rigc file.rig --time` -> stderr `{"us":{"read","parse","analyze","codegen","elf","write","total"},"lines","fns","ins","bytes"}`

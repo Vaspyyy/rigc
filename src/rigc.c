@@ -53,7 +53,7 @@ static const u8 pool_callee[5] = {RBX, R12, R13, R14, R15};
 static const u8 pool_caller[5] = {RSI, RDI, R8, R9, R10};
 
 enum { O_BIN, O_CMP, O_CAST, O_FMA, O_LOAD, O_STORE, O_PTRADD, O_CALL, O_SYS, O_ALLOCA, O_STR, O_BR, O_BRC, O_RET,
-       O_ICALL, O_SPAWN, O_FNADDR, O_ATOM, O_FENCE, O_TRAP };
+       O_ICALL, O_SPAWN, O_FNADDR, O_ATOM, O_FENCE, O_TRAP, O_GID };
 enum { E_SYS = 1, E_ALLOC = 2, E_WRITE = 4, E_IND = 8, E_CALL = 16 };
 enum { D_PURE = 1, D_NOSYS = 2, D_NOALLOC = 4, D_LEAF = 8 };
 static const char *const decl_names[] = {"pure", "no_syscall", "no_alloc", "leaf", 0};
@@ -161,7 +161,7 @@ typedef struct { u32 s, n; } Str;
 typedef struct { u8 type; u32 id, s, e; } Opnd;
 typedef struct { Str name; u8 type, isconst, live; i32 reg; u64 bits; u32 off, start, end; } Val;
 typedef struct { Str name; u32 label; u8 np, pt[MAXP], defined; u32 params[MAXP], first, last; } Blk;
-typedef struct { Str name; u32 label; u8 np, pt[MAXP], ret, defined, eff_decl, eff_local, eff; u32 off, size, eff_s, eff_e, nreq, nens; } Fn;
+typedef struct { Str name; u32 label; u8 np, pt[MAXP], ret, defined, eff_decl, eff_local, eff, kernel; u32 off, size, eff_s, eff_e, nreq, nens, wg[3]; } Fn;
 typedef struct { u32 target, caller; u8 na, at[MAXP], ret; u32 s, e; } Ref;
 typedef struct { u32 blk, xa, s, e; u8 na, at[MAXP]; } Edge;
 typedef struct { u8 op, t, sub, fuse; u32 dst, a, b, c, aux, aux2, xa, nx; } Ins;
@@ -445,10 +445,22 @@ static Opnd operand(void) {
 
 static void need(Opnd o, u8 t) { if (o.type != t) fail("type_mismatch", o.s, o.e, tname[t]); }
 static Ins mk(u8 op, u8 t) { return (Ins){.op = op, .t = t, .dst = NONE, .a = NONE, .b = NONE, .c = NONE}; }
-static u32 cur_fn;
+static u32 cur_fn, stmt_s;
 static u8 contracts_on = 1;
+static int kernel_ok(Ins *x) {
+  switch (x->op) {
+  case O_BIN: case O_CMP: case O_FMA: return x->t != TV8;
+  case O_CAST: return x->sub != 5;
+  case O_LOAD: case O_STORE: return x->sub == 0 && (x->t == TI || x->t == TP || x->t == TF || x->t == TF32);
+  case O_PTRADD: case O_BR: case O_BRC: case O_RET: case O_GID: return 1;
+  default: return 0;
+  }
+}
 static void push_ins(Ins x) {
   limit(nins, MAX_INS, "instructions per fn");
+  if (fns[cur_fn].kernel && !kernel_ok(&x))
+    fail("not_in_kernel", stmt_s, pos, "kernel subset: int/bool/f32/f64 ops, cmp, casts (no splat), fma, load/store.{i64,ptr,f32,f64}, ptradd, global_id, br, ret");
+  if (!fns[cur_fn].kernel && x.op == O_GID) fail("kernel_only", stmt_s, pos, "global_id only inside kernel fn");
   u8 e = x.op == O_SYS || x.op == O_SPAWN ? E_SYS : x.op == O_ALLOCA ? E_ALLOC : x.op == O_CALL ? E_CALL
        : x.op == O_ICALL ? E_SYS | E_ALLOC | E_WRITE | E_IND | E_CALL
        : x.op == O_STORE || x.op == O_FENCE || (x.op == O_ATOM && x.sub != A_LOAD) ? E_WRITE : 0;
@@ -599,6 +611,7 @@ static u32 parse_str_lit(void) {
   return l;
 }
 
+static u32 spv_blob_label = NONE;
 static void parse_def(void) {
   u32 s = pos;
   pos++;
@@ -675,6 +688,18 @@ static void parse_def(void) {
     x = mk(O_PTRADD, TP);
     x.a = p.id;
     x.b = const_val(TI, S->foff[k]);
+    rt = TP;
+  } else if (str_is(op, "global_id")) {
+    Opnd d = operand();
+    need(d, TI);
+    if (!vals[d.id].isconst || vals[d.id].bits > 2) fail("bad_literal", d.s, d.e, "global_id 0:i64 | 1:i64 | 2:i64");
+    x = mk(O_GID, TI);
+    x.aux = (u32)vals[d.id].bits;
+    rt = TI;
+  } else if (str_is(op, "spirv_module")) {
+    x = mk(O_STR, TP);
+    if (spv_blob_label == NONE) spv_blob_label = new_label();
+    x.aux = spv_blob_label;
     rt = TP;
   } else if (str_is(op, "str")) {
     x = mk(O_STR, TP);
@@ -1177,6 +1202,371 @@ static void emit_fn(Fn *F, u32 *pids) {
   ph[PH_CODEGEN] += now_ns() - t_alloc;
 }
 
+enum { SB_CAP, SB_EXT, SB_MEM, SB_ENTRY, SB_EXEC, SB_DEC, SB_TYPES, SB_FNS, NSB };
+#define SPV_WORDS (1u << 22)
+typedef struct { u32 *w; u32 n; } SBuf;
+static SBuf sb[NSB];
+static u32 spv_next = 1, nkernels;
+static u32 st_void, st_fn, st_bool, st_u64, st_u32, st_f32, st_f64, st_v3, st_pin, st_gid, st_glsl, st_true, st_false;
+static u32 st_psb[NTYPES], st_pcp[NTYPES];
+typedef struct { u32 type, lo, hi, id; } SConst;
+static SConst *sconsts;
+static u32 nsconsts;
+
+static void sw(int b, u32 w) { limit(sb[b].n, SPV_WORDS, "spirv words"); sb[b].w[sb[b].n++] = w; }
+static void sop(int b, u32 op, u32 nwords) { sw(b, (nwords << 16) | op); }
+static u32 sid(void) { return spv_next++; }
+static void sstr(int b, const char *str, u32 len) {
+  for (u32 i = 0; i < len / 4 + 1; i++) {
+    u32 w = 0;
+    for (u32 k = 0; k < 4; k++) if (i * 4 + k < len) w |= (u32)(u8)str[i * 4 + k] << (8 * k);
+    sw(b, w);
+  }
+}
+static u32 sty(u8 t) { return t == TB ? st_bool : t == TF ? st_f64 : t == TF32 ? st_f32 : st_u64; }
+static u32 sconst_raw(u32 type, u32 lo, u32 hi, int two) {
+  for (u32 i = 0; i < nsconsts; i++) if (sconsts[i].type == type && sconsts[i].lo == lo && sconsts[i].hi == hi) return sconsts[i].id;
+  limit(nsconsts, 1u << 16, "spirv constants");
+  u32 id = sid();
+  sop(SB_TYPES, 43, two ? 5 : 4); sw(SB_TYPES, type); sw(SB_TYPES, id); sw(SB_TYPES, lo); if (two) sw(SB_TYPES, hi);
+  sconsts[nsconsts++] = (SConst){type, lo, hi, id};
+  return id;
+}
+static u32 sconst(u8 t, u64 bits) {
+  if (t == TB) return bits ? st_true : st_false;
+  return sconst_raw(sty(t), (u32)bits, (u32)(bits >> 32), t != TF32);
+}
+static u32 sptr(u32 *cache, u32 sc, u8 t) {
+  if (cache[t]) return cache[t];
+  u32 id = sid();
+  sop(SB_TYPES, 32, 4); sw(SB_TYPES, id); sw(SB_TYPES, sc); sw(SB_TYPES, sty(t));
+  return cache[t] = id;
+}
+static void spv_init(void) {
+  for (int i = 0; i < NSB; i++) sb[i].w = arena_alloc(4ull * SPV_WORDS, 64);
+  sconsts = arena_alloc(sizeof(SConst) << 16, 64);
+  static const u32 caps[] = {1, 11, 10, 5347};
+  for (int i = 0; i < 4; i++) { sop(SB_CAP, 17, 2); sw(SB_CAP, caps[i]); }
+  st_glsl = sid();
+  sop(SB_EXT, 11, 2 + 4); sw(SB_EXT, st_glsl); sstr(SB_EXT, "GLSL.std.450", 12);
+  sop(SB_MEM, 14, 3); sw(SB_MEM, 5348); sw(SB_MEM, 1);
+  st_void = sid(); sop(SB_TYPES, 19, 2); sw(SB_TYPES, st_void);
+  st_fn = sid(); sop(SB_TYPES, 33, 3); sw(SB_TYPES, st_fn); sw(SB_TYPES, st_void);
+  st_bool = sid(); sop(SB_TYPES, 20, 2); sw(SB_TYPES, st_bool);
+  st_u64 = sid(); sop(SB_TYPES, 21, 4); sw(SB_TYPES, st_u64); sw(SB_TYPES, 64); sw(SB_TYPES, 0);
+  st_u32 = sid(); sop(SB_TYPES, 21, 4); sw(SB_TYPES, st_u32); sw(SB_TYPES, 32); sw(SB_TYPES, 0);
+  st_f32 = sid(); sop(SB_TYPES, 22, 3); sw(SB_TYPES, st_f32); sw(SB_TYPES, 32);
+  st_f64 = sid(); sop(SB_TYPES, 22, 3); sw(SB_TYPES, st_f64); sw(SB_TYPES, 64);
+  st_v3 = sid(); sop(SB_TYPES, 23, 4); sw(SB_TYPES, st_v3); sw(SB_TYPES, st_u32); sw(SB_TYPES, 3);
+  st_pin = sid(); sop(SB_TYPES, 32, 4); sw(SB_TYPES, st_pin); sw(SB_TYPES, 1); sw(SB_TYPES, st_v3);
+  st_gid = sid(); sop(SB_TYPES, 59, 4); sw(SB_TYPES, st_pin); sw(SB_TYPES, st_gid); sw(SB_TYPES, 1);
+  st_true = sid(); sop(SB_TYPES, 41, 3); sw(SB_TYPES, st_bool); sw(SB_TYPES, st_true);
+  st_false = sid(); sop(SB_TYPES, 42, 3); sw(SB_TYPES, st_bool); sw(SB_TYPES, st_false);
+  sop(SB_DEC, 71, 4); sw(SB_DEC, st_gid); sw(SB_DEC, 11); sw(SB_DEC, 28);
+}
+
+static u32 *dom_tree(u32 n, u32 root, u32 *soff, u32 *sadj, u32 *poff, u32 *padj, u32 *rnum) {
+  u32 *idom = arena_alloc(4ull * n, 64), *order = arena_alloc(4ull * n, 64), *stk = arena_alloc(4ull * n, 64);
+  u32 *it = arena_zalloc(4ull * n), no = 0, sp = 0;
+  for (u32 i = 0; i < n; i++) { idom[i] = NONE; rnum[i] = NONE; }
+  u8 *seen = arena_zalloc(n);
+  stk[sp++] = root;
+  seen[root] = 1;
+  while (sp) {
+    u32 b = stk[sp - 1];
+    if (it[b] < soff[b + 1] - soff[b]) {
+      u32 nx = sadj[soff[b] + it[b]++];
+      if (!seen[nx]) { seen[nx] = 1; stk[sp++] = nx; }
+    } else { order[no++] = b; sp--; }
+  }
+  for (u32 i = 0; i < no; i++) rnum[order[no - 1 - i]] = i;
+  for (u32 i = 0; i < no / 2; i++) { u32 t = order[i]; order[i] = order[no - 1 - i]; order[no - 1 - i] = t; }
+  idom[root] = root;
+  for (int changed = 1; changed;) {
+    changed = 0;
+    for (u32 i = 1; i < no; i++) {
+      u32 b = order[i], nd = NONE;
+      for (u32 j = poff[b]; j < poff[b + 1]; j++) {
+        u32 p = padj[j];
+        if (idom[p] == NONE) continue;
+        if (nd == NONE) { nd = p; continue; }
+        u32 x = p, y = nd;
+        while (x != y) { while (rnum[x] > rnum[y]) x = idom[x]; while (rnum[y] > rnum[x]) y = idom[y]; }
+        nd = x;
+      }
+      if (nd != idom[b]) { idom[b] = nd; changed = 1; }
+    }
+  }
+  return idom;
+}
+
+static int dominates(u32 *idom, u32 root, u32 a, u32 b) {
+  for (;;) { if (b == a) return 1; if (b == root || idom[b] == NONE) return 0; b = idom[b]; }
+}
+
+static void kfail(Fn *F, const char *why) { fail("kernel_cfg", F->name.s, F->name.s + F->name.n, why); }
+
+static void emit_spirv_fn(Fn *F, u32 *pids) {
+  if (!st_void) spv_init();
+  u64 mark = arena_top;
+  u32 nb = nblks, n = nb + 1, VX = nb, s2[2];
+  u32 *soff = arena_zalloc(4ull * (n + 1)), *poff = arena_zalloc(4ull * (n + 1));
+  u32 *sadj = arena_alloc(8ull * n + 4, 64), *padj = arena_alloc(8ull * n + 4, 64);
+  u32 *rsoff = arena_zalloc(4ull * (n + 1)), *rpoff = arena_zalloc(4ull * (n + 1));
+  u32 *rsadj = arena_alloc(12ull * n + 4, 64), *rpadj = arena_alloc(12ull * n + 4, 64);
+  u32 *fill = arena_zalloc(4ull * (n + 1));
+  for (u32 b = 0; b < nb; b++) {
+    u32 ns = succs(b, s2);
+    if (ns == 2 && s2[0] == s2[1]) kfail(F, "both targets of a conditional branch are the same block");
+    soff[b + 1] = ns;
+    for (u32 j = 0; j < ns; j++) poff[s2[j] + 1]++;
+  }
+  for (u32 i = 0; i < n; i++) { soff[i + 1] += soff[i]; poff[i + 1] += poff[i]; }
+  for (u32 b = 0; b < nb; b++) {
+    u32 ns = succs(b, s2);
+    for (u32 j = 0; j < ns; j++) { sadj[soff[b] + j] = s2[j]; padj[poff[s2[j]] + fill[s2[j]]++] = b; }
+  }
+  for (u32 b = 0; b < nb; b++) {
+    rsoff[b + 1] = poff[b + 1] - poff[b];
+    rpoff[b + 1] = soff[b + 1] - soff[b] + (soff[b + 1] == soff[b]);
+    if (soff[b + 1] == soff[b]) rsoff[VX + 1]++;
+  }
+  for (u32 i = 0; i < n; i++) { rsoff[i + 1] += rsoff[i]; rpoff[i + 1] += rpoff[i]; }
+  memset(fill, 0, 4ull * (n + 1));
+  for (u32 b = 0; b < nb; b++) {
+    for (u32 j = poff[b]; j < poff[b + 1]; j++) rsadj[rsoff[b] + fill[b]++] = padj[j];
+    u32 k = rpoff[b];
+    for (u32 j = soff[b]; j < soff[b + 1]; j++) rpadj[k++] = sadj[j];
+    if (soff[b + 1] == soff[b]) { rpadj[k] = VX; rsadj[rsoff[VX] + fill[VX]++] = b; }
+  }
+  u32 *rnum = arena_alloc(4ull * n, 64), *prnum = arena_alloc(4ull * n, 64);
+  u32 *idom = dom_tree(nb, entry_blk, soff, sadj, poff, padj, rnum);
+  u32 *ipdom = dom_tree(n, VX, rsoff, rsadj, rpoff, rpadj, prnum);
+  u32 nr = 0, *rpo = arena_alloc(4ull * nb, 64);
+  for (u32 b = 0; b < nb; b++) if (rnum[b] != NONE) nr++;
+  for (u32 b = 0; b < nb; b++) if (rnum[b] != NONE) rpo[rnum[b]] = b;
+  u32 *dblk = arena_alloc(4ull * nvals + 4, 64);
+  for (u32 v = 0; v < nvals; v++) dblk[v] = NONE;
+  for (u32 i = 0; i < F->np; i++) dblk[pids[i]] = entry_blk;
+  for (u32 b = 0; b < nb; b++) {
+    for (u32 j = 0; j < blks[b].np; j++) dblk[blks[b].params[j]] = b;
+    for (u32 i = blks[b].first; i < blks[b].last; i++) if (ins[i].dst != NONE) dblk[ins[i].dst] = b;
+  }
+  for (u32 k = 0; k < nr; k++) {
+    u32 b = rpo[k];
+    for (u32 i = blks[b].first; i < blks[b].last; i++) {
+      u32 us[64], nu = uses_of(&ins[i], us);
+      for (u32 j = 0; j < nu; j++) {
+        Val *V = &vals[us[j]];
+        if (V->isconst) continue;
+        u32 db = dblk[us[j]];
+        if (db == NONE || rnum[db] == NONE || !dominates(idom, entry_blk, db, b))
+          fail("use_not_dominated", V->name.s - 1, V->name.s + V->name.n, "def on every path from entry");
+      }
+    }
+  }
+
+  u32 *lmerge = arena_alloc(4ull * nb, 64), *lcont = arena_alloc(4ull * nb, 64), *inner = arena_alloc(4ull * nb, 64);
+  u32 *lsize = arena_zalloc(4ull * nb), *mark2 = arena_zalloc(4ull * nb), *stk = arena_alloc(4ull * nb, 64);
+  u32 *smerge = arena_alloc(4ull * nb, 64), *mused = arena_zalloc(4ull * (nb + 1));
+  for (u32 b = 0; b < nb; b++) { lmerge[b] = lcont[b] = inner[b] = smerge[b] = NONE; }
+  for (u32 k = 0; k < nr; k++) {
+    u32 h = rpo[k], latch = NONE, nl = 0;
+    for (u32 j = poff[h]; j < poff[h + 1]; j++) {
+      u32 p = padj[j];
+      if (rnum[p] == NONE || rnum[p] < rnum[h]) continue;
+      if (!dominates(idom, entry_blk, h, p)) kfail(F, "irreducible control flow");
+      latch = p;
+      nl++;
+    }
+    if (!nl) continue;
+    if (nl > 1) kfail(F, "loop header with more than one back edge; use one latch block");
+    u32 sp = 0, stamp = h + 1, size = 1;
+    mark2[h] = stamp;
+    if (mark2[latch] != stamp) { mark2[latch] = stamp; stk[sp++] = latch; size++; }
+    while (sp) {
+      u32 b = stk[--sp];
+      for (u32 j = poff[b]; j < poff[b + 1]; j++) {
+        u32 p = padj[j];
+        if (rnum[p] != NONE && mark2[p] != stamp) { mark2[p] = stamp; stk[sp++] = p; size++; }
+      }
+    }
+    u32 exitb = NONE;
+    for (u32 b = 0; b < nb; b++) {
+      if (mark2[b] != stamp) continue;
+      for (u32 j = soff[b]; j < soff[b + 1]; j++)
+        if (mark2[sadj[j]] != stamp) {
+          if (exitb != NONE && exitb != sadj[j]) kfail(F, "loop with more than one exit block; route exits through one block");
+          exitb = sadj[j];
+        }
+    }
+    if (exitb == NONE) kfail(F, "loop without an exit");
+    lmerge[h] = exitb;
+    lcont[h] = latch;
+    lsize[h] = size;
+    if (mused[exitb]++) kfail(F, "block is the merge of two constructs; add a separate join block");
+    for (u32 b = 0; b < nb; b++)
+      if (mark2[b] == stamp && (inner[b] == NONE || lsize[inner[b]] > size)) inner[b] = h;
+  }
+  u32 unr = NONE;
+  for (u32 k = 0; k < nr; k++) {
+    u32 b = rpo[k];
+    Ins *t = &ins[blks[b].last - 1];
+    if (t->op != O_BRC || lmerge[b] != NONE) continue;
+    u32 A = edges[t->aux].blk, B = edges[t->aux2].blk, L = inner[b];
+    if (L != NONE && (A == lmerge[L] || B == lmerge[L] || A == lcont[L] || B == lcont[L] || A == L || B == L)) continue;
+    u32 m = ipdom[b];
+    if (m == VX || m == NONE) { unr = nb; m = nb; }
+    else if (mused[m]++) kfail(F, "block is the merge of two constructs; add a separate join block");
+    smerge[b] = m;
+  }
+
+  u32 *vid = arena_alloc(4ull * nvals + 4, 64), *lbl = arena_alloc(4ull * (nb + 1), 64);
+  for (u32 v = 0; v < nvals; v++) vid[v] = vals[v].isconst ? NONE : sid();
+  for (u32 b = 0; b <= nb; b++) lbl[b] = sid();
+  u32 pcvar = 0, fnid = sid();
+  if (F->np) {
+    u32 st = sid();
+    sop(SB_TYPES, 30, 2 + F->np); sw(SB_TYPES, st);
+    for (u32 i = 0; i < F->np; i++) sw(SB_TYPES, sty(F->pt[i]));
+    for (u32 i = 0; i < F->np; i++) { sop(SB_DEC, 72, 5); sw(SB_DEC, st); sw(SB_DEC, i); sw(SB_DEC, 35); sw(SB_DEC, 8 * i); }
+    sop(SB_DEC, 71, 3); sw(SB_DEC, st); sw(SB_DEC, 2);
+    u32 pt = sid();
+    sop(SB_TYPES, 32, 4); sw(SB_TYPES, pt); sw(SB_TYPES, 9); sw(SB_TYPES, st);
+    pcvar = sid();
+    sop(SB_TYPES, 59, 4); sw(SB_TYPES, pt); sw(SB_TYPES, pcvar); sw(SB_TYPES, 9);
+  }
+  u32 nl = F->name.n, nw = nl / 4 + 1;
+  sop(SB_ENTRY, 15, 3 + nw + 1 + (pcvar != 0)); sw(SB_ENTRY, 5); sw(SB_ENTRY, fnid); sstr(SB_ENTRY, src + F->name.s, nl); sw(SB_ENTRY, st_gid);
+  if (pcvar) sw(SB_ENTRY, pcvar);
+  sop(SB_EXEC, 16, 6); sw(SB_EXEC, fnid); sw(SB_EXEC, 17); sw(SB_EXEC, F->wg[0]); sw(SB_EXEC, F->wg[1]); sw(SB_EXEC, F->wg[2]);
+  for (u32 i = 0; i < F->np; i++) sptr(st_pcp, 9, F->pt[i]);
+  for (u32 k = 0; k < nr; k++) {
+    Blk *B = &blks[rpo[k]];
+    for (u32 i = B->first; i < B->last; i++) {
+      Ins *x = &ins[i];
+      if (x->op == O_LOAD || x->op == O_STORE) sptr(st_psb, 5349, x->t);
+      u32 us[64], nu = uses_of(x, us);
+      for (u32 j = 0; j < nu; j++) if (vals[us[j]].isconst) sconst(vals[us[j]].type, vals[us[j]].bits);
+      if (x->op == O_CAST && x->sub == C_ZEXT) { sconst(TI, 0); sconst(TI, 1); }
+      if (x->op == O_GID) sconst_raw(st_u32, 0, 0, 0);
+    }
+  }
+  for (u32 i = 0; i < F->np; i++) sconst_raw(st_u32, i, 0, 0);
+#define VOP(v) (vals[v].isconst ? sconst(vals[v].type, vals[v].bits) : vid[v])
+#define F0 SB_FNS
+  sop(F0, 54, 5); sw(F0, st_void); sw(F0, fnid); sw(F0, 0); sw(F0, st_fn);
+  for (u32 k = 0; k < nr; k++) {
+    u32 b = rpo[k];
+    Blk *B = &blks[b];
+    sop(F0, 248, 2); sw(F0, lbl[b]);
+    for (u32 j = 0; j < B->np; j++) {
+      u32 np = 0;
+      for (u32 q = poff[b]; q < poff[b + 1]; q++) np += rnum[padj[q]] != NONE;
+      sop(F0, 245, 3 + 2 * np); sw(F0, sty(B->pt[j])); sw(F0, vid[B->params[j]]);
+      for (u32 q = poff[b]; q < poff[b + 1]; q++) {
+        u32 p = padj[q];
+        if (rnum[p] == NONE) continue;
+        Ins *t = &ins[blks[p].last - 1];
+        u32 e = edges[t->aux].blk == b ? t->aux : t->aux2;
+        sw(F0, VOP(xargs[edges[e].xa + j]));
+        sw(F0, lbl[p]);
+      }
+    }
+    if (b == entry_blk)
+      for (u32 i = 0; i < F->np; i++) {
+        u32 ac = sid();
+        sop(F0, 65, 5); sw(F0, st_pcp[F->pt[i]]); sw(F0, ac); sw(F0, pcvar); sw(F0, sconst_raw(st_u32, i, 0, 0));
+        sop(F0, 61, 4); sw(F0, sty(F->pt[i])); sw(F0, vid[pids[i]]); sw(F0, ac);
+      }
+    for (u32 i = B->first; i < B->last; i++) {
+      Ins *x = &ins[i];
+      u32 d = x->dst != NONE ? vid[x->dst] : 0;
+      switch (x->op) {
+      case O_BIN: {
+        static const u32 iop[] = {128, 130, 132, 135, 138, 199, 197, 198, 196, 194, 195};
+        static const u32 bop[] = {0, 0, 0, 0, 0, 167, 166, 165};
+        static const u32 fop[] = {129, 131, 133, 136};
+        u32 op = x->t == TB ? bop[x->sub] : isvec(x->t) ? fop[x->sub] : iop[x->sub];
+        sop(F0, op, 5); sw(F0, sty(x->t)); sw(F0, d); sw(F0, VOP(x->a)); sw(F0, VOP(x->b));
+        break;
+      }
+      case O_CMP: {
+        static const u32 iop[] = {170, 171, 177, 179, 173, 175}, fop[] = {180, 183, 184, 188, 186, 190}, bop[] = {164, 165};
+        u32 op = x->t == TB ? bop[x->sub] : isvec(x->t) ? fop[x->sub] : iop[x->sub];
+        sop(F0, op, 5); sw(F0, st_bool); sw(F0, d); sw(F0, VOP(x->a)); sw(F0, VOP(x->b));
+        break;
+      }
+      case O_CAST:
+        if (x->sub == C_ZEXT) { sop(F0, 169, 6); sw(F0, st_u64); sw(F0, d); sw(F0, VOP(x->a)); sw(F0, sconst(TI, 1)); sw(F0, sconst(TI, 0)); break; }
+        sop(F0, x->sub == C_SITOFP ? 111 : x->sub == C_FPTOSI ? 110 : x->sub == C_FPEXT || x->sub == C_FPTRUNC ? 115 : 83, 4);
+        sw(F0, sty(casts[x->sub].to)); sw(F0, d); sw(F0, VOP(x->a));
+        break;
+      case O_FMA:
+        sop(F0, 12, 8); sw(F0, sty(x->t)); sw(F0, d); sw(F0, st_glsl); sw(F0, 50); sw(F0, VOP(x->a)); sw(F0, VOP(x->b)); sw(F0, VOP(x->c));
+        break;
+      case O_LOAD: case O_STORE: {
+        u32 pid = sid();
+        sop(F0, 120, 4); sw(F0, st_psb[x->t]); sw(F0, pid); sw(F0, VOP(x->a));
+        u32 al = x->t == TF32 ? 4 : 8;
+        if (x->op == O_LOAD) { sop(F0, 61, 6); sw(F0, sty(x->t)); sw(F0, d); sw(F0, pid); sw(F0, 2); sw(F0, al); }
+        else { sop(F0, 62, 5); sw(F0, pid); sw(F0, VOP(x->b)); sw(F0, 2); sw(F0, al); }
+        break;
+      }
+      case O_PTRADD:
+        sop(F0, 128, 5); sw(F0, st_u64); sw(F0, d); sw(F0, VOP(x->a)); sw(F0, VOP(x->b));
+        break;
+      case O_GID: {
+        u32 v3 = sid(), c = sid();
+        sop(F0, 61, 4); sw(F0, st_v3); sw(F0, v3); sw(F0, st_gid);
+        sop(F0, 81, 5); sw(F0, st_u32); sw(F0, c); sw(F0, v3); sw(F0, x->aux);
+        sop(F0, 113, 4); sw(F0, st_u64); sw(F0, d); sw(F0, c);
+        break;
+      }
+      case O_BR:
+        if (lmerge[b] != NONE) { sop(F0, 246, 4); sw(F0, lbl[lmerge[b]]); sw(F0, lbl[lcont[b]]); sw(F0, 0); }
+        sop(F0, 249, 2); sw(F0, lbl[edges[x->aux].blk]);
+        break;
+      case O_BRC:
+        if (lmerge[b] != NONE) { sop(F0, 246, 4); sw(F0, lbl[lmerge[b]]); sw(F0, lbl[lcont[b]]); sw(F0, 0); }
+        else if (smerge[b] != NONE) { sop(F0, 247, 3); sw(F0, lbl[smerge[b]]); sw(F0, 0); }
+        sop(F0, 250, 4); sw(F0, VOP(x->a)); sw(F0, lbl[edges[x->aux].blk]); sw(F0, lbl[edges[x->aux2].blk]);
+        break;
+      case O_RET:
+        sop(F0, 253, 1);
+        break;
+      }
+    }
+  }
+  if (unr != NONE) { sop(F0, 248, 2); sw(F0, lbl[nb]); sop(F0, 255, 1); }
+  sop(F0, 56, 1);
+#undef VOP
+#undef F0
+  nkernels++;
+  arena_top = mark;
+}
+
+static u32 spv_module_words(u32 *dst) {
+  if (dst) { dst[0] = 0x07230203; dst[1] = 0x00010500; dst[2] = 0; dst[3] = spv_next; dst[4] = 0; }
+  u32 n = 5;
+  for (int i = 0; i < NSB; i++) {
+    if (dst) memcpy(dst + n, sb[i].w, 4ull * sb[i].n);
+    n += sb[i].n;
+  }
+  return n;
+}
+
+static void parse_workgroup(Fn *F) {
+  expect('[');
+  for (int k = 0; k < 3; k++) {
+    if (k) expect(',');
+    u64 v = parse_uint_lit();
+    if (!v || v > 1024) fail("bad_literal", pos, pos, "workgroup size 1..1024");
+    F->wg[k] = (u32)v;
+  }
+  expect(']');
+}
+
 static u32 synth_blk(void) {
   limit(nblks, MAX_BLKS, "blocks per fn");
   blks[nblks] = (Blk){.label = new_label(), .defined = 1};
@@ -1270,7 +1660,7 @@ static u32 parse_contract(Fn *F, int ensure, u32 *pend_edge) {
   return b;
 }
 
-static void parse_fn(void) {
+static void parse_fn(int kernel) {
   Str n = ident("fn name");
   u32 f = fn_get(n);
   Fn *F = &fns[f];
@@ -1285,6 +1675,11 @@ static void parse_fn(void) {
   if (pos + 1 >= srclen || src[pos] != '-' || src[pos + 1] != '>') fail("syntax", pos, pos, "->");
   pos += 2;
   F->ret = parse_type();
+  F->kernel = (u8)kernel;
+  F->wg[0] = 64; F->wg[1] = 1; F->wg[2] = 1;
+  if (kernel && F->ret != TV) fail("kernel_sig", n.s, pos, "kernel fn returns void");
+  for (u32 i = 0; kernel && i < F->np; i++)
+    if (F->pt[i] == TB || F->pt[i] == TV8) fail("kernel_sig", n.s, pos, "kernel params are i64|ptr|f32|f64");
   cur_fn = f;
   entry_blk = NONE;
   u32 post_blk = NONE, pend_edge = NONE;
@@ -1292,8 +1687,10 @@ static void parse_fn(void) {
     ws();
     u32 hs = pos;
     if (peek() == '{') break;
-    Str h = ident("effects | require | ensure | {");
-    if (str_is(h, "effects")) { if (F->eff_e) fail("duplicate_clause", hs, pos, "one effects clause"); parse_effects(F); }
+    Str h = ident("effects | require | ensure | workgroup | {");
+    if (str_is(h, "workgroup") && kernel) parse_workgroup(F);
+    else if ((str_is(h, "require") || str_is(h, "ensure")) && kernel) fail("not_in_kernel", h.s, h.s + h.n, "no contracts in kernels");
+    else if (str_is(h, "effects")) { if (F->eff_e) fail("duplicate_clause", hs, pos, "one effects clause"); parse_effects(F); }
     else if (str_is(h, "require")) {
       if (entry_blk != NONE) fail("duplicate_clause", hs, pos, "one require clause");
       entry_blk = parse_contract(F, 0, &pend_edge);
@@ -1309,6 +1706,7 @@ static void parse_fn(void) {
     if (accept('}')) break;
     ws();
     u32 s = pos;
+    stmt_s = s;
     if (pos >= srclen) fail("syntax", s, s, "}");
     if (peek() == '%') {
       if (term) fail("unreachable", s, s, "block label before instruction");
@@ -1383,7 +1781,8 @@ static void parse_fn(void) {
     Blk *B = &blks[E->blk];
     if (E->na != B->np || memcmp(E->at, B->pt, E->na)) fail("block_args", E->s, E->e, "args matching block params");
   }
-  emit_fn(F, pids);
+  if (kernel) emit_spirv_fn(F, pids);
+  else emit_fn(F, pids);
 }
 
 static void parse_soa(void) {
@@ -1459,12 +1858,19 @@ static void finish_elf(void) {
   put64(EHDR_SIZE + 40, out.len);
 }
 
+static const char *spirv_path;
+static int no_elf;
 static void compile(void) {
   for (;;) {
     ws();
     if (pos >= srclen) break;
-    Str w = ident("fn|soa|import");
-    if (str_is(w, "fn")) parse_fn();
+    Str w = ident("fn|kernel|soa|import");
+    if (str_is(w, "fn")) parse_fn(0);
+    else if (str_is(w, "kernel")) {
+      Str f = ident("fn");
+      if (!str_is(f, "fn")) fail("syntax", f.s, f.s + f.n, "kernel fn");
+      parse_fn(1);
+    }
     else if (str_is(w, "import")) {
       ws();
       if (peek() != '"') fail("syntax", pos, pos, "\"path\"");
@@ -1473,7 +1879,7 @@ static void compile(void) {
       expect('"');
     }
     else if (str_is(w, "soa")) parse_soa();
-    else fail("syntax", w.s, w.s + w.n, "fn|soa|import");
+    else fail("syntax", w.s, w.s + w.n, "fn|kernel|soa|import");
   }
   for (u32 i = 0; i < nfns; i++)
     if (!fns[i].defined) fail("undef_fn", fns[i].name.s, fns[i].name.s + fns[i].name.n, "defined fn");
@@ -1481,6 +1887,7 @@ static void compile(void) {
     Ref r = crefs[i];
     Fn *F = &fns[r.target];
     if (r.na != F->np || memcmp(r.at, F->pt, r.na) || r.ret != F->ret) fail("call_sig", r.s, r.e, "args/result matching fn signature");
+    if (F->kernel) fail("call_sig", r.s, r.e, "kernels run on the GPU via std/gpu.rig, not called");
   }
   for (u32 i = 0; i < nfns; i++) fns[i].eff = fns[i].eff_local;
   for (int changed = 1; changed;) {
@@ -1501,6 +1908,17 @@ static void compile(void) {
   }
   Fn *M = 0;
   for (u32 i = 0; i < nfns; i++) if (str_is(fns[i].name, "main")) M = &fns[i];
+  if (spv_blob_label != NONE) {
+    if (!nkernels) fail("no_kernels", srclen, srclen, "spirv_module needs at least one kernel fn");
+    u32 nw = spv_module_words(0);
+    char *blob = arena_alloc(8ull + 4ull * nw, 64);
+    u64 nbytes = 4ull * nw;
+    memcpy(blob, &nbytes, 8);
+    spv_module_words((u32 *)(blob + 8));
+    limit(npstrs, MAX_PSTRS, "strings");
+    pstrs[npstrs++] = (Pstr){.label = spv_blob_label, .e = (u32)(8 + nbytes), .bytes = blob};
+  }
+  if (!M && spirv_path) { no_elf = 1; return; }
   if (!M) fail("no_main", srclen, srclen, "fn main() -> i64");
   if (M->np || M->ret != TI) fail("main_sig", M->name.s, M->name.s + 4, "fn main() -> i64");
   put64(24, BASE_VADDR + out.len);
@@ -1715,10 +2133,11 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[i], "--time")) timing = 1;
     else if (!strcmp(argv[i], "--profile-json")) profile = 1;
     else if (!strcmp(argv[i], "--no-contracts")) contracts_on = 0;
+    else if (!strcmp(argv[i], "--spirv") && i + 1 < argc) spirv_path = argv[++i];
     else if (argv[i][0] != '-' && !inpath) inpath = argv[i];
     else die("bad_arg", argv[i]);
   }
-  if (!inpath) die("no_input", "usage: rigc file.rig [-o out] [--map] [--time] [--profile-json] [--no-contracts]");
+  if (!inpath) die("no_input", "usage: rigc file.rig [-o out] [--map] [--time] [--profile-json] [--no-contracts] [--spirv out.spv]");
   init_cls();
   arena = mmap(0, ARENA_RESERVE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
   if (arena == MAP_FAILED) die("mmap_failed", "");
@@ -1748,8 +2167,17 @@ int main(int argc, char **argv) {
   finish_elf();
   u64 t3 = now_ns();
   ph[PH_ELF] = t3 - t2;
+  if (spirv_path) {
+    if (!nkernels) die("no_kernels", spirv_path);
+    u32 nw = spv_module_words(0);
+    u32 *words = arena_alloc(4ull * nw, 64);
+    spv_module_words(words);
+    int fd = open(spirv_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0 || write(fd, words, 4ull * nw) != (ssize_t)(4ull * nw)) die("write_failed", spirv_path);
+    close(fd);
+  }
   if (map) print_map();
-  else write_file(outpath);
+  else if (!no_elf) write_file(outpath);
   ph[PH_WRITE] = now_ns() - t3;
   if (timing) {
     u32 lines = 0;

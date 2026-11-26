@@ -1,0 +1,49 @@
+kernel fn saxpy(%x: ptr, %y: ptr, %a: f32, %n: i64) -> void
+{
+entry:
+  %i: i64 = global_id 0:i64
+  %in: bool = lt.i64 %i, %n
+  br %in, body, done
+body:
+  %o: i64 = mul.i64 %i, 4:i64
+  %px: ptr = ptradd.ptr %x, %o
+  %py: ptr = ptradd.ptr %y, %o
+  %xv: f32 = load.f32 %px
+  %yv: f32 = load.f32 %py
+  %r: f32 = fma.f32 %a, %xv, %yv
+  store.f32 %py, %r
+  br done
+done:
+  ret
+}
+
+kernel fn sumsq(%out: ptr, %n: i64) -> void
+  workgroup [32, 1, 1]
+{
+entry:
+  %i: i64 = global_id 0:i64
+  %in: bool = lt.i64 %i, %n
+  br %in, start, done
+start:
+  br loop(0:i64, 0:i64)
+loop(%k: i64, %acc: i64):
+  %sq: i64 = mul.i64 %k, %k
+  %acc2: i64 = add.i64 %acc, %sq
+  %k2: i64 = add.i64 %k, 1:i64
+  %more: bool = le.i64 %k2, %i
+  br %more, loop(%k2, %acc2), fin(%acc2)
+fin(%s: i64):
+  %o: i64 = mul.i64 %i, 8:i64
+  %p: ptr = ptradd.ptr %out, %o
+  %odd: i64 = and.i64 %i, 1:i64
+  %isodd: bool = eq.i64 %odd, 1:i64
+  br %isodd, neg, pos(%s)
+neg:
+  %ns: i64 = sub.i64 0:i64, %s
+  br pos(%ns)
+pos(%v: i64):
+  store.i64 %p, %v
+  br done
+done:
+  ret
+}

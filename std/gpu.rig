@@ -1,0 +1,205 @@
+fn gpu_wait_word(%g: ptr, %off: i64, %want: i64) -> i64 {
+entry:
+  %p: ptr = ptradd.ptr %g, %off
+  %ts: ptr = ptradd.ptr %g, 704:i64
+  store.i64 %ts, 1:i64
+  %tn: ptr = ptradd.ptr %g, 712:i64
+  store.i64 %tn, 0:i64
+  %pidp: ptr = ptradd.ptr %g, 512:i64
+  %pid: i64 = load.i64 %pidp
+  br loop
+loop:
+  %v: i64 = atomic_load.i64 %p
+  %v32: i64 = and.i64 %v, 0xffffffff:i64
+  %w32: i64 = and.i64 %want, 0xffffffff:i64
+  %hit: bool = eq.i64 %v32, %w32
+  br %hit, got(%v), sleep(%v)
+sleep(%cur: i64):
+  %c32: i64 = and.i64 %cur, 0xffffffff:i64
+  %r: i64 = syscall 202:i64, %p, 0:i64, %c32, %ts
+  %dead: i64 = syscall 61:i64, %pid, 0:i64, 1:i64, 0:i64
+  %gone: bool = eq.i64 %dead, %pid
+  br %gone, died, loop
+got(%val: i64):
+  ret %val
+died:
+  ret -2:i64
+}
+
+fn gpu_open(%helper: ptr, %heap: i64, %force_copy: i64) -> ptr {
+entry:
+  %name: ptr = str "rigvk\0"
+  %fd: i64 = syscall 319:i64, %name, 0:i64
+  %badfd: bool = lt.i64 %fd, 0:i64
+  br %badfd, fail, sized
+sized:
+  %h1: i64 = add.i64 %heap, 4095:i64
+  %h2: i64 = and.i64 %h1, -4096:i64
+  %total: i64 = add.i64 %h2, 1052672:i64
+  %tr: i64 = syscall 77:i64, %fd, %total
+  %m: i64 = syscall 9:i64, 0:i64, %total, 3:i64, 1:i64, %fd, 0:i64
+  %badm: bool = lt.i64 %m, 0:i64
+  br %badm, fail, mapped
+mapped:
+  %g: ptr = inttoptr.ptr %m
+  %spvp: ptr = ptradd.ptr %g, 32:i64
+  store.i64 %spvp, 4096:i64
+  %hop: ptr = ptradd.ptr %g, 72:i64
+  store.i64 %hop, 1052672:i64
+  %fcp: ptr = ptradd.ptr %g, 96:i64
+  store.i64 %fcp, %force_copy
+  %fdp: ptr = ptradd.ptr %g, 520:i64
+  store.i64 %fdp, %fd
+  %szp: ptr = ptradd.ptr %g, 528:i64
+  store.i64 %szp, %total
+  %argv: ptr = ptradd.ptr %g, 600:i64
+  store.ptr %argv, %helper
+  %argv1: ptr = ptradd.ptr %g, 608:i64
+  store.i64 %argv1, 0:i64
+  %pid: i64 = syscall 57:i64
+  %ischild: bool = eq.i64 %pid, 0:i64
+  br %ischild, child, parent
+child:
+  %d: i64 = syscall 33:i64, %fd, 3:i64
+  %e: i64 = syscall 59:i64, %helper, %argv, 0:i64
+  %x: i64 = syscall 60:i64, 127:i64
+  ret 0:ptr
+parent:
+  %pidp: ptr = ptradd.ptr %g, 512:i64
+  store.i64 %pidp, %pid
+  br wait
+wait:
+  %rp: ptr = ptradd.ptr %g, 80:i64
+  %r: i64 = atomic_load.i64 %rp
+  %ok: bool = eq.i64 %r, 1:i64
+  br %ok, ready, notyet
+notyet:
+  %bad: bool = ne.i64 %r, 0:i64
+  br %bad, fail, sleep
+sleep:
+  %ts: ptr = ptradd.ptr %g, 704:i64
+  store.i64 %ts, 1:i64
+  %tn: ptr = ptradd.ptr %g, 712:i64
+  store.i64 %tn, 0:i64
+  %w: i64 = syscall 202:i64, %rp, 0:i64, 0:i64, %ts
+  %dead: i64 = syscall 61:i64, %pid, 0:i64, 1:i64, 0:i64
+  %gone: bool = eq.i64 %dead, %pid
+  br %gone, fail, wait
+ready:
+  ret %g
+fail:
+  ret 0:ptr
+}
+
+fn gpu_load(%g: ptr, %mod: ptr) -> i64 {
+entry:
+  %n: i64 = load.i64 %mod
+  %total: i64 = add.i64 %n, 8:i64
+  %big: bool = gt.i64 %total, 1048576:i64
+  br %big, toobig, copy(0:i64)
+copy(%i: i64):
+  %more: bool = lt.i64 %i, %total
+  br %more, step(%i), done
+step(%j: i64):
+  %s: ptr = ptradd.ptr %mod, %j
+  %v: i64 = load32.i64 %s
+  %do: i64 = add.i64 %j, 4096:i64
+  %d: ptr = ptradd.ptr %g, %do
+  store32.i64 %d, %v
+  %j2: i64 = add.i64 %j, 4:i64
+  br copy(%j2)
+done:
+  ret 0:i64
+toobig:
+  ret -1:i64
+}
+
+fn gpu_heap(%g: ptr) -> ptr {
+entry:
+  %h: ptr = ptradd.ptr %g, 1052672:i64
+  ret %h
+}
+
+fn gpu_addr(%g: ptr, %p: ptr) -> ptr {
+entry:
+  %bp: ptr = ptradd.ptr %g, 64:i64
+  %base: i64 = load.i64 %bp
+  %pi: i64 = ptrtoint.i64 %p
+  %gi: i64 = ptrtoint.i64 %g
+  %off: i64 = sub.i64 %pi, %gi
+  %off2: i64 = sub.i64 %off, 1052672:i64
+  %a: i64 = add.i64 %base, %off2
+  %ap: ptr = inttoptr.ptr %a
+  ret %ap
+}
+
+fn gpu_pc(%g: ptr) -> ptr {
+entry:
+  %p: ptr = ptradd.ptr %g, 128:i64
+  ret %p
+}
+
+fn gpu_mode(%g: ptr) -> i64 {
+entry:
+  %p: ptr = ptradd.ptr %g, 88:i64
+  %m: i64 = load.i64 %p
+  ret %m
+}
+
+fn gpu_request(%g: ptr, %cmd: i64) -> i64 {
+entry:
+  %cp: ptr = ptradd.ptr %g, 16:i64
+  store.i64 %cp, %cmd
+  %old: i64 = atomic_add.i64 %g, 1:i64
+  %seq: i64 = add.i64 %old, 1:i64
+  %wk: i64 = syscall 202:i64, %g, 1:i64, 1:i64
+  %got: i64 = call gpu_wait_word(%g, 8:i64, %seq)
+  %dead: bool = eq.i64 %got, -2:i64
+  br %dead, died, ok
+died:
+  ret -2:i64
+ok:
+  %sp: ptr = ptradd.ptr %g, 24:i64
+  %st: i64 = load.i64 %sp
+  ret %st
+}
+
+fn gpu_dispatch(%g: ptr, %entry: ptr, %gx: i64, %gy: i64, %gz: i64) -> i64 {
+entry:
+  br copy(0:i64)
+copy(%i: i64):
+  %s: ptr = ptradd.ptr %entry, %i
+  %c: i64 = load8.i64 %s
+  %do: i64 = add.i64 %i, 256:i64
+  %d: ptr = ptradd.ptr %g, %do
+  store8.i64 %d, %c
+  %end: bool = eq.i64 %c, 0:i64
+  %i2: i64 = add.i64 %i, 1:i64
+  %full: bool = ge.i64 %i2, 255:i64
+  %stop: bool = or.bool %end, %full
+  br %stop, go, copy(%i2)
+go:
+  %xp: ptr = ptradd.ptr %g, 40:i64
+  store.i64 %xp, %gx
+  %yp: ptr = ptradd.ptr %g, 48:i64
+  store.i64 %yp, %gy
+  %zp: ptr = ptradd.ptr %g, 56:i64
+  store.i64 %zp, %gz
+  %r: i64 = call gpu_request(%g, 1:i64)
+  ret %r
+}
+
+fn gpu_close(%g: ptr) -> void {
+entry:
+  %r: i64 = call gpu_request(%g, 2:i64)
+  %pidp: ptr = ptradd.ptr %g, 512:i64
+  %pid: i64 = load.i64 %pidp
+  %w: i64 = syscall 61:i64, %pid, 0:i64, 0:i64, 0:i64
+  %fdp: ptr = ptradd.ptr %g, 520:i64
+  %fd: i64 = load.i64 %fdp
+  %szp: ptr = ptradd.ptr %g, 528:i64
+  %sz: i64 = load.i64 %szp
+  %u: i64 = syscall 11:i64, %g, %sz
+  %c: i64 = syscall 3:i64, %fd
+  ret
+}
