@@ -1,0 +1,79 @@
+soa D[4096] { x: f32, y: f32 }
+
+fn init(%b: ptr) -> void {
+entry:
+  %px: ptr = field D.x, %b
+  %py: ptr = field D.y, %b
+  br loop(0:i64)
+loop(%i: i64):
+  %off: i64 = mul.i64 %i, 4:i64
+  %xp: ptr = ptradd.ptr %px, %off
+  %yp: ptr = ptradd.ptr %py, %off
+  %m: i64 = and.i64 %i, 7:i64
+  %fd: f64 = sitofp.f64 %m
+  %f: f32 = fptrunc.f32 %fd
+  store.f32 %xp, %f
+  store.f32 %yp, 2.0:f32
+  %i2: i64 = add.i64 %i, 1:i64
+  %more: bool = lt.i64 %i2, 4096:i64
+  br %more, loop(%i2), done
+done:
+  ret
+}
+
+fn dot(%b: ptr) -> f32x8 {
+entry:
+  %px: ptr = field D.x, %b
+  %py: ptr = field D.y, %b
+  %z: f32x8 = splat.f32x8 0.0:f32
+  br loop(0:i64, %z)
+loop(%i: i64, %acc: f32x8):
+  %off: i64 = mul.i64 %i, 4:i64
+  %xp: ptr = ptradd.ptr %px, %off
+  %yp: ptr = ptradd.ptr %py, %off
+  %x: f32x8 = load.f32x8 %xp
+  %y: f32x8 = load.f32x8 %yp
+  %acc2: f32x8 = fma.f32x8 %x, %y, %acc
+  %i2: i64 = add.i64 %i, 8:i64
+  %more: bool = lt.i64 %i2, 4096:i64
+  br %more, loop(%i2, %acc2), done(%acc2)
+done(%r: f32x8):
+  ret %r
+}
+
+fn hsum(%v: f32x8) -> i64 {
+entry:
+  %tmp: ptr = alloca 32:i64
+  store.f32x8 %tmp, %v
+  br loop(0:i64, 0.0:f32)
+loop(%i: i64, %s: f32):
+  %off: i64 = mul.i64 %i, 4:i64
+  %p: ptr = ptradd.ptr %tmp, %off
+  %e: f32 = load.f32 %p
+  %s2: f32 = add.f32 %s, %e
+  %i2: i64 = add.i64 %i, 1:i64
+  %more: bool = lt.i64 %i2, 8:i64
+  br %more, loop(%i2, %s2), done(%s2)
+done(%t: f32):
+  %td: f64 = fpext.f64 %t
+  %ti: i64 = fptosi.i64 %td
+  ret %ti
+}
+
+fn main() -> i64 {
+entry:
+  %b: ptr = alloca D
+  call init(%b)
+  br rep(0:i64, 0:i64)
+rep(%k: i64, %sum: i64):
+  %v: f32x8 = call dot(%b)
+  %h: i64 = call hsum(%v)
+  %sum2: i64 = add.i64 %sum, %h
+  %k2: i64 = add.i64 %k, 1:i64
+  %m: bool = lt.i64 %k2, 300000:i64
+  br %m, rep(%k2, %sum2), check(%sum2)
+check(%total: i64):
+  %bad: bool = ne.i64 %total, 8601600000:i64
+  %r: i64 = zext.i64 %bad
+  ret %r
+}

@@ -1,0 +1,43 @@
+soa M[4096] { a: i64 }
+
+fn bump(%p: ptr) -> void {
+entry:
+  br loop(0:i64)
+loop(%i: i64):
+  %off: i64 = mul.i64 %i, 8:i64
+  %q: ptr = ptradd.ptr %p, %off
+  %v: i64 = load.i64 %q
+  %v2: i64 = add.i64 %v, %i
+  store.i64 %q, %v2
+  %i2: i64 = add.i64 %i, 1:i64
+  %more: bool = lt.i64 %i2, 4096:i64
+  br %more, loop(%i2), done
+done:
+  ret
+}
+
+fn main() -> i64 {
+entry:
+  %b: ptr = alloca M
+  br zero(0:i64)
+zero(%i: i64):
+  %off: i64 = mul.i64 %i, 8:i64
+  %q: ptr = ptradd.ptr %b, %off
+  store.i64 %q, 0:i64
+  %i2: i64 = add.i64 %i, 1:i64
+  %more: bool = lt.i64 %i2, 4096:i64
+  br %more, zero(%i2), run
+run:
+  br rep(0:i64)
+rep(%k: i64):
+  call bump(%b)
+  %k2: i64 = add.i64 %k, 1:i64
+  %m: bool = lt.i64 %k2, 100000:i64
+  br %m, rep(%k2), check
+check:
+  %last: ptr = ptradd.ptr %b, 32760:i64
+  %v: i64 = load.i64 %last
+  %bad: bool = ne.i64 %v, 409500000:i64
+  %r: i64 = zext.i64 %bad
+  ret %r
+}

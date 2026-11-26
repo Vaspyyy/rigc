@@ -9,7 +9,7 @@ test: build/rigc
 	@sh tests/run.sh
 
 bench: build/rigc
-	@sh tests/bench.sh
+	@python3 tools/bench.py
 
 clean:
 	rm -rf build

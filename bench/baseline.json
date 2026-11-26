@@ -1,0 +1,18 @@
+{
+"bytes_100k": 995862,
+"calls_ms": 379.0686080001251,
+"compile_100k_ms": 28.061,
+"compile_100k_wall_ms": 29.370711999945343,
+"compile_tiny_ms": 1.4159022524995635,
+"dot_ms": 266.01564900011,
+"fib_ms": 57.28129399994941,
+"loop_ms": 454.7832890000336,
+"mem_ms": 463.2281240001248,
+"phase_analyze_ms": 3.033,
+"phase_codegen_ms": 2.782,
+"phase_elf_ms": 0.053,
+"phase_parse_ms": 20.223,
+"phase_read_ms": 1.246,
+"phase_write_ms": 0.721,
+"saxpy_ms": 189.026573999854
+}
