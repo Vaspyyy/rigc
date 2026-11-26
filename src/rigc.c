@@ -21,6 +21,20 @@ typedef int64_t i64;
 #define PHDR_SIZE 56u
 #define MAXP 16
 #define NONE 0xFFFFFFFFu
+#define MAX_OUT (1u << 28)
+#define MAX_FIXUPS (1u << 22)
+#define MAX_LABELS (1u << 22)
+#define MAX_VALS (1u << 20)
+#define MAX_BLKS (1u << 18)
+#define MAX_INS (1u << 20)
+#define MAX_XARGS (1u << 21)
+#define MAX_EDGES (1u << 19)
+#define MAX_FNS (1u << 17)
+#define MAX_CREFS (1u << 20)
+#define MAX_SOAS (1u << 14)
+#define MAX_PSTRS (1u << 18)
+#define FN_HT (1u << 18)
+#define VAL_HT (1u << 17)
 
 enum { TV, TB, TI, TF, TP, TF32, TV8, NTYPES };
 static const char *tname[] = {"void", "bool", "i64", "f64", "ptr", "f32", "f32x8"};
@@ -35,6 +49,13 @@ static const u8 pool_callee[5] = {RBX, R12, R13, R14, R15};
 static const u8 pool_caller[5] = {RSI, RDI, R8, R9, R10};
 
 enum { O_BIN, O_CMP, O_CAST, O_FMA, O_LOAD, O_STORE, O_PTRADD, O_CALL, O_SYS, O_ALLOCA, O_STR, O_BR, O_BRC, O_RET };
+
+#include <time.h>
+enum { PH_READ, PH_PARSE, PH_ANALYZE, PH_CODEGEN, PH_ELF, PH_WRITE, NPH };
+static const char *phname[] = {"read", "parse", "analyze", "codegen", "elf", "write"};
+static u64 ph[NPH];
+static u64 total_ins;
+static u64 now_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (u64)t.tv_sec * 1000000000ull + (u64)t.tv_nsec; }
 
 static u8 *arena;
 static u64 arena_top;
@@ -51,13 +72,22 @@ static void *arena_alloc(u64 n, u64 align) {
   if (arena_top > ARENA_RESERVE) die("arena_full", "");
   return p;
 }
+static void limit(u32 n, u32 max, const char *what) { if (n >= max) die("limit_exceeded", what); }
 static void *arena_zalloc(u64 n) { void *p = arena_alloc(n, 64); memset(p, 0, n); return p; }
 
 static const char *src;
 static u32 srclen, pos;
 
-static int isid0(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'; }
-static int isid(char c) { return isid0(c) || (c >= '0' && c <= '9'); }
+enum { CL_ID0 = 1, CL_ID = 2, CL_WS = 4 };
+static u8 cls[256];
+static void init_cls(void) {
+  for (int c = 0; c < 256; c++) {
+    int a = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
+    cls[c] = (u8)((a ? CL_ID0 | CL_ID : 0) | (c >= '0' && c <= '9' ? CL_ID : 0) | (c == ' ' || c == '\t' || c == '\n' || c == '\r' ? CL_WS : 0));
+  }
+}
+static int isid0(char c) { return cls[(u8)c] & CL_ID0; }
+static int isid(char c) { return cls[(u8)c] & CL_ID; }
 
 static void jstr(FILE *f, const char *s, u32 n) {
   fputc('"', f);
@@ -102,9 +132,9 @@ static u32 nfixups;
 static u32 *labels;
 static u32 nlabels;
 
-static u32 new_label(void) { labels[nlabels] = NONE; return nlabels++; }
+static u32 new_label(void) { limit(nlabels, MAX_LABELS, "labels"); labels[nlabels] = NONE; return nlabels++; }
 static void bind(u32 l) { labels[l] = out.len; }
-static void rel32(u32 l) { fixups[nfixups++] = (Fixup){out.len, l}; emit32(0); }
+static void rel32(u32 l) { limit(nfixups, MAX_FIXUPS, "fixups"); fixups[nfixups++] = (Fixup){out.len, l}; emit32(0); }
 static void jmp(u32 l) { emit8(0xE9); rel32(l); }
 static void jcc(u8 cc, u32 l) { emit8(0x0F); emit8((u8)(0x80 | cc)); rel32(l); }
 static void call_l(u32 l) { emit8(0xE8); rel32(l); }
@@ -257,20 +287,26 @@ static void alu(u8 opc, u8 digit, int imul, u8 d, u32 b) {
 }
 
 static char peek(void) { return pos < srclen ? src[pos] : 0; }
-static void ws(void) {
-  while (pos < srclen && (src[pos] == ' ' || src[pos] == '\t' || src[pos] == '\n' || src[pos] == '\r')) pos++;
-}
+static void ws(void) { while (cls[(u8)src[pos]] & CL_WS) pos++; }
 static int accept(char c) { ws(); if (peek() == c) { pos++; return 1; } return 0; }
 static void expect(char c) { if (!accept(c)) { char e[2] = {c, 0}; fail("syntax", pos, pos, e); } }
 static Str ident(const char *what) {
   ws();
   u32 s = pos;
-  if (!isid0(peek())) fail("syntax", s, s, what);
-  while (isid(peek())) pos++;
+  if (!isid0(src[pos])) fail("syntax", s, s, what);
+  while (isid(src[pos])) pos++;
   return (Str){s, pos - s};
 }
-static int str_is(Str a, const char *b) { return strlen(b) == a.n && !memcmp(src + a.s, b, a.n); }
-static int str_eq(Str a, Str b) { return a.n == b.n && !memcmp(src + a.s, src + b.s, a.n); }
+static int str_is(Str a, const char *b) {
+  const char *p = src + a.s;
+  for (u32 i = 0; i < a.n; i++) if (p[i] != b[i]) return 0;
+  return b[a.n] == 0;
+}
+static int str_eq(Str a, Str b) {
+  if (a.n != b.n) return 0;
+  for (u32 i = 0; i < a.n; i++) if (src[a.s + i] != src[b.s + i]) return 0;
+  return 1;
+}
 static int str_idx(Str a, const char *const *set) { for (int i = 0; set[i]; i++) if (str_is(a, set[i])) return i; return -1; }
 
 static u8 parse_type(void) {
@@ -294,26 +330,51 @@ static u64 parse_uint_lit(void) {
   return v;
 }
 
+typedef struct { u32 id, gen; } Slot;
+static Slot *val_ht;
+static u32 *fn_ht;
+static u32 val_gen, nnamed;
+
+static u32 hstr(Str a) {
+  u32 h = 2166136261u;
+  for (u32 i = 0; i < a.n; i++) h = (h ^ (u8)src[a.s + i]) * 16777619u;
+  return h;
+}
+static u32 val_slot(Str n) {
+  u32 h = hstr(n) & (VAL_HT - 1);
+  while (val_ht[h].gen == val_gen && !str_eq(vals[val_ht[h].id].name, n)) h = (h + 1) & (VAL_HT - 1);
+  return h;
+}
 static Val *val_find(Str n) {
-  for (u32 i = nvals; i-- > 0;) if (str_eq(vals[i].name, n)) return &vals[i];
-  return 0;
+  u32 h = val_slot(n);
+  return val_ht[h].gen == val_gen ? &vals[val_ht[h].id] : 0;
 }
 static u32 val_def(Str n, u8 t) {
-  if (val_find(n)) fail("redefined_value", n.s - 1, n.s + n.n, "unique SSA name");
+  u32 h = val_slot(n);
+  if (val_ht[h].gen == val_gen) fail("redefined_value", n.s - 1, n.s + n.n, "unique SSA name");
+  limit(nvals + 2, MAX_VALS, "values per fn");
+  limit(++nnamed, VAL_HT / 2, "named values per fn");
+  val_ht[h] = (Slot){nvals, val_gen};
   vals[nvals] = (Val){.name = n, .type = t, .reg = -1};
   return nvals++;
 }
 static u32 const_val(u8 t, u64 bits) {
+  limit(nvals + 2, MAX_VALS, "values per fn");
   vals[nvals] = (Val){.type = t, .isconst = 1, .bits = bits, .reg = -1};
   return nvals++;
 }
 static u32 blk_get(Str n) {
   for (u32 i = 0; i < nblks; i++) if (str_eq(blks[i].name, n)) return i;
+  limit(nblks, MAX_BLKS, "blocks per fn");
   blks[nblks] = (Blk){.name = n, .label = new_label()};
   return nblks++;
 }
 static u32 fn_get(Str n) {
-  for (u32 i = 0; i < nfns; i++) if (str_eq(fns[i].name, n)) return i;
+  u32 h = hstr(n) & (FN_HT - 1);
+  while (fn_ht[h] && !str_eq(fns[fn_ht[h] - 1].name, n)) h = (h + 1) & (FN_HT - 1);
+  if (fn_ht[h]) return fn_ht[h] - 1;
+  limit(nfns, MAX_FNS, "fns");
+  fn_ht[h] = nfns + 1;
   fns[nfns] = (Fn){.name = n, .label = new_label()};
   return nfns++;
 }
@@ -366,7 +427,8 @@ static Opnd operand(void) {
 
 static void need(Opnd o, u8 t) { if (o.type != t) fail("type_mismatch", o.s, o.e, tname[t]); }
 static Ins mk(u8 op, u8 t) { return (Ins){.op = op, .t = t, .dst = NONE, .a = NONE, .b = NONE, .c = NONE}; }
-static void push_ins(Ins x) { ins[nins++] = x; }
+static void push_ins(Ins x) { limit(nins, MAX_INS, "instructions per fn"); ins[nins++] = x; }
+static void xpush(u32 id) { limit(nxargs, MAX_XARGS, "args per fn"); xargs[nxargs++] = id; }
 
 static u8 parse_params(u8 *pt, u32 *ids, int fn_style) {
   u8 np = 0, ni = 0, nv = 0;
@@ -397,12 +459,13 @@ static u32 parse_edge(void) {
     do {
       Opnd o = operand();
       if (E.na == MAXP) fail("too_many_args", o.s, o.e, "<=16 args");
-      xargs[nxargs++] = o.id;
+      xpush(o.id);
       E.at[E.na++] = o.type;
     } while (accept(','));
     expect(')');
   }
   E.e = pos;
+  limit(nedges, MAX_EDGES, "edges per fn");
   edges[nedges] = E;
   return nedges++;
 }
@@ -434,13 +497,14 @@ static Ins parse_call(u8 declret, u32 s) {
       Opnd o = operand();
       if (r.na == MAXP) fail("too_many_args", o.s, o.e, "<=16 args");
       if (isvec(o.type) ? ++nv > 8 : ++ni > 6) fail("too_many_args", o.s, o.e, "<=6 int/ptr and <=8 float/vector args");
-      xargs[nxargs++] = o.id;
+      xpush(o.id);
       r.at[r.na++] = o.type;
     } while (accept(','));
     expect(')');
   }
   x.nx = r.na;
   r.e = pos;
+  limit(ncrefs, MAX_CREFS, "call sites");
   crefs[ncrefs++] = r;
   return x;
 }
@@ -487,6 +551,7 @@ static u32 parse_str_lit(void) {
   if (pos >= srclen) fail("bad_literal", s, pos, "closing \"");
   pos++;
   u32 l = new_label();
+  limit(npstrs, MAX_PSTRS, "strings");
   pstrs[npstrs++] = (Pstr){l, s + 1, pos - 1};
   return l;
 }
@@ -515,7 +580,7 @@ static void parse_def(void) {
       Opnd o = operand();
       if (o.type != TI && o.type != TP) fail("type_mismatch", o.s, o.e, "i64|ptr");
       if (x.nx == 7) fail("too_many_args", o.s, o.e, "syscall nr + <=6 args");
-      xargs[nxargs++] = o.id;
+      xpush(o.id);
       x.nx++;
     } while (accept(','));
     rt = TI;
@@ -685,6 +750,7 @@ static u8 cmp_flags(Ins *x) {
 }
 
 static void emit_ins(Ins *x, u32 next, Fn *F, Ins *prev) {
+  limit(out.len + 4096, MAX_OUT, "output bytes");
   switch (x->op) {
   case O_BIN:
     if (isvec(x->t)) {
@@ -827,6 +893,8 @@ static void emit_ins(Ins *x, u32 next, Fn *F, Ins *prev) {
 #define SETBIT(set, v) ((set)[(v) >> 6] |= 1ull << ((v) & 63))
 
 static void emit_fn(Fn *F, u32 *pids) {
+  u64 t_start = now_ns();
+  total_ins += nins;
   u64 mark = arena_top;
   u32 nb = nblks, s2[2];
   u32 *rpo = arena_zalloc(4ull * nb), *post = arena_zalloc(4ull * nb), *stk = arena_zalloc(4ull * nb);
@@ -949,6 +1017,8 @@ static void emit_fn(Fn *F, u32 *pids) {
     }
     if (V->reg < 0) { spill += V->type == TV8 ? 32 : 8; V->off = spill; }
   }
+  u64 t_alloc = now_ns();
+  ph[PH_ANALYZE] += t_alloc - t_start;
   tmpg = nvals;
   tmpv = nvals + 1;
   vals[tmpg] = (Val){.type = TI, .reg = RAX};
@@ -976,6 +1046,7 @@ static void emit_fn(Fn *F, u32 *pids) {
   }
   F->size = out.len - F->off;
   arena_top = mark;
+  ph[PH_CODEGEN] += now_ns() - t_alloc;
 }
 
 static void parse_fn(void) {
@@ -985,6 +1056,8 @@ static void parse_fn(void) {
   if (F->defined) fail("redefined_fn", n.s, n.s + n.n, "unique fn name");
   F->defined = 1;
   nvals = nblks = nins = nxargs = nedges = alloca_cur = 0;
+  val_gen++;
+  nnamed = 0;
   u32 pids[MAXP];
   F->np = parse_params(F->pt, pids, 1);
   ws();
@@ -1051,6 +1124,7 @@ static void parse_fn(void) {
 static void parse_soa(void) {
   Str n = ident("soa name");
   if (soa_find(n)) fail("redefined_soa", n.s, n.s + n.n, "unique soa name");
+  limit(nsoas, MAX_SOAS, "soas");
   Soa *S = &soas[nsoas++];
   *S = (Soa){.name = n};
   expect('[');
@@ -1100,6 +1174,7 @@ static void emit_strings(void) {
         c = src[++p];
         c = c == 'n' ? '\n' : c == 't' ? '\t' : c == '0' ? 0 : c;
       }
+      limit(out.len, MAX_OUT, "output bytes");
       emit8((u8)c);
     }
   }
@@ -1177,6 +1252,7 @@ static void read_file(const char *path) {
     got += r;
   }
   close(fd);
+  b[sb.st_size] = 0;
   src = b;
   srclen = (u32)sb.st_size;
 }
@@ -1191,33 +1267,54 @@ static void write_file(const char *path) {
 
 int main(int argc, char **argv) {
   const char *outpath = "a.out", *inpath = 0;
-  int map = 0;
+  int map = 0, timing = 0;
   for (int i = 1; i < argc; i++) {
     if (!strcmp(argv[i], "-o") && i + 1 < argc) outpath = argv[++i];
     else if (!strcmp(argv[i], "--map")) map = 1;
+    else if (!strcmp(argv[i], "--time")) timing = 1;
     else if (argv[i][0] != '-' && !inpath) inpath = argv[i];
     else die("bad_arg", argv[i]);
   }
-  if (!inpath) die("no_input", "usage: rigc file.rig [-o out] [--map]");
+  if (!inpath) die("no_input", "usage: rigc file.rig [-o out] [--map] [--time]");
+  init_cls();
   arena = mmap(0, ARENA_RESERVE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
   if (arena == MAP_FAILED) die("mmap_failed", "");
+  u64 t0 = now_ns();
   read_file(inpath);
-  out.b = arena_alloc(1u << 28, 64);
-  fixups = arena_alloc(sizeof(Fixup) * (1u << 22), 64);
-  labels = arena_alloc(sizeof(u32) * (1u << 22), 64);
-  vals = arena_alloc(sizeof(Val) * (1u << 20), 64);
-  blks = arena_alloc(sizeof(Blk) * (1u << 18), 64);
-  ins = arena_alloc(sizeof(Ins) * (1u << 20), 64);
-  xargs = arena_alloc(sizeof(u32) * (1u << 21), 64);
-  edges = arena_alloc(sizeof(Edge) * (1u << 19), 64);
-  fns = arena_alloc(sizeof(Fn) * (1u << 18), 64);
-  crefs = arena_alloc(sizeof(Ref) * (1u << 20), 64);
-  soas = arena_alloc(sizeof(Soa) * (1u << 14), 64);
-  pstrs = arena_alloc(sizeof(Pstr) * (1u << 18), 64);
+  ph[PH_READ] = now_ns() - t0;
+  out.b = arena_alloc(MAX_OUT, 64);
+  fixups = arena_alloc(sizeof(Fixup) * MAX_FIXUPS, 64);
+  labels = arena_alloc(sizeof(u32) * MAX_LABELS, 64);
+  vals = arena_alloc(sizeof(Val) * MAX_VALS, 64);
+  val_ht = arena_alloc(sizeof(Slot) * VAL_HT, 64);
+  fn_ht = arena_alloc(sizeof(u32) * FN_HT, 64);
+  blks = arena_alloc(sizeof(Blk) * MAX_BLKS, 64);
+  ins = arena_alloc(sizeof(Ins) * MAX_INS, 64);
+  xargs = arena_alloc(sizeof(u32) * MAX_XARGS, 64);
+  edges = arena_alloc(sizeof(Edge) * MAX_EDGES, 64);
+  fns = arena_alloc(sizeof(Fn) * MAX_FNS, 64);
+  crefs = arena_alloc(sizeof(Ref) * MAX_CREFS, 64);
+  soas = arena_alloc(sizeof(Soa) * MAX_SOAS, 64);
+  pstrs = arena_alloc(sizeof(Pstr) * MAX_PSTRS, 64);
   elf_header();
+  u64 t1 = now_ns();
   compile();
+  u64 t2 = now_ns();
+  ph[PH_PARSE] = t2 - t1 - ph[PH_ANALYZE] - ph[PH_CODEGEN];
   finish_elf();
+  u64 t3 = now_ns();
+  ph[PH_ELF] = t3 - t2;
   if (map) print_map();
   else write_file(outpath);
+  ph[PH_WRITE] = now_ns() - t3;
+  if (timing) {
+    u32 lines = 0;
+    for (u32 i = 0; i < srclen; i++) lines += src[i] == '\n';
+    fprintf(stderr, "{\"us\":{");
+    u64 tot = 0;
+    for (int i = 0; i < NPH; i++) { fprintf(stderr, "\"%s\":%llu,", phname[i], (unsigned long long)(ph[i] / 1000)); tot += ph[i]; }
+    fprintf(stderr, "\"total\":%llu},\"lines\":%u,\"fns\":%u,\"ins\":%llu,\"bytes\":%u}\n", (unsigned long long)(tot / 1000), lines,
+            nfns, (unsigned long long)total_ins, out.len);
+  }
   return 0;
 }

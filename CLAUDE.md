@@ -81,14 +81,21 @@ CAST     = sitofp.f64(i64) fptosi.i64(f64) zext.i64(bool) fpext.f64(f32) fptrunc
    - Debt: `effects`/`require`/`ensure`/`perf_budget`, `mod`, imports not parsed yet.
 3. [x] Pointers, slices, `soa`, `f32x8` with VEX `vmovaps`/`vfmadd231ps`. Zero legacy SSE in objdump.
    - Debt: no i32/u32/u8/i32x8/f64x4/u8x32 yet; no f32 compares; no byte loads; slices = ptr + i64 by convention (no slice type); soa capacity is compile-time only.
-4. [ ] 100k-LOC synthetic generator + per-phase timings JSON (lex, parse, check, codegen, elf) in microseconds.
+4. [x] 100k-LOC synthetic generator + per-phase timings JSON in microseconds.
+   - `tools/gen.py LINES SEED` emits int chains (all ops incl div/rem/shifts), loops with block params, if/else diamonds, calls, soa + f32x8 fma kernels. It simulates every fn in Python (i64 wraparound, C trunc division) and bakes the expected hash into `main`; binary exits 0 iff compiler output matches.
+   - Baseline (cloud Xeon 2.3GHz): 104,935 lines, 2,689 fns -> ~20 ms total (parse ~14, analyze ~2, codegen ~2). Lexing + type checking happen inside parse (no separate phases).
+   - Debt: parse is ~70% of time (char-at-a-time scanning, strtoll for literals). Value names use a per-fn gen-stamped hash table (max 65,536 named values per fn).
 5. [ ] Stdlib: io_uring, 16-thread pinned pool (clone3, futex, sched_setaffinity), `--profile-json` via perf_event_open, SPIR-V hooks.
 
 ## Commands
 - `make` -> builds `build/rigc`
 - `make test` -> runs all oracle tests
 - `build/rigc file.rig -o out` -> compile to static ELF
+- `make bench` -> generate 100k lines, compile 5x, print best timing, fail if >= 100 ms or binary wrong
+- `build/rigc file.rig --time` -> stderr `{"us":{"read","parse","analyze","codegen","elf","write","total"},"lines","fns","ins","bytes"}`
+- Hard limits (`MAX_*` macros) fail with `{"err":"limit_exceeded","got":"<what>"}` instead of overflowing.
 - `build/rigc file.rig --map` -> one-line JSON manifest of fns (name, params, ret, addr, size) and soa layouts (cap, size, field offsets/bytes)
+- `make test` also compiles+runs two generated 10k-line programs (seeds 2, 3).
 - Tests: `tests/rig/*.rig` (run + exit code + objdump opcodes), `tests/err/<err_code>.rig` (must fail with that code). Wire new ones into `tests/run.sh`.
 
 ## Git

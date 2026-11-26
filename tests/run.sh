@@ -99,6 +99,14 @@ echo "$map" | grep -q '"name":"fib","params":\["i64"\],"ret":"i64"' && ok map:fi
 map=$($R tests/rig/soa_fma.rig --map)
 echo "$map" | grep -q '"soa":\[{"name":"Bodies","cap":16,"size":128,"fields":\[{"name":"px","type":"f32","off":0,"bytes":64},{"name":"vx","type":"f32","off":64,"bytes":64}\]}\]' && ok map:soa || bad map:soa "$map"
 
+for seed in 2 3; do
+  python3 tools/gen.py 10000 $seed > "$T/gen$seed.rig"
+  if $R "$T/gen$seed.rig" -o "$T/gen$seed" 2>"$T/gen$seed.err"; then
+    "$T/gen$seed"; c=$?
+    [ "$c" = 0 ] && ok "gen10k:seed$seed" || bad "gen10k:seed$seed" "exit $c"
+  else bad "gen10k:seed$seed" "$(cat "$T/gen$seed.err")"; fi
+done
+
 start=$(date +%s%N); "$T/fib"; end=$(date +%s%N)
 echo "{\"bench\":\"fib35\",\"ms\":$(( (end - start) / 1000000 ))}"
 

@@ -8,7 +8,10 @@ build/rigc: src/rigc.c
 test: build/rigc
 	@sh tests/run.sh
 
+bench: build/rigc
+	@sh tests/bench.sh
+
 clean:
 	rm -rf build
 
-.PHONY: test clean
+.PHONY: test bench clean
