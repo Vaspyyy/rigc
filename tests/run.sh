@@ -361,14 +361,16 @@ for seed in 2 3; do
 done
 python3 - "$T/gen2.rig" "$T/scanb.rig" "$T/scanbi.rig" <<'PY'
 import sys
+def pad(s):
+    for tgt in (65536, 131073, 196607, 262144):
+        i = s.find("\nfn ", tgt - 3000) + 1
+        assert 0 < i <= tgt, (i, tgt)
+        s = s[:i] + "\n" * (tgt - i) + s[i:]
+        assert s[tgt:tgt + 3] == "fn " and s[tgt - 1] == "\n"
+    return s
 s = open(sys.argv[1]).read()
-for tgt in (65536, 131073, 196607, 262144):
-    i = s.find("\nfn ", tgt - 3000) + 1
-    assert 0 < i <= tgt, (i, tgt)
-    s = s[:i] + "\n" * (tgt - i) + s[i:]
-    assert s[tgt:tgt + 3] == "fn " and s[tgt - 1] == "\n"
-open(sys.argv[2], "w").write(s)
-open(sys.argv[3], "w").write('import "std/mem.rig"\n' + s)
+open(sys.argv[2], "w").write(pad(s))
+open(sys.argv[3], "w").write(pad('import "std/mem.rig"\n' + s))
 PY
 for f in scanb scanbi; do
   sz=$(wc -c < "$T/$f.rig"); [ "$sz" -ge 262144 ] && ok "scan_par:$f:size" || bad "scan_par:$f:size" "$sz"
@@ -378,6 +380,40 @@ for f in scanb scanbi; do
       && [ "$(grep -o '"lines":[0-9]*' "$T/${f}1.time")" = "$(grep -o '"lines":[0-9]*' "$T/$f$th.time")" ] \
       && ok "scan_par:$f:t$th" || bad "scan_par:$f:t$th" "differs from --threads 1"
   done
+done
+mkdir -p "$T/imp"
+python3 - "$T/gen2.rig" "$T/imp" <<'PY'
+import sys
+s = open(sys.argv[1]).read(); i = s.index("\nfn main()")
+d = sys.argv[2]
+open(d + "/lib.rig", "w").write(s[:i + 1])
+pad = "".join(f"fn pad{k}(%a: i64) -> i64 {{\nentry:\n" + "".join(f"  %v{j}: i64 = add.i64 %a, {j}:i64\n" for j in range(20)) + "  ret %v19\n}\n" for k in range(60))
+open(d + "/mid.rig", "w").write('import "lib.rig"\n' + pad + s[i + 1:])
+open(d + "/tiny.rig", "w").write('import "lib.rig"\n' + s[i + 1:])
+PY
+for f in mid tiny; do
+  $R "$T/imp/$f.rig" -o "$T/imp/$f" --threads 3 --time 2>"$T/imp/$f.time" && "$T/imp/$f" && grep -q '"threads":3,' "$T/imp/$f.time" \
+    && ok "imports:$f:threads3" || bad "imports:$f:threads3" "$(cat "$T/imp/$f.time")"
+done
+python3 - "$T/errmulti.rig" <<'PY'
+import sys
+o = ["fn e0(%a: i64) -> i64 {", "entry:", "  %x: i64 = add.i64 %nope, 1:i64", "  ret %x", "}"]
+for k in range(1, 7):
+    o += [f"fn big{k}(%a: i64) -> i64 {{", "entry:", "  %v0: i64 = add.i64 %a, 1:i64"]
+    o += [f"  %v{i}: i64 = add.i64 %v{i - 1}, {i}:i64" for i in range(1, 400)]
+    o += [f"  %bad: f64 = add.i64 %v399, 1:i64", "  ret %v399", "}"]
+o += ["fn main() -> i64 {", "entry:", "  ret 0:i64", "}"]
+open(sys.argv[1], "w").write("\n".join(o) + "\n")
+PY
+want=$($R "$T/errmulti.rig" -o "$T/errmulti" --threads 1 2>&1)
+echo "$want" | grep -q '"err":"undef_value"' && ok errmulti:t1 || bad errmulti:t1 "$want"
+for th in 2 3 8; do
+  same=1
+  for i in 1 2 3 4 5 6 7 8; do
+    got=$($R "$T/errmulti.rig" -o "$T/errmulti" --threads $th --chunk 1 2>&1)
+    [ "$got" = "$want" ] || { same=0; break; }
+  done
+  [ "$same" = 1 ] && ok "errmulti:t$th:first_error" || bad "errmulti:t$th:first_error" "$got"
 done
 python3 tools/gen.py 10000 5 hints > "$T/genh.rig"
 for cfg in "99 1 32768" "99 4 512" "0 2 4096" "3 3 1"; do
