@@ -1,0 +1,42 @@
+import "std/str.rig"
+import "std/time.rig"
+import "std/fmt.rig"
+
+fn main() -> i64 {
+entry:
+  %n: i64 = add.i64 16777216:i64, 0:i64
+  %m: i64 = syscall 9:i64, 0:i64, %n, 3:i64, 34:i64, -1:i64, 0:i64
+  %bad: bool = lt.i64 %m, 0:i64
+  br %bad, fail, go
+fail:
+  ret 1:i64
+go:
+  %buf: ptr = inttoptr.ptr %m
+  call mem_set(%buf, 97:i64, %n)
+  %nd: ptr = str "aaaaaaab"
+  br run(0:i64, 9223372036854775807:i64)
+run(%k: i64, %best: i64):
+  %t0: i64 = call time_now_ns()
+  %r: i64 = call str_find(%buf, %n, %nd, 8:i64)
+  %t1: i64 = call time_now_ns()
+  %wrong: bool = ne.i64 %r, -1:i64
+  br %wrong, fail, next
+next:
+  %dt: i64 = sub.i64 %t1, %t0
+  %lt: bool = lt.i64 %dt, %best
+  %b2: i64 = select.i64 %lt, %dt, %best
+  %k1: i64 = add.i64 %k, 1:i64
+  %more: bool = lt.i64 %k1, 5:i64
+  br %more, run(%k1, %b2), out
+out:
+  %w: ptr = call w_new(1:i64, 256:i64)
+  %h: ptr = str "{\"bench\":\"str_find_1MiB\",\"ms\":"
+  call w_bytes(%w, %h, 30:i64)
+  %bf: f64 = sitofp.f64 %b2
+  %ms: f64 = div.f64 %bf, 1000000.0:f64
+  call w_f64(%w, %ms, 3:i64)
+  %t: ptr = str ",\"bytes\":16777216}\n"
+  call w_bytes(%w, %t, 19:i64)
+  %f: i64 = call w_flush(%w)
+  ret 0:i64
+}

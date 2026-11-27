@@ -1,0 +1,234 @@
+fn g_map() -> ptr {
+entry:
+  %m: i64 = syscall 9:i64, 0:i64, 16384:i64, 3:i64, 34:i64, -1:i64, 0:i64
+  %bad: bool = lt.i64 %m, 0:i64
+  br %bad, fail, prot
+prot:
+  %p1: i64 = add.i64 %m, 4096:i64
+  %r1: i64 = syscall 10:i64, %p1, 4096:i64, 0:i64
+  %p3: i64 = add.i64 %m, 12288:i64
+  %r3: i64 = syscall 10:i64, %p3, 4096:i64, 0:i64
+  %r: i64 = or.i64 %r1, %r3
+  %rbad: bool = ne.i64 %r, 0:i64
+  br %rbad, fail, ok
+fail:
+  ret 0:ptr
+ok:
+  %g: ptr = inttoptr.ptr %m
+  ret %g
+}
+
+fn g_fill(%p: ptr, %n: i64, %v: i64) -> void {
+entry:
+  br loop(0:i64)
+loop(%i: i64):
+  %more: bool = lt.i64 %i, %n
+  br %more, body, done
+body:
+  %q: ptr = ptradd.ptr %p, %i
+  store8.i64 %q, %v
+  %i1: i64 = add.i64 %i, 1:i64
+  br loop(%i1)
+done:
+  ret
+}
+
+fn g_pat(%p: ptr, %n: i64, %mul: i64, %add: i64) -> void {
+entry:
+  br loop(0:i64)
+loop(%i: i64):
+  %more: bool = lt.i64 %i, %n
+  br %more, body, done
+body:
+  %q: ptr = ptradd.ptr %p, %i
+  %m: i64 = mul.i64 %i, %mul
+  %v: i64 = add.i64 %m, %add
+  store8.i64 %q, %v
+  %i1: i64 = add.i64 %i, 1:i64
+  br loop(%i1)
+done:
+  ret
+}
+
+fn g_cpy(%d: ptr, %s: ptr, %n: i64) -> void {
+entry:
+  br loop(0:i64)
+loop(%i: i64):
+  %more: bool = lt.i64 %i, %n
+  br %more, body, done
+body:
+  %sq: ptr = ptradd.ptr %s, %i
+  %dq: ptr = ptradd.ptr %d, %i
+  %v: i64 = load8.i64 %sq
+  store8.i64 %dq, %v
+  %i1: i64 = add.i64 %i, 1:i64
+  br loop(%i1)
+done:
+  ret
+}
+
+fn g_all(%p: ptr, %n: i64, %v: i64) -> bool {
+entry:
+  br loop(0:i64)
+loop(%i: i64):
+  %more: bool = lt.i64 %i, %n
+  br %more, body, yes
+body:
+  %q: ptr = ptradd.ptr %p, %i
+  %c: i64 = load8.i64 %q
+  %same: bool = eq.i64 %c, %v
+  %i1: i64 = add.i64 %i, 1:i64
+  br %same, loop(%i1), no
+yes:
+  ret 1:bool
+no:
+  ret 0:bool
+}
+
+fn g_rnd(%s: ptr) -> i64 {
+entry:
+  %x: i64 = load.i64 %s
+  %m: i64 = mul.i64 %x, 6364136223846793005:i64
+  %y: i64 = add.i64 %m, 1442695040888963407:i64
+  store.i64 %s, %y
+  %r: i64 = shr.i64 %y, 33:i64
+  ret %r
+}
+
+fn r_len(%s: ptr) -> i64 {
+entry:
+  br loop(0:i64)
+loop(%i: i64):
+  %p: ptr = ptradd.ptr %s, %i
+  %c: i64 = load8.i64 %p
+  %end: bool = eq.i64 %c, 0:i64
+  %i1: i64 = add.i64 %i, 1:i64
+  br %end, done, loop(%i1)
+done:
+  ret %i
+}
+
+fn r_find_byte(%p: ptr, %n: i64, %byte: i64) -> i64 {
+entry:
+  %b: i64 = and.i64 %byte, 255:i64
+  br loop(0:i64)
+loop(%i: i64):
+  %more: bool = lt.i64 %i, %n
+  br %more, chk, none
+chk:
+  %q: ptr = ptradd.ptr %p, %i
+  %c: i64 = load8.i64 %q
+  %hit: bool = eq.i64 %c, %b
+  %i1: i64 = add.i64 %i, 1:i64
+  br %hit, found, loop(%i1)
+found:
+  ret %i
+none:
+  ret -1:i64
+}
+
+fn r_eq(%a: ptr, %b: ptr, %n: i64) -> bool {
+entry:
+  br loop(0:i64)
+loop(%i: i64):
+  %more: bool = lt.i64 %i, %n
+  br %more, chk, yes
+chk:
+  %qa: ptr = ptradd.ptr %a, %i
+  %qb: ptr = ptradd.ptr %b, %i
+  %ca: i64 = load8.i64 %qa
+  %cb: i64 = load8.i64 %qb
+  %same: bool = eq.i64 %ca, %cb
+  %i1: i64 = add.i64 %i, 1:i64
+  br %same, loop(%i1), no
+yes:
+  ret 1:bool
+no:
+  ret 0:bool
+}
+
+fn r_find(%h: ptr, %hn: i64, %nd: ptr, %nn: i64) -> i64 {
+entry:
+  %last: i64 = sub.i64 %hn, %nn
+  br loop(0:i64)
+loop(%i: i64):
+  %more: bool = le.i64 %i, %last
+  br %more, chk, none
+chk:
+  %q: ptr = ptradd.ptr %h, %i
+  %eq: bool = call r_eq(%q, %nd, %nn)
+  %i1: i64 = add.i64 %i, 1:i64
+  br %eq, found, loop(%i1)
+found:
+  ret %i
+none:
+  ret -1:i64
+}
+
+fn drive(%f: ptr, %ctx: ptr, %na: i64, %nb: i64, %nc: i64) -> i64 {
+entry:
+  br la(0:i64)
+la(%a: i64):
+  %amore: bool = lt.i64 %a, %na
+  br %amore, lb0, ok
+lb0:
+  br lb(0:i64)
+lb(%b: i64):
+  %bmore: bool = lt.i64 %b, %nb
+  br %bmore, lc0, an
+an:
+  %a1: i64 = add.i64 %a, 1:i64
+  br la(%a1)
+lc0:
+  br lc(0:i64)
+lc(%c: i64):
+  %cmore: bool = lt.i64 %c, %nc
+  br %cmore, body, bn
+bn:
+  %b1: i64 = add.i64 %b, 1:i64
+  br lb(%b1)
+body:
+  %r: i64 = icall %f(%ctx, %a, %b, %c)
+  %bad: bool = ne.i64 %r, 0:i64
+  %c1: i64 = add.i64 %c, 1:i64
+  br %bad, fail, lc(%c1)
+fail:
+  %ka: i64 = mul.i64 %a, 1000000:i64
+  %kb: i64 = mul.i64 %b, 1000:i64
+  %k1: i64 = add.i64 %ka, %kb
+  %k2: i64 = add.i64 %k1, %c
+  %k3: i64 = add.i64 %k2, 1:i64
+  ret %k3
+ok:
+  ret 0:i64
+}
+
+fn g_rfill(%p: ptr, %n: i64, %rs: ptr, %k: i64) -> void {
+entry:
+  br loop(0:i64)
+loop(%i: i64):
+  %more: bool = lt.i64 %i, %n
+  br %more, body, done
+body:
+  %x: i64 = call g_rnd(%rs)
+  %m: i64 = rem.i64 %x, %k
+  %v: i64 = add.i64 %m, 97:i64
+  %q: ptr = ptradd.ptr %p, %i
+  store8.i64 %q, %v
+  %i1: i64 = add.i64 %i, 1:i64
+  br loop(%i1)
+done:
+  ret
+}
+
+fn g_scratch(%n: i64) -> ptr {
+entry:
+  %m: i64 = syscall 9:i64, 0:i64, %n, 3:i64, 34:i64, -1:i64, 0:i64
+  %bad: bool = lt.i64 %m, 0:i64
+  br %bad, fail, ok
+fail:
+  ret 0:ptr
+ok:
+  %p: ptr = inttoptr.ptr %m
+  ret %p
+}

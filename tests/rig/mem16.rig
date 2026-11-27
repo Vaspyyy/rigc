@@ -1,0 +1,46 @@
+fn put16(%p: ptr, %v: i64) -> void {
+entry:
+  store16.i64 %p, %v
+  ret
+}
+
+fn get16(%p: ptr, %i: i64) -> i64 {
+entry:
+  %q: ptr = ptradd.ptr %p, %i
+  %v: i64 = load16.i64 %q
+  ret %v
+}
+
+fn main() -> i64 {
+entry:
+  %m: ptr = alloca 64:i64
+  store.i64 %m, -1:i64
+  %p2: ptr = ptradd.ptr %m, 2:i64
+  store16.i64 %p2, 0x12345:i64
+  %w: i64 = load.i64 %m
+  %ok1: bool = eq.i64 %w, 0xffffffff2345ffff:i64
+  %v: i64 = load16.i64 %p2
+  %ok2: bool = eq.i64 %v, 0x2345:i64
+  %p6: ptr = ptradd.ptr %m, 6:i64
+  call put16(%p6, -2:i64)
+  %w2: i64 = load.i64 %m
+  %ok3: bool = eq.i64 %w2, 0xfffeffff2345ffff:i64
+  %s: ptr = str "\x1b\xfF\x41\x0a"
+  %h: i64 = call get16(%s, 1:i64)
+  %ok4: bool = eq.i64 %h, 0x41ff:i64
+  %b0: i64 = load8.i64 %s
+  %ok5: bool = eq.i64 %b0, 27:i64
+  %t: ptr = str "hi\x21\x0A"
+  %wr: i64 = syscall 1:i64, 1:i64, %t, 4:i64
+  %ok6: bool = eq.i64 %wr, 4:i64
+  %a1: bool = and.bool %ok1, %ok2
+  %a2: bool = and.bool %a1, %ok3
+  %a3: bool = and.bool %a2, %ok4
+  %a4: bool = and.bool %a3, %ok5
+  %a5: bool = and.bool %a4, %ok6
+  %r: i64 = select.i64 %a5, 16:i64, 1:i64
+  %x: i64 = load16.i64 %m
+  %rr: i64 = add.i64 %r, %x
+  %y: i64 = sub.i64 %rr, 0xffff:i64
+  ret %y
+}

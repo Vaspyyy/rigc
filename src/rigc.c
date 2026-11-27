@@ -623,8 +623,10 @@ static void op_init(void) {
   for (int j = 0; j < 8; j++) { op_reg("load", tname[lt[j]], KW_LOAD, 0, lt[j], lt[j]); op_reg("store", tname[lt[j]], KW_STORE, 0, lt[j], TV); }
   op_reg("load8", "i64", KW_LOAD, 2, TI, TI);
   op_reg("load32", "i64", KW_LOAD, 3, TI, TI);
+  op_reg("load16", "i64", KW_LOAD, 4, TI, TI);
   op_reg("store8", "i64", KW_STORE, 2, TI, TV);
   op_reg("store32", "i64", KW_STORE, 3, TI, TV);
+  op_reg("store16", "i64", KW_STORE, 4, TI, TV);
   op_reg("atomic_add", "i64", KW_ATOM, A_ADD, TI, TI);
   op_reg("atomic_cas", "i64", KW_ATOM, A_CAS, TI, TI);
   op_reg("atomic_load", "i64", KW_ATOM, A_LOAD, TI, TI);
@@ -1110,6 +1112,8 @@ static u32 fcall_named(u32 ns, u32 nn, u8 kind) {
   *PUSH(w->fcalls, w->nfc, w->cfc) = fc;
   return w->nfc - 1;
 }
+static const u8 nx_of[] = {0, 0, 1, 4, 2};
+INL int hexd(u8 c) { return (u8)(c - '0') < 10 ? c - '0' : (u8)((c | 0x20) - 'a') < 6 ? (c | 0x20) - 'a' + 10 : -1; }
 static u32 parse_str_lit(void) {
   u32 s = TKS;
   if (!tok_is('"')) fail("syntax", s, TKE, "\"string\"");
@@ -1119,7 +1123,10 @@ static u32 parse_str_lit(void) {
     if (src[p] == '\\') {
       p++;
       u8 c = p < end ? src[p] : 0;
-      if (c != 'n' && c != 't' && c != '0' && c != '\\' && c != '"') fail("bad_literal", p - 1, p + 1, "escape \\n \\t \\0 \\\\ \\\"");
+      if (c == 'x') {
+        if (p + 2 >= end || hexd(src[p + 1]) < 0 || hexd(src[p + 2]) < 0) fail("bad_literal", p - 1, p + 3 < end ? p + 3 : end, "escape \\xHH");
+        p += 2;
+      } else if (c != 'n' && c != 't' && c != '0' && c != '\\' && c != '"') fail("bad_literal", p - 1, p + 1, "escape \\n \\t \\0 \\\\ \\\" \\xHH");
     }
     p++;
   }
@@ -1204,7 +1211,7 @@ static void parse_def(void) {
     x->op = O_LOAD;
     x->a = a.id;
     if (o->sub == 1) x->fl |= F_UNAL;
-    else if (o->sub) x->nx = o->sub == 2 ? 1 : 4;
+    else if (o->sub) x->nx = nx_of[o->sub];
     w->has_mem = 1;
     if (TKE - TKS == 9 && !memcmp(src + TKS, "@prefetch", 9)) {
       tp += 2;
@@ -1574,7 +1581,7 @@ static void parse_body(void) {
         Ins x = mk(o->kw == KW_STORE ? O_STORE : O_ATOM, o->t);
         if (o->kw == KW_ASTORE) x.sub = A_STORE;
         else if (o->sub == 1) x.fl |= F_UNAL;
-        else if (o->sub) x.nx = o->sub == 2 ? 1 : 4;
+        else if (o->sub) x.nx = nx_of[o->sub];
         x.a = p.id;
         x.b = v.id;
         w->has_mem |= o->kw == KW_STORE;
@@ -2809,7 +2816,7 @@ static void emit_ins(Ins *x, u32 next) {
     Val *D = &V[x->dst];
     Rm m = mem_of(x, x->a, x->c);
     if (x->pf) { Rm pm = m; pm.disp += (i32)x->aux2; rx(0, 0x118, x->pf, pm); }
-    if (!isvec(x->t)) { u8 T = gdst(D); if (x->nx == 1) rx(0, 0x1B6, T, m); else rx(x->nx != 4, 0x8B, T, m); gdst_end(D, T); }
+    if (!isvec(x->t)) { u8 T = gdst(D); if (x->nx == 1) rx(0, 0x1B6, T, m); else if (x->nx == 2) rx(0, 0x1B7, T, m); else rx(x->nx != 4, 0x8B, T, m); gdst_end(D, T); }
     else {
       u8 T = D->reg >= 0 ? (u8)D->reg : VTMP;
       if (x->t == TV8) vx(0, 1, 0, 1, 0, (x->fl & F_UNAL) ? 0x10 : 0x28, T, m);
@@ -2827,9 +2834,15 @@ static void emit_ins(Ins *x, u32 next) {
       else rx(1, alu_rm[x->sub] - 2u, greg(x->b), m);
     } else if (x->nx) {
       if (S->fl & VF_CONST) {
-        if (x->nx == 1) { rx(0, 0xC6, 0, m); e8((u8)S->bits); } else { rx(0, 0xC7, 0, m); e32((u32)S->bits); }
+        if (x->nx == 1) { rx(0, 0xC6, 0, m); e8((u8)S->bits); }
+        else if (x->nx == 2) { e8(0x66); rx(0, 0xC7, 0, m); e8((u8)S->bits); e8((u8)(S->bits >> 8)); }
+        else { rx(0, 0xC7, 0, m); e32((u32)S->bits); }
       } else if (x->nx == 1) rx8(0x88, greg(x->b), m);
-      else rx(0, 0x89, greg(x->b), m);
+      else {
+        u8 r = greg(x->b);
+        if (x->nx == 2) e8(0x66);
+        rx(0, 0x89, r, m);
+      }
     } else if (S->fl & VF_CONST) imm_store(m, S->bits, x->t != TF32);
     else if (!isvec(x->t)) rx(1, 0x89, greg(x->b), m);
     else {
@@ -5028,7 +5041,11 @@ int rigc_main(long *sp) {
       if (r->raw) { memcpy(so, r->p, r->n); so += r->n; continue; }
       for (u32 p = 0; p < r->n; p++) {
         u8 ch = r->p[p];
-        if (ch == '\\') { ch = r->p[++p]; ch = ch == 'n' ? '\n' : ch == 't' ? '\t' : ch == '0' ? 0 : ch; }
+        if (ch == '\\') {
+          ch = r->p[++p];
+          if (ch == 'x') { ch = (u8)(hexd(r->p[p + 1]) << 4 | hexd(r->p[p + 2])); p += 2; }
+          else ch = ch == 'n' ? '\n' : ch == 't' ? '\t' : ch == '0' ? 0 : ch;
+        }
         *so++ = ch;
       }
     }

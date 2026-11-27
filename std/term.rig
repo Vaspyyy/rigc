@@ -10,9 +10,9 @@ entry:
 fail:
   ret %r
 ok:
-  %v: i64 = load32.i64 %ws
-  %rows: i64 = and.i64 %v, 0xffff:i64
-  %cols: i64 = shr.i64 %v, 16:i64
+  %rows: i64 = load16.i64 %ws
+  %wc: ptr = ptradd.ptr %ws, 2:i64
+  %cols: i64 = load16.i64 %wc
   store.i64 %out, %cols
   %o8: ptr = ptradd.ptr %out, 8:i64
   store.i64 %o8, %rows
@@ -49,23 +49,22 @@ entry:
 
 fn w_term_csi(%w: ptr) -> void {
 entry:
-  call w_char(%w, 27:i64)
-  call w_char(%w, 91:i64)
+  %s: ptr = str "\x1b["
+  call w_bytes(%w, %s, 2:i64)
   ret
 }
 
 fn w_term_clear(%w: ptr) -> void {
 entry:
-  call w_term_csi(%w)
-  %s: ptr = str "2J"
-  call w_bytes(%w, %s, 2:i64)
+  %s: ptr = str "\x1b[2J"
+  call w_bytes(%w, %s, 4:i64)
   ret
 }
 
 fn w_term_home(%w: ptr) -> void {
 entry:
-  call w_term_csi(%w)
-  call w_char(%w, 72:i64)
+  %s: ptr = str "\x1b[H"
+  call w_bytes(%w, %s, 3:i64)
   ret
 }
 
@@ -81,25 +80,22 @@ entry:
 
 fn w_term_hide_cursor(%w: ptr) -> void {
 entry:
-  call w_term_csi(%w)
-  %s: ptr = str "?25l"
-  call w_bytes(%w, %s, 4:i64)
+  %s: ptr = str "\x1b[?25l"
+  call w_bytes(%w, %s, 6:i64)
   ret
 }
 
 fn w_term_show_cursor(%w: ptr) -> void {
 entry:
-  call w_term_csi(%w)
-  %s: ptr = str "?25h"
-  call w_bytes(%w, %s, 4:i64)
+  %s: ptr = str "\x1b[?25h"
+  call w_bytes(%w, %s, 6:i64)
   ret
 }
 
 fn w_term_fg(%w: ptr, %n: i64) -> void {
 entry:
-  call w_term_csi(%w)
-  %s: ptr = str "38;5;"
-  call w_bytes(%w, %s, 5:i64)
+  %s: ptr = str "\x1b[38;5;"
+  call w_bytes(%w, %s, 7:i64)
   call w_i64(%w, %n)
   call w_char(%w, 109:i64)
   ret
@@ -107,8 +103,7 @@ entry:
 
 fn w_term_reset(%w: ptr) -> void {
 entry:
-  call w_term_csi(%w)
-  %s: ptr = str "0m"
-  call w_bytes(%w, %s, 2:i64)
+  %s: ptr = str "\x1b[0m"
+  call w_bytes(%w, %s, 4:i64)
   ret
 }

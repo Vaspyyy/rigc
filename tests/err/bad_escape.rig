@@ -1,0 +1,5 @@
+fn main() -> i64 {
+entry:
+  %s: ptr = str "a\x4g"
+  ret 0:i64
+}

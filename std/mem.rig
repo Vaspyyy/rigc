@@ -67,17 +67,27 @@ fn mem_copy(%dst: ptr, %src: ptr, %n: i64) -> void
   effects [no_syscall, no_alloc, leaf]
 {
 entry:
-  br w8(0:i64)
-w8(%i: i64):
-  %i8: i64 = add.i64 %i, 8:i64
-  %ok8: bool = le.i64 %i8, %n
-  br %ok8, c8, tail(%i)
+  br w32(0:i64)
+w32(%i: i64):
+  %i32: i64 = add.i64 %i, 32:i64
+  %ok32: bool = le.i64 %i32, %n
+  br %ok32, c32, w8(%i)
+c32:
+  %vs: ptr = ptradd.ptr %src, %i
+  %vd: ptr = ptradd.ptr %dst, %i
+  %vv: u8x32 = loadu.u8x32 %vs
+  storeu.u8x32 %vd, %vv
+  br w32(%i32)
+w8(%k: i64):
+  %k8: i64 = add.i64 %k, 8:i64
+  %ok8: bool = le.i64 %k8, %n
+  br %ok8, c8, tail(%k)
 c8:
-  %s: ptr = ptradd.ptr %src, %i
-  %d: ptr = ptradd.ptr %dst, %i
+  %s: ptr = ptradd.ptr %src, %k
+  %d: ptr = ptradd.ptr %dst, %k
   %v: i64 = load.i64 %s
   store.i64 %d, %v
-  br w8(%i8)
+  br w8(%k8)
 tail(%j: i64):
   %more: bool = lt.i64 %j, %n
   br %more, c1, done
@@ -97,16 +107,38 @@ fn mem_set(%dst: ptr, %byte: i64, %n: i64) -> void
 {
 entry:
   %b: i64 = and.i64 %byte, 255:i64
+  %pv: u8x32 = splat.u8x32 %b
+  br w32(0:i64)
+w32(%i: i64):
+  %i32: i64 = add.i64 %i, 32:i64
+  %ok32: bool = le.i64 %i32, %n
+  br %ok32, c32, rest(%i)
+c32:
+  %vd: ptr = ptradd.ptr %dst, %i
+  storeu.u8x32 %vd, %pv
+  br w32(%i32)
+rest(%r: i64):
+  %left: bool = lt.i64 %r, %n
+  br %left, rest2, done
+rest2:
+  %big: bool = ge.i64 %n, 32:i64
+  br %big, last32, small
+last32:
+  %lo: i64 = sub.i64 %n, 32:i64
+  %ld: ptr = ptradd.ptr %dst, %lo
+  storeu.u8x32 %ld, %pv
+  ret
+small:
   %pat: i64 = mul.i64 %b, 0x101010101010101:i64
   br w8(0:i64)
-w8(%i: i64):
-  %i8: i64 = add.i64 %i, 8:i64
-  %ok8: bool = le.i64 %i8, %n
-  br %ok8, c8, tail(%i)
+w8(%k: i64):
+  %k8: i64 = add.i64 %k, 8:i64
+  %ok8: bool = le.i64 %k8, %n
+  br %ok8, c8, tail(%k)
 c8:
-  %d: ptr = ptradd.ptr %dst, %i
+  %d: ptr = ptradd.ptr %dst, %k
   store.i64 %d, %pat
-  br w8(%i8)
+  br w8(%k8)
 tail(%j: i64):
   %more: bool = lt.i64 %j, %n
   br %more, c1, done
@@ -123,18 +155,47 @@ fn mem_eq(%a: ptr, %b: ptr, %n: i64) -> bool
   effects [pure, no_alloc, leaf]
 {
 entry:
-  br w8(0:i64)
-w8(%i: i64):
-  %i8: i64 = add.i64 %i, 8:i64
-  %ok8: bool = le.i64 %i8, %n
-  br %ok8, c8, tail(%i)
+  br w32(0:i64)
+w32(%i: i64):
+  %i32: i64 = add.i64 %i, 32:i64
+  %ok32: bool = le.i64 %i32, %n
+  br %ok32, c32, rest(%i)
+c32:
+  %xa: ptr = ptradd.ptr %a, %i
+  %xb: ptr = ptradd.ptr %b, %i
+  %ua: u8x32 = loadu.u8x32 %xa
+  %ub: u8x32 = loadu.u8x32 %xb
+  %ue: u8x32 = eq.u8x32 %ua, %ub
+  %um: i64 = movemask.i64 %ue
+  %uall: bool = eq.i64 %um, 0xffffffff:i64
+  br %uall, w32(%i32), no
+rest(%r: i64):
+  %left: bool = lt.i64 %r, %n
+  br %left, rest2, yes
+rest2:
+  %big: bool = ge.i64 %n, 32:i64
+  br %big, last32, w8(0:i64)
+last32:
+  %lo: i64 = sub.i64 %n, 32:i64
+  %la: ptr = ptradd.ptr %a, %lo
+  %lb: ptr = ptradd.ptr %b, %lo
+  %va: u8x32 = loadu.u8x32 %la
+  %vb: u8x32 = loadu.u8x32 %lb
+  %ve: u8x32 = eq.u8x32 %va, %vb
+  %vm: i64 = movemask.i64 %ve
+  %vall: bool = eq.i64 %vm, 0xffffffff:i64
+  ret %vall
+w8(%k: i64):
+  %k8: i64 = add.i64 %k, 8:i64
+  %ok8: bool = le.i64 %k8, %n
+  br %ok8, c8, tail(%k)
 c8:
-  %pa: ptr = ptradd.ptr %a, %i
-  %pb: ptr = ptradd.ptr %b, %i
-  %va: i64 = load.i64 %pa
-  %vb: i64 = load.i64 %pb
-  %same: bool = eq.i64 %va, %vb
-  br %same, w8(%i8), no
+  %pa: ptr = ptradd.ptr %a, %k
+  %pb: ptr = ptradd.ptr %b, %k
+  %wa: i64 = load.i64 %pa
+  %wb: i64 = load.i64 %pb
+  %same: bool = eq.i64 %wa, %wb
+  br %same, w8(%k8), no
 tail(%j: i64):
   %more: bool = lt.i64 %j, %n
   br %more, c1, yes

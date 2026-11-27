@@ -34,6 +34,15 @@ std() {
 
 std mem ""
 std str ""
+for name in mem str; do
+  d=$(dis "$T/std_$name")
+  for want in 'vpcmpeqb +ymm[0-9]+' 'vpmovmskb +[a-z0-9]+,ymm[0-9]+' 'vmovdqu +(YMMWORD PTR \[[^]]+\],ymm[0-9]+|ymm[0-9]+,YMMWORD PTR)'; do
+    echo "$d" | grep -qE "$want" && ok "std:$name:simd:$want" || bad "std:$name:simd:$want" "missing"
+  done
+done
+if $R tests/std/bench_find.rig -o "$T/std_bench_find" 2>"$T/std_bench_find.err"; then
+  b=$("$T/std_bench_find"); [ $? = 0 ] && echo "$b" || bad std:bench_find "$b"
+else bad std:bench_find:compile "$(cat "$T/std_bench_find.err")"; fi
 std fmt "$(cat <<'EOF'
 abc
 cstr: a long string that is longer than the cap

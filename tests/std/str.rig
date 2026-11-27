@@ -1,5 +1,6 @@
 import "std/str.rig"
 import "lib/t.rig"
+import "lib/simd.rig"
 
 fn pi(%st: ptr, %s: ptr, %n: i64, %want: i64, %wantpos: i64, %code: i64) -> void {
 entry:
@@ -31,6 +32,244 @@ entry:
   %wi: i64 = zext.i64 %want
   call t_eq(%st, %ci, %wi, %code)
   ret
+}
+
+fn c_len(%buf: ptr, %a: i64, %l: i64, %u: i64) -> i64 {
+entry:
+  call g_fill(%buf, 256:i64, 120:i64)
+  call g_fill(%buf, %a, 0:i64)
+  %e: i64 = add.i64 %a, %l
+  %ep: ptr = ptradd.ptr %buf, %e
+  store8.i64 %ep, 0:i64
+  %s: ptr = ptradd.ptr %buf, %a
+  %r: i64 = call str_len(%s)
+  %w: i64 = call r_len(%s)
+  %b1: bool = ne.i64 %r, %l
+  %b2: bool = ne.i64 %w, %l
+  %b: bool = or.bool %b1, %b2
+  %ret: i64 = zext.i64 %b
+  ret %ret
+}
+
+fn c_fb(%buf: ptr, %a: i64, %n: i64, %c: i64) -> i64 {
+entry:
+  %pos: i64 = sub.i64 %c, 1:i64
+  %skip: bool = ge.i64 %pos, %n
+  br %skip, ok, go
+ok:
+  ret 0:i64
+go:
+  call g_fill(%buf, 256:i64, 120:i64)
+  call g_fill(%buf, %a, 0xee:i64)
+  %p: ptr = ptradd.ptr %buf, %a
+  %e: ptr = ptradd.ptr %p, %n
+  call g_fill(%e, 40:i64, 0xee:i64)
+  %has: bool = ge.i64 %pos, 0:i64
+  br %has, put, run
+put:
+  %pp: ptr = ptradd.ptr %p, %pos
+  store8.i64 %pp, 0xee:i64
+  %p2: i64 = add.i64 %pos, 7:i64
+  %in: bool = lt.i64 %p2, %n
+  br %in, put2, run
+put2:
+  %q2: ptr = ptradd.ptr %p, %p2
+  store8.i64 %q2, 0xee:i64
+  br run
+run:
+  %r: i64 = call str_find_byte(%p, %n, 0x1ee:i64)
+  %w: i64 = call r_find_byte(%p, %n, 0xee:i64)
+  %b1: bool = ne.i64 %r, %pos
+  %b2: bool = ne.i64 %w, %pos
+  %b: bool = or.bool %b1, %b2
+  %ret: i64 = zext.i64 %b
+  ret %ret
+}
+
+fn c_fpos(%buf: ptr, %a: i64, %b: i64, %p: i64) -> i64 {
+entry:
+  %nn: i64 = add.i64 %b, 1:i64
+  %end: i64 = add.i64 %p, %nn
+  %skip: bool = gt.i64 %end, 100:i64
+  br %skip, ok, go
+ok:
+  ret 0:i64
+go:
+  call g_fill(%buf, 256:i64, 120:i64)
+  %nd: ptr = ptradd.ptr %buf, 1024:i64
+  call g_pat(%nd, %nn, 3:i64, 65:i64)
+  %h: ptr = ptradd.ptr %buf, %a
+  %hp: ptr = ptradd.ptr %h, %p
+  call g_cpy(%hp, %nd, %nn)
+  %q: i64 = add.i64 %end, 3:i64
+  %qe: i64 = add.i64 %q, %nn
+  %qin: bool = le.i64 %qe, 100:i64
+  br %qin, second, edge
+second:
+  %hq: ptr = ptradd.ptr %h, %q
+  call g_cpy(%hq, %nd, %nn)
+  br edge
+edge:
+  %s0: i64 = sub.i64 101:i64, %nn
+  %sfree: bool = le.i64 %end, %s0
+  br %sfree, straddle, run
+straddle:
+  %hs: ptr = ptradd.ptr %h, %s0
+  call g_cpy(%hs, %nd, %nn)
+  br run
+run:
+  %r: i64 = call str_find(%h, 100:i64, %nd, %nn)
+  %w: i64 = call r_find(%h, 100:i64, %nd, %nn)
+  %b1: bool = ne.i64 %r, %p
+  %b2: bool = ne.i64 %w, %p
+  %bb: bool = or.bool %b1, %b2
+  %ret: i64 = zext.i64 %bb
+  ret %ret
+}
+
+fn c_fuzz(%buf: ptr, %a: i64, %hn: i64, %nn: i64) -> i64 {
+entry:
+  %rs: ptr = alloca 8:i64
+  %s1: i64 = mul.i64 %a, 1000003:i64
+  %s2: i64 = mul.i64 %hn, 1009:i64
+  %s3: i64 = mul.i64 %nn, 7:i64
+  %s4: i64 = add.i64 %s1, %s2
+  %s5: i64 = add.i64 %s4, %s3
+  %s6: i64 = add.i64 %s5, 12345:i64
+  store.i64 %rs, %s6
+  %ab: i64 = and.i64 %a, 1:i64
+  %k: i64 = add.i64 %ab, 2:i64
+  call g_rfill(%buf, 256:i64, %rs, %k)
+  %h: ptr = ptradd.ptr %buf, %a
+  %nd: ptr = ptradd.ptr %buf, 1024:i64
+  %pos0: bool = gt.i64 %nn, 0:i64
+  %fit: bool = ge.i64 %hn, %nn
+  %both: bool = and.bool %pos0, %fit
+  br %both, sub, rnd
+sub:
+  %room: i64 = sub.i64 %hn, %nn
+  %room1: i64 = add.i64 %room, 1:i64
+  %x: i64 = call g_rnd(%rs)
+  %pos: i64 = rem.i64 %x, %room1
+  %hp: ptr = ptradd.ptr %h, %pos
+  call g_cpy(%nd, %hp, %nn)
+  %y: i64 = call g_rnd(%rs)
+  %mut: i64 = rem.i64 %y, 3:i64
+  %domut: bool = eq.i64 %mut, 0:i64
+  br %domut, mutate, run
+mutate:
+  %z: i64 = call g_rnd(%rs)
+  %mi: i64 = rem.i64 %z, %nn
+  %u: i64 = call g_rnd(%rs)
+  %mc: i64 = rem.i64 %u, 4:i64
+  %mv: i64 = add.i64 %mc, 97:i64
+  %mp: ptr = ptradd.ptr %nd, %mi
+  store8.i64 %mp, %mv
+  br run
+rnd:
+  call g_rfill(%nd, %nn, %rs, %k)
+  br run
+run:
+  %r: i64 = call str_find(%h, %hn, %nd, %nn)
+  %w: i64 = call r_find(%h, %hn, %nd, %nn)
+  %bad: bool = ne.i64 %r, %w
+  %ret: i64 = zext.i64 %bad
+  ret %ret
+}
+
+fn c_glen(%g: ptr, %l: i64, %a: i64, %u: i64) -> i64 {
+entry:
+  %t0: ptr = ptradd.ptr %g, 3900:i64
+  call g_fill(%t0, 195:i64, 120:i64)
+  %z: ptr = ptradd.ptr %g, 4095:i64
+  store8.i64 %z, 0:i64
+  %o: i64 = sub.i64 4095:i64, %l
+  %s: ptr = ptradd.ptr %g, %o
+  %r: i64 = call str_len(%s)
+  %b1: bool = ne.i64 %r, %l
+  %pg: ptr = ptradd.ptr %g, 8192:i64
+  call g_fill(%pg, 256:i64, 120:i64)
+  %al: i64 = add.i64 %a, %l
+  %zp: ptr = ptradd.ptr %pg, %al
+  store8.i64 %zp, 0:i64
+  %s2: ptr = ptradd.ptr %pg, %a
+  %r2: i64 = call str_len(%s2)
+  %b2: bool = ne.i64 %r2, %l
+  %b: bool = or.bool %b1, %b2
+  %ret: i64 = zext.i64 %b
+  ret %ret
+}
+
+fn c_gfb(%g: ptr, %n: i64, %v: i64, %u: i64) -> i64 {
+entry:
+  %t0: ptr = ptradd.ptr %g, 3900:i64
+  call g_fill(%t0, 196:i64, 0xee:i64)
+  %o: i64 = sub.i64 4096:i64, %n
+  %p: ptr = ptradd.ptr %g, %o
+  call g_fill(%p, %n, 120:i64)
+  %some: bool = gt.i64 %n, 0:i64
+  br %some, pick, run(-1:i64)
+pick:
+  %v1: bool = eq.i64 %v, 1:i64
+  br %v1, atlast, pick2
+atlast:
+  %lp: ptr = ptradd.ptr %g, 4095:i64
+  store8.i64 %lp, 0xee:i64
+  %nm1: i64 = sub.i64 %n, 1:i64
+  br run(%nm1)
+pick2:
+  %v2: bool = eq.i64 %v, 2:i64
+  br %v2, atfirst, run(-1:i64)
+atfirst:
+  store8.i64 %p, 0xee:i64
+  br run(0:i64)
+run(%want: i64):
+  %r: i64 = call str_find_byte(%p, %n, 0xee:i64)
+  %w: i64 = call r_find_byte(%p, %n, 0xee:i64)
+  %b1: bool = ne.i64 %r, %want
+  %b2: bool = ne.i64 %w, %want
+  %b: bool = or.bool %b1, %b2
+  %ret: i64 = zext.i64 %b
+  ret %ret
+}
+
+fn c_gfind(%g: ptr, %hn: i64, %nn: i64, %v: i64) -> i64 {
+entry:
+  %t0: ptr = ptradd.ptr %g, 3900:i64
+  call g_fill(%t0, 196:i64, 97:i64)
+  %t1: ptr = ptradd.ptr %g, 12000:i64
+  call g_fill(%t1, 288:i64, 97:i64)
+  %ho: i64 = sub.i64 4096:i64, %hn
+  %h: ptr = ptradd.ptr %g, %ho
+  %no: i64 = sub.i64 12288:i64, %nn
+  %nd: ptr = ptradd.ptr %g, %no
+  %some: bool = gt.i64 %nn, 0:i64
+  br %some, pick, run
+pick:
+  %v0: bool = eq.i64 %v, 0:i64
+  br %v0, mid, pick1
+mid:
+  %half: i64 = shr.i64 %nn, 1:i64
+  %mp: ptr = ptradd.ptr %nd, %half
+  store8.i64 %mp, 98:i64
+  br run
+pick1:
+  %v1: bool = eq.i64 %v, 1:i64
+  %fit: bool = ge.i64 %hn, %nn
+  %v1f: bool = and.bool %v1, %fit
+  br %v1f, tailc, run
+tailc:
+  %hl: ptr = ptradd.ptr %g, 4095:i64
+  store8.i64 %hl, 99:i64
+  %nl: ptr = ptradd.ptr %g, 12287:i64
+  store8.i64 %nl, 99:i64
+  br run
+run:
+  %r: i64 = call str_find(%h, %hn, %nd, %nn)
+  %w: i64 = call r_find(%h, %hn, %nd, %nn)
+  %b: bool = ne.i64 %r, %w
+  %ret: i64 = zext.i64 %b
+  ret %ret
 }
 
 fn main() -> i64 {
@@ -162,6 +401,32 @@ entry:
   call ph(%st, %h9, 5:i64, 16:i64, 5:i64, 55:i64)
   %h10: ptr = str "0x10"
   call ph(%st, %h10, 3:i64, 1:i64, 3:i64, 56:i64)
+  %buf: ptr = call g_scratch(8192:i64)
+  %fl: ptr = fnaddr c_len
+  %x1: i64 = call drive(%fl, %buf, 32:i64, 101:i64, 1:i64)
+  call t_eq(%st, %x1, 0:i64, 57:i64)
+  %ffb: ptr = fnaddr c_fb
+  %x2: i64 = call drive(%ffb, %buf, 32:i64, 101:i64, 101:i64)
+  call t_eq(%st, %x2, 0:i64, 58:i64)
+  %ffp: ptr = fnaddr c_fpos
+  %x3: i64 = call drive(%ffp, %buf, 32:i64, 40:i64, 101:i64)
+  call t_eq(%st, %x3, 0:i64, 59:i64)
+  %ffz: ptr = fnaddr c_fuzz
+  %x4: i64 = call drive(%ffz, %buf, 32:i64, 101:i64, 41:i64)
+  call t_eq(%st, %x4, 0:i64, 60:i64)
+  %g: ptr = call g_map()
+  %gi: i64 = ptrtoint.i64 %g
+  %gok: bool = ne.i64 %gi, 0:i64
+  call t_true(%st, %gok, 61:i64)
+  %fgl: ptr = fnaddr c_glen
+  %x5: i64 = call drive(%fgl, %g, 101:i64, 32:i64, 1:i64)
+  call t_eq(%st, %x5, 0:i64, 62:i64)
+  %fgb: ptr = fnaddr c_gfb
+  %x6: i64 = call drive(%fgb, %g, 101:i64, 3:i64, 1:i64)
+  call t_eq(%st, %x6, 0:i64, 63:i64)
+  %fgf: ptr = fnaddr c_gfind
+  %x7: i64 = call drive(%fgf, %g, 101:i64, 41:i64, 3:i64)
+  call t_eq(%st, %x7, 0:i64, 64:i64)
   %r: i64 = load.i64 %st
   ret %r
 }

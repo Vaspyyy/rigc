@@ -4,15 +4,33 @@ fn str_len(%s: ptr) -> i64
   effects [pure, no_alloc, leaf]
 {
 entry:
-  br loop(0:i64)
-loop(%i: i64):
-  %p: ptr = ptradd.ptr %s, %i
-  %c: i64 = load8.i64 %p
-  %end: bool = eq.i64 %c, 0:i64
-  %i1: i64 = add.i64 %i, 1:i64
-  br %end, done, loop(%i1)
-done:
-  ret %i
+  %si: i64 = ptrtoint.i64 %s
+  %mis: i64 = and.i64 %si, 31:i64
+  %base: i64 = sub.i64 %si, %mis
+  %bp: ptr = inttoptr.ptr %base
+  %z: u8x32 = splat.u8x32 0:i64
+  %v0: u8x32 = load.u8x32 %bp
+  %e0: u8x32 = eq.u8x32 %v0, %z
+  %m0: i64 = movemask.i64 %e0
+  %m1: i64 = shr.i64 %m0, %mis
+  %hit0: bool = ne.i64 %m1, 0:i64
+  br %hit0, first, loop(32:i64)
+first:
+  %k0: i64 = tzcnt.i64 %m1
+  ret %k0
+loop(%o: i64):
+  %q: ptr = ptradd.ptr %bp, %o
+  %v: u8x32 = load.u8x32 %q
+  %e: u8x32 = eq.u8x32 %v, %z
+  %m: i64 = movemask.i64 %e
+  %o1: i64 = add.i64 %o, 32:i64
+  %hit: bool = ne.i64 %m, 0:i64
+  br %hit, found, loop(%o1)
+found:
+  %k: i64 = tzcnt.i64 %m
+  %at: i64 = add.i64 %o, %k
+  %r: i64 = sub.i64 %at, %mis
+  ret %r
 }
 
 fn str_eq(%a: ptr, %an: i64, %b: ptr, %bn: i64) -> bool
@@ -68,18 +86,52 @@ fn str_find_byte(%p: ptr, %n: i64, %byte: i64) -> i64
 {
 entry:
   %b: i64 = and.i64 %byte, 255:i64
-  br loop(0:i64)
-loop(%i: i64):
-  %more: bool = lt.i64 %i, %n
+  %bv: u8x32 = splat.u8x32 %b
+  br vloop(0:i64)
+vloop(%i: i64):
+  %i32: i64 = add.i64 %i, 32:i64
+  %fits: bool = le.i64 %i32, %n
+  br %fits, vchk, rest(%i)
+vchk:
+  %vq: ptr = ptradd.ptr %p, %i
+  %v: u8x32 = loadu.u8x32 %vq
+  %e: u8x32 = eq.u8x32 %v, %bv
+  %m: i64 = movemask.i64 %e
+  %vhit: bool = ne.i64 %m, 0:i64
+  br %vhit, vfound, vloop(%i32)
+vfound:
+  %vk: i64 = tzcnt.i64 %m
+  %vat: i64 = add.i64 %i, %vk
+  ret %vat
+rest(%r: i64):
+  %left: bool = lt.i64 %r, %n
+  br %left, rest2, none
+rest2:
+  %big: bool = ge.i64 %n, 32:i64
+  br %big, last32, loop(%r)
+last32:
+  %lo: i64 = sub.i64 %n, 32:i64
+  %lq: ptr = ptradd.ptr %p, %lo
+  %lv: u8x32 = loadu.u8x32 %lq
+  %le: u8x32 = eq.u8x32 %lv, %bv
+  %lm: i64 = movemask.i64 %le
+  %lhit: bool = ne.i64 %lm, 0:i64
+  br %lhit, lfound, none
+lfound:
+  %lk: i64 = tzcnt.i64 %lm
+  %lat: i64 = add.i64 %lo, %lk
+  ret %lat
+loop(%j: i64):
+  %more: bool = lt.i64 %j, %n
   br %more, chk, none
 chk:
-  %q: ptr = ptradd.ptr %p, %i
+  %q: ptr = ptradd.ptr %p, %j
   %c: i64 = load8.i64 %q
   %hit: bool = eq.i64 %c, %b
-  %i1: i64 = add.i64 %i, 1:i64
-  br %hit, found, loop(%i1)
+  %j1: i64 = add.i64 %j, 1:i64
+  br %hit, found, loop(%j1)
 found:
-  ret %i
+  ret %j
 none:
   ret -1:i64
 }
@@ -94,26 +146,84 @@ zero:
   ret 0:i64
 start:
   %last: i64 = sub.i64 %hn, %nn
+  %nolast: bool = lt.i64 %last, 0:i64
+  br %nolast, none, setup
+setup:
   %first: i64 = load8.i64 %needle
-  br loop(0:i64)
-loop(%i: i64):
-  %more: bool = le.i64 %i, %last
-  br %more, scan, none
-scan:
-  %q: ptr = ptradd.ptr %hay, %i
-  %room: i64 = sub.i64 %last, %i
-  %span: i64 = add.i64 %room, 1:i64
-  %k: i64 = call str_find_byte(%q, %span, %first)
-  %miss: bool = lt.i64 %k, 0:i64
-  br %miss, none, cand
-cand:
-  %at: i64 = add.i64 %i, %k
+  %nm1: i64 = sub.i64 %nn, 1:i64
+  %lp: ptr = ptradd.ptr %needle, %nm1
+  %lastb: i64 = load8.i64 %lp
+  %fv: u8x32 = splat.u8x32 %first
+  %lv: u8x32 = splat.u8x32 %lastb
+  %hay2: ptr = ptradd.ptr %hay, %nm1
+  br vloop(0:i64)
+vloop(%i: i64):
+  %lim: i64 = add.i64 %i, 31:i64
+  %fits: bool = le.i64 %lim, %last
+  br %fits, vchk, tail(%i)
+vchk:
+  %q1: ptr = ptradd.ptr %hay, %i
+  %q2: ptr = ptradd.ptr %hay2, %i
+  %v1: u8x32 = loadu.u8x32 %q1
+  %v2: u8x32 = loadu.u8x32 %q2
+  %e1: u8x32 = eq.u8x32 %v1, %fv
+  %e2: u8x32 = eq.u8x32 %v2, %lv
+  %ea: u8x32 = and.u8x32 %e1, %e2
+  %m: i64 = movemask.i64 %ea
+  %i32: i64 = add.i64 %i, 32:i64
+  %hit: bool = ne.i64 %m, 0:i64
+  br %hit, cand(%i, %m, %i32), vloop(%i32)
+cand(%cb: i64, %cm: i64, %cnext: i64):
+  %ck: i64 = tzcnt.i64 %cm
+  %at: i64 = add.i64 %cb, %ck
   %h: ptr = ptradd.ptr %hay, %at
   %eq: bool = call mem_eq(%h, %needle, %nn)
-  %nx: i64 = add.i64 %at, 1:i64
-  br %eq, found, loop(%nx)
-found:
-  ret %at
+  br %eq, found(%at), cnext
+cnext:
+  %cm1: i64 = sub.i64 %cm, 1:i64
+  %cm2: i64 = and.i64 %cm, %cm1
+  %more: bool = ne.i64 %cm2, 0:i64
+  br %more, cand(%cb, %cm2, %cnext), vloop(%cnext)
+tail(%j: i64):
+  %over: bool = gt.i64 %j, %last
+  br %over, none, tail2
+tail2:
+  %short: bool = lt.i64 %last, 31:i64
+  br %short, sloop(%j), tvec
+tvec:
+  %tb: i64 = sub.i64 %last, 31:i64
+  %t1: ptr = ptradd.ptr %hay, %tb
+  %t2: ptr = ptradd.ptr %hay2, %tb
+  %w1: u8x32 = loadu.u8x32 %t1
+  %w2: u8x32 = loadu.u8x32 %t2
+  %f1: u8x32 = eq.u8x32 %w1, %fv
+  %f2: u8x32 = eq.u8x32 %w2, %lv
+  %fa: u8x32 = and.u8x32 %f1, %f2
+  %tm: i64 = movemask.i64 %fa
+  %sh: i64 = sub.i64 %j, %tb
+  %keep: i64 = shl.i64 -1:i64, %sh
+  %tm2: i64 = and.i64 %tm, %keep
+  %thit: bool = ne.i64 %tm2, 0:i64
+  %tnext: i64 = add.i64 %last, 1:i64
+  br %thit, cand(%tb, %tm2, %tnext), none
+sloop(%s: i64):
+  %smore: bool = le.i64 %s, %last
+  br %smore, scan, none
+scan:
+  %sq: ptr = ptradd.ptr %hay, %s
+  %room: i64 = sub.i64 %last, %s
+  %span: i64 = add.i64 %room, 1:i64
+  %k: i64 = call str_find_byte(%sq, %span, %first)
+  %miss: bool = lt.i64 %k, 0:i64
+  br %miss, none, scand
+scand:
+  %sat: i64 = add.i64 %s, %k
+  %sh2: ptr = ptradd.ptr %hay, %sat
+  %seq: bool = call mem_eq(%sh2, %needle, %nn)
+  %snx: i64 = add.i64 %sat, 1:i64
+  br %seq, found(%sat), sloop(%snx)
+found(%fat: i64):
+  ret %fat
 none:
   ret -1:i64
 }

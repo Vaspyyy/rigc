@@ -304,6 +304,13 @@ err select_f64_cpu bad_op_type
 err vec_literal bad_literal
 err main_sig
 err not_in_kernel_popcnt not_in_kernel
+run mem16 16 'hi!'
+ops mem16 'movzx +eax,WORD PTR \[rdi\+rsi\*1\]' 'movzx +r[0-9]+d,WORD PTR \[r[a-z0-9]+(\+0x2)?\]' 'mov +WORD PTR \[rdi\],si' '66 c7 [0-9a-f ]+\smov +WORD PTR \[r[a-z0-9]+\+0x2\],0x2345'
+$R tests/rig/mem16.rig -o "$T/mem16_r0" --regs 0 2>/dev/null; d=$(dis "$T/mem16_r0")
+echo "$d" | grep -qE '66 41 89 03 +\smov +WORD PTR \[r11\],ax' && ok mem16:regs0:store16_spilled || bad mem16:regs0:store16_spilled missing
+echo "$d" | grep -qE 'push +ax' && bad mem16:regs0:no_push16 present || ok mem16:regs0:no_push16
+err bad_escape bad_literal
+err not_in_kernel_load16 not_in_kernel
 
 prof() {
   name=$1 want=$2

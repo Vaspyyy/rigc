@@ -126,8 +126,7 @@ end:
 take(%at: i64):
   %e: ptr = ptradd.ptr %buf, %at
   %rp: ptr = ptradd.ptr %e, 16:i64
-  %rw: i64 = load32.i64 %rp
-  %rl: i64 = and.i64 %rw, 0xffff:i64
+  %rl: i64 = load16.i64 %rp
   %nx: i64 = add.i64 %at, %rl
   store.i64 %pp, %nx
   %np: ptr = ptradd.ptr %e, 19:i64

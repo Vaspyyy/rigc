@@ -1,0 +1,6 @@
+kernel fn k(%buf: ptr, %n: i64) -> void {
+entry:
+  %c: i64 = load16.i64 %buf
+  store.i64 %buf, %c
+  ret
+}
