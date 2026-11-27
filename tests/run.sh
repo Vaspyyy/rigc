@@ -395,6 +395,14 @@ $R "$T/gen2.rig" -o "$T/gc5" --cache "$T/trunc.cache" && cmp -s "$T/gc0" "$T/gc5
 echo garbage > "$T/bad.cache"
 $R "$T/gen2.rig" -o "$T/gc6" --cache "$T/bad.cache" && cmp -s "$T/gc0" "$T/gc6" && $R "$T/gen2.rig" -o "$T/gc7" --cache "$T/bad.cache" && cmp -s "$T/gc0" "$T/gc7" && ok cache:garbage_file || bad cache:garbage_file "differs"
 
+if $R tests/rig/pause.rig -o "$T/busy"; then
+  "$T/busy" & bp=$!
+  n=0; while [ "$(readlink "/proc/$bp/exe" 2>/dev/null)" != "$(readlink -f "$T/busy")" ] && [ $n -lt 200 ]; do sleep 0.01; n=$((n+1)); done
+  $R tests/rig/exit42.rig -o "$T/busy" 2>"$T/busy.err" && ok out:replace_running || bad out:replace_running "$(cat "$T/busy.err")"
+  kill $bp 2>/dev/null; wait $bp 2>/dev/null
+  timeout 5 "$T/busy"; rc=$?; [ "$rc" = 42 ] && ok out:replaced_runs || bad out:replaced_runs "$rc"
+else bad out:replace_running "pause.rig did not compile"; fi
+
 start=$(date +%s%N); "$T/fib"; end=$(date +%s%N)
 echo "{\"bench\":\"fib35\",\"ms\":$(( (end - start) / 1000000 ))}"
 

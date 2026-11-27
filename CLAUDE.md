@@ -23,6 +23,8 @@ No human reads, edits, or formats this code. Only LLMs. Optimize for: LLM token 
 - GNU C11, zero deps, no libc: `-nostdlib -static`, own `_start`, raw syscalls, own `memcpy`. Single file `src/rigc.c`. rigc itself needs AVX2+BMI2+SSE4.2 (`-march=x86-64-v3`).
 - Global register variables: `w` (r15) = per-thread context `W`, `cp` (r14) = code emit pointer, `tp` (r13) = token cursor. Never call code that clobbers them.
 - Memory: `mmap` MAP_NORESERVE, 1 GiB region set per thread (`tmp` reset per fn, `code`, `meta`, call refs, string refs, name table). Bump allocation, never `free()`. Source is `mmap`ed with zero padding.
+- THP: every anon map gets `MADV_NOHUGEPAGE` (with THP=always each first touch of a sparse region zero-fills 2 MiB: 16-thread 100k compile 8.1 -> 3.5 ms, tiny 0.52 -> 0.17 ms on the 5800X). Exception: the main thread's region keeps THP when the source is >= 1 MiB (dense use, ~5% faster).
+- Output file: `unlink` then create, so rebuilding over a running binary works (O_TRUNC on a running exe = ETXTBSY; kernel 7.x keeps a threaded exe busy briefly after exit).
 - Pipeline:
   1. `scan` (serial, AVX2): items = lines starting with `fn ` / `soa ` / `import ` / `kernel fn ` at column 0. If there is any `import`, all files are read into one contiguous buffer (each file once) and scanned again. Parse all `soa`. Compile every `kernel fn` to SPIR-V (serial, source order). Parse every `@inline` fn into a template.
   2. Chunks = consecutive items >= `--chunk` bytes (default 32768). Threads (raw `clone` + futex, main thread works too) take chunks from an atomic counter. Output is identical for any thread count.
@@ -143,8 +145,8 @@ CAST     = sitofp.f64(i64) fptosi.i64(f64) zext.i64(bool) fpext.f64(f32) fptrunc
      Correctness rule: parallel_for returns only after every worker has parked, so no straggler can touch `next` of the next job.
    - [x] 5b `--profile-json`: compile, fork, child blocks on a pipe, parent opens perf counters on child pid (inherit=1 so threads count, enable_on_exec=1), child execs. Prints one JSON line to stdout:
      `{"exit","signal"?,"wall_ns","counters":{cycles,instructions,branches,branch_misses,cache_refs,cache_misses,l1d_read_access,l1d_read_miss,llc_read_miss,task_clock_ns,page_faults,context_switches,cpu_migrations},"derived":{ipc,branch_miss_rate,cache_miss_rate,l1d_miss_rate},"multiplexed","perf_event_paranoid","unavailable":{name:reason}}`
-     Missing counters are `null` and listed in `unavailable` with the reason. Values are scaled by enabled/running when multiplexed. HW events exclude kernel; SW events do not.
-     Cloud VMs have no PMU: only SW counters work there (ENOENT for HW).
+     Missing counters are `null` and listed in `unavailable` with the reason. Values are scaled by enabled/running when multiplexed. HW events exclude kernel; SW events do not, except: on EACCES (perf_event_paranoid >= 2, the desktop default) `task_clock_ns`/`page_faults` retry user-only. `context_switches`/`cpu_migrations` then stay unavailable (user-only always reads 0).
+     Cloud VMs have no PMU: only SW counters work there (ENOENT for HW). Zen 3 has no generic LLC event: `llc_read_miss` is ENOENT there.
    - [x] 5c io_uring: `std/uring.rig` = `uring_new(entries) -> ptr` (null on failure), `uring_prep_rw(u, op, fd, buf, len, off) -> i64` (returns user_data tag = SQ tail, or -1 if full), `uring_submit(u, n, wait) -> i64` (io_uring_enter, GETEVENTS if wait>0), `uring_reap(u, out16) -> i64` (1 if a CQE was popped: out[0]=user_data, out[8]=res sign-extended).
      Assumes IORING_FEAT_SINGLE_MMAP (kernel >= 5.4). Opcodes: NOP 0, READ 22, WRITE 23 (off -1 = current position for pipes/tty).
      Control block (mmap'd 4 KiB): 0 fd, 8 ring ptr, 16 sqes ptr, 24 sq_entries, 256.. io_uring_params (sq_off at 296.., cq_off at 336..).
@@ -185,11 +187,13 @@ CAST     = sitofp.f64(i64) fptosi.i64(f64) zext.i64(bool) fpext.f64(f32) fptrunc
 - `examples/seek.rig`: `seek PATTERN [DIR]` = `grep -rn -F --exclude-dir=.git -I` (binary = NUL in first 1 KiB, symlinks skipped, no DIR -> paths without ./). Output deterministic: entries sorted bytewise per dir, files printed in walk order. Parallel: one `thr_parallel_for_w` job per file, per-worker buffer chosen by the worker index, results go to an atomic bump arena. Exit 0 match / 1 none / 2 error. /usr/include (4342 files): 52 ms vs grep 118 ms, identical output.
 - `tests/examples.sh` (RIGC=...): compiles each example default, `--regs 0`, `--threads 3 --chunk 1`; life vs life_ref.py + glider shift; pulse JSON checks against /proc; seek vs grep on a fixture (build/t/seekfix) and the repo; tty tests drive the programs on a pty (q / Ctrl-C, terminal restored); checks vpcmpeqb/vpaddb/vpmovmskb and no legacy SSE.
 
-## Needs verification on the real 5800X (cloud box is an Intel Xeon VM, no PMU, 4 cores)
-- [ ] `--profile-json` hardware counters return numbers (cycles, instructions, ipc, l1d misses). Check `perf_event_paranoid` <= 2 if they show EACCES.
-- [ ] `std/thread.rig` pins 16 workers to cores 0-15 (on cloud only 0-3 exist; pin errors are ignored).
-- [ ] `make test` and `make bench` pass on Zen 3; record the 100k bench number here.
-- [ ] `make gpu && make test` runs `tests/gpu/e2e.rig` on the RTX 3070 (rigvk picks the discrete GPU). Check `gpu_mode` (1 = zero-copy via external_memory_host). Needs `spirv-tools`, `vulkan-headers`/`libvulkan-dev` and the NVIDIA Vulkan driver.
+## Verified on the real 5800X (2026-11-27, CachyOS kernel 7.3.6, GCC 16.2.1, THP=always, amd-pstate-epp performance, perf_event_paranoid=2)
+- [x] `--profile-json` HW counters work (cycles, instructions, branches, l1d; ipc ~2.6 on tests/rig/threads.rig). `llc_read_miss` ENOENT (no generic LLC event on Zen 3).
+- [x] `std/thread.rig` pins worker i to cpu i (verified via /proc/PID/task/*/status). SMT siblings are cpu i and i+8, so workers 0-7 = one per physical core.
+- [x] `make test` passes (1114 ok). `make bench` passes. Best-of runs, 5800X vs cloud Xeon (PR #1): 100k compile all threads 3.6 ms (Xeon 6.3), 1 thread 10.2 (14.4), whole process 3.8 (7.0), warm --cache 1.2 (2.4), tiny 0.22 (0.51), fib 30.2 (50.4), fib @inline 15.4 (31.8), saxpy 45.4 (46.1, DRAM-bound), dot 125 (183), dot @unroll 36.6 (57.4), loop 171 (261), mem 97 (147), calls 214 (260), calls @inline 101 (110).
+- [x] `tests/gpu/e2e.rig` passes 5/5 on the RTX 3070; `gpu_mode` = 1 (zero-copy).
+- Thread scaling of the compiler: 1t 10.2, 2t 6.2, 4t 4.1, 8t 3.0-3.6, 16t 3.3-3.7 ms. SMT adds nothing; serial scan + per-thread first-touch faults dominate. Debt: default `--threads` = physical cores, parallel scan.
+- Desktop toolchain differences seen: GCC 16 `-Werror=unused-but-set-variable`; kernel 7.x ETXTBSY window; THP=always (cloud: madvise).
 
 ## Commands
 - `make` -> builds `build/rigc`

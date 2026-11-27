@@ -26,8 +26,8 @@ register u32 *tp __asm__("r13");
 #define MAXT 64
 #define RIGC_VERSION 4u
 
-enum { SYS_read = 0, SYS_write = 1, SYS_open = 2, SYS_close = 3, SYS_fstat = 5, SYS_mmap = 9, SYS_munmap = 11, SYS_writev = 20,
-       SYS_clone = 56, SYS_exit = 60, SYS_fchmod = 91, SYS_futex = 202, SYS_sched_getaffinity = 204, SYS_clock_gettime = 228,
+enum { SYS_read = 0, SYS_write = 1, SYS_open = 2, SYS_close = 3, SYS_fstat = 5, SYS_mmap = 9, SYS_munmap = 11, SYS_writev = 20, SYS_madvise = 28,
+       SYS_clone = 56, SYS_exit = 60, SYS_unlink = 87, SYS_fchmod = 91, SYS_futex = 202, SYS_sched_getaffinity = 204, SYS_clock_gettime = 228,
        SYS_exit_group = 231 };
 
 INL long sc(long n, long a, long b, long c, long d, long e, long f) {
@@ -4453,11 +4453,13 @@ static int streq(const char *a, const char *b) {
   while (*a && *a == *b) { a++; b++; }
   return *a == *b;
 }
-static u8 *map_anon(u64 n) {
+static u8 *map_anon_thp(u64 n, int thp) {
   long p = sc(SYS_mmap, 0, (long)n, 3, 0x4022, -1, 0);
   if (p < 0 && p > -4096) die("mmap_failed", "");
+  if (!thp) sc(SYS_madvise, p, (long)n, 15, 0, 0, 0);
   return (u8 *)p;
 }
+static u8 *map_anon(u64 n) { return map_anon_thp(n, 0); }
 static void w_init(W *x, u8 *base) {
   x->tmp = (Rg){base, base + (512ull << 20)};
   x->tmp0 = base;
@@ -4488,6 +4490,7 @@ static void read_src(const char *path) {
 
 typedef struct { void *base; u64 len; } Iov;
 static void write_out(const char *path, Iov *iov, u32 n) {
+  sc(SYS_unlink, (long)path, 0, 0, 0, 0, 0);
   long fd = sc(SYS_open, (long)path, 0x241, 0755, 0, 0, 0);
   if (fd < 0) die("open_failed", path);
   u32 i = 0;
@@ -4713,7 +4716,7 @@ static const PEv pevs[] = {{"cycles", 0, 0}, {"instructions", 0, 1}, {"branches"
 #define NPEV 13
 enum { PE_CYC, PE_INS, PE_BR, PE_BRM, PE_CR, PE_CM, PE_L1A, PE_L1M };
 static const char *errname(long e) {
-  return e == 2 ? "ENOENT: event not supported (no PMU, e.g. VM)" : e == 13 || e == 1 ? "EACCES: blocked by perf_event_paranoid" : e == 95 ? "EOPNOTSUPP"
+  return e == 2 ? "ENOENT: event not supported by this CPU or VM" : e == 13 || e == 1 ? "EACCES: blocked by perf_event_paranoid" : e == 95 ? "EOPNOTSUPP"
        : e == 22 ? "EINVAL" : e == 38 ? "ENOSYS: perf_event_open blocked (seccomp)" : "error";
 }
 static void bratio(Bw *b, const char *sep, const char *name, int ok, double nu, double de) {
@@ -4754,6 +4757,7 @@ static void profile_run(const char *path, char **envp) {
     a[4] = 3;
     a[5] = 1 | 1 << 1 | 1 << 12 | (pevs[i].type != 1 ? 1 << 5 | 1 << 6 : 0);
     fds[i] = sc(298, (long)a, pid, -1, -1, 8, 0);
+    if ((fds[i] == -13 || fds[i] == -1) && pevs[i].type == 1 && pevs[i].config <= 2) { a[5] |= 1 << 5 | 1 << 6; fds[i] = sc(298, (long)a, pid, -1, -1, 8, 0); }
     errs[i] = fds[i] < 0 ? -fds[i] : 0;
   }
   u64 t0 = now_ns();
@@ -4848,8 +4852,8 @@ int rigc_main(long *sp) {
   for (u32 i = 0; i < 14 && i < regs; i++) g.regs_gp |= 1u << gp_order[i];
   g.regs_vec = regs >= 15 ? 0x7FFFu : (1u << regs) - 1;
   op_init();
-  w_init(&w0, map_anon(1ull << 30));
   read_src(inpath);
+  w_init(&w0, map_anon_thp(1ull << 30, g.srclen >= (1u << 20)));
   if (lits) { lits_mode(); return 0; }
   u64 c1 = __rdtsc();
   g.items = (Item *)map_anon(((u64)g.srclen / 4 + 8) * sizeof(Item));
@@ -4942,8 +4946,8 @@ int rigc_main(long *sp) {
   }
   u64 c3 = __rdtsc();
   w0.tmp.p = w0.tmp0;
-  u32 nfns = 0, off = CODE_OFF, nstr = 0;
-  for (u32 c = 0; c < g.nchunks; c++) { g.chunks[c].base = off; off += g.chunks[c].len; nfns += g.chunks[c].nfns; nstr += g.chunks[c].nsr; }
+  u32 nfns = 0, off = CODE_OFF;
+  for (u32 c = 0; c < g.nchunks; c++) { g.chunks[c].base = off; off += g.chunks[c].len; nfns += g.chunks[c].nfns; }
   u32 fmask = 15;
   while (fmask < 2 * nfns + 2) fmask = fmask * 2 + 1;
   FnRec **fht = tz(8ull * (fmask + 1));
