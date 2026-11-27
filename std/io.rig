@@ -216,3 +216,29 @@ cb(%o: i64, %j: i64):
 fin(%len: i64):
   ret %len
 }
+
+fn io_stat(%path: ptr, %out: ptr) -> i64 {
+entry:
+  %sb: ptr = alloca 256:i64
+  %r: i64 = syscall 262:i64, -100:i64, %path, %sb, 256:i64
+  %bad: bool = lt.i64 %r, 0:i64
+  br %bad, fail, ok
+fail:
+  ret %r
+ok:
+  %mp: ptr = ptradd.ptr %sb, 24:i64
+  %mode: i64 = load32.i64 %mp
+  %fmt: i64 = and.i64 %mode, 0xf000:i64
+  %isd: bool = eq.i64 %fmt, 0x4000:i64
+  %isf: bool = eq.i64 %fmt, 0x8000:i64
+  %isl: bool = eq.i64 %fmt, 0xa000:i64
+  %t0: i64 = select.i64 %isl, 10:i64, 0:i64
+  %t1: i64 = select.i64 %isf, 8:i64, %t0
+  %t2: i64 = select.i64 %isd, 4:i64, %t1
+  store.i64 %out, %t2
+  %szp: ptr = ptradd.ptr %sb, 48:i64
+  %size: i64 = load.i64 %szp
+  %o8: ptr = ptradd.ptr %out, 8:i64
+  store.i64 %o8, %size
+  ret 0:i64
+}

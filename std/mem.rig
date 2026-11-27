@@ -212,3 +212,93 @@ yes:
 no:
   ret 0:bool
 }
+
+fn mem_alloc_atomic(%a: ptr, %n: i64, %align: i64) -> ptr
+  effects [no_syscall, no_alloc, leaf]
+  require {
+    %apos: bool = gt.i64 %align, 0:i64
+    check %apos
+    %aram1: i64 = sub.i64 %align, 1:i64
+    %abits: i64 = and.i64 %align, %aram1
+    %apow2: bool = eq.i64 %abits, 0:i64
+    check %apow2
+    %ann: bool = ge.i64 %n, 0:i64
+    check %ann
+  }
+{
+entry:
+  %ep: ptr = ptradd.ptr %a, 8:i64
+  %endv: i64 = load.i64 %ep
+  %am1: i64 = sub.i64 %align, 1:i64
+  %mask: i64 = sub.i64 0:i64, %align
+  %cur0: i64 = atomic_load.i64 %a
+  br try(%cur0)
+try(%cur: i64):
+  %up: i64 = add.i64 %cur, %am1
+  %al: i64 = and.i64 %up, %mask
+  %room: i64 = sub.i64 %endv, %al
+  %fits: bool = le.i64 %n, %room
+  br %fits, cas, full
+cas:
+  %nx: i64 = add.i64 %al, %n
+  %old: i64 = atomic_cas.i64 %a, %cur, %nx
+  %won: bool = eq.i64 %old, %cur
+  br %won, take, try(%old)
+take:
+  %r: ptr = inttoptr.ptr %al
+  ret %r
+full:
+  ret 0:ptr
+}
+
+fn mem_count_byte(%p: ptr, %n: i64, %byte: i64) -> i64
+  effects [pure, no_alloc, leaf]
+{
+entry:
+  %b: i64 = and.i64 %byte, 255:i64
+  %bv: u8x32 = splat.u8x32 %b
+  br vloop(0:i64, 0:i64)
+vloop(%i: i64, %c: i64):
+  %i32: i64 = add.i64 %i, 32:i64
+  %fits: bool = le.i64 %i32, %n
+  br %fits, vbody, rest(%i, %c)
+vbody:
+  %q: ptr = ptradd.ptr %p, %i
+  %v: u8x32 = loadu.u8x32 %q
+  %e: u8x32 = eq.u8x32 %v, %bv
+  %m: i64 = movemask.i64 %e
+  %pc: i64 = popcnt.i64 %m
+  %c2: i64 = add.i64 %c, %pc
+  br vloop(%i32, %c2)
+rest(%r: i64, %rc: i64):
+  %left: i64 = sub.i64 %n, %r
+  %some: bool = gt.i64 %left, 0:i64
+  br %some, rest2, done(%rc)
+rest2:
+  %big: bool = ge.i64 %n, 32:i64
+  br %big, last32, tail(%r, %rc)
+last32:
+  %lo: i64 = sub.i64 %n, 32:i64
+  %lq: ptr = ptradd.ptr %p, %lo
+  %lv: u8x32 = loadu.u8x32 %lq
+  %le: u8x32 = eq.u8x32 %lv, %bv
+  %lm: i64 = movemask.i64 %le
+  %sh: i64 = sub.i64 32:i64, %left
+  %lm2: i64 = shr.i64 %lm, %sh
+  %lpc: i64 = popcnt.i64 %lm2
+  %lc: i64 = add.i64 %rc, %lpc
+  br done(%lc)
+tail(%j: i64, %tc: i64):
+  %more: bool = lt.i64 %j, %n
+  br %more, one, done(%tc)
+one:
+  %jq: ptr = ptradd.ptr %p, %j
+  %jc: i64 = load8.i64 %jq
+  %hit: bool = eq.i64 %jc, %b
+  %h: i64 = zext.i64 %hit
+  %tc2: i64 = add.i64 %tc, %h
+  %j1: i64 = add.i64 %j, 1:i64
+  br tail(%j1, %tc2)
+done(%res: i64):
+  ret %res
+}

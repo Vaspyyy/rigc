@@ -111,6 +111,21 @@ done(%fn: i64, %fs: i64):
   ret %fn
 }
 
+fn st_is(%st: ptr, %path: ptr, %want: i64, %ty: i64, %size: i64, %code: i64) -> void {
+entry:
+  %out: ptr = alloca 16:i64
+  %r: i64 = call io_stat(%path, %out)
+  call t_eq(%st, %r, %want, %code)
+  %t: i64 = load.i64 %out
+  %c1: i64 = add.i64 %code, 1:i64
+  call t_eq(%st, %t, %ty, %c1)
+  %sp: ptr = ptradd.ptr %out, 8:i64
+  %s: i64 = load.i64 %sp
+  %c2: i64 = add.i64 %code, 2:i64
+  call t_eq(%st, %s, %size, %c2)
+  ret
+}
+
 fn main() -> i64 {
 entry:
   %st: ptr = alloca 8:i64
@@ -204,6 +219,27 @@ entry:
   %ok: ptr = str "io ok\n"
   %wo: i64 = call io_write_all(1:i64, %ok, 6:i64)
   call t_eq(%st, %wo, 6:i64, 36:i64)
+  %so: ptr = alloca 16:i64
+  call st_is(%st, %fpath, 0:i64, 8:i64, 9:i64, 40:i64)
+  %sd: ptr = str "build/t/stddir/sub\0"
+  %sdr: i64 = call io_stat(%sd, %so)
+  call t_eq(%st, %sdr, 0:i64, 43:i64)
+  %sdt: i64 = load.i64 %so
+  call t_eq(%st, %sdt, 4:i64, 44:i64)
+  %slk: ptr = str "build/t/stddir/link\0"
+  call st_is(%st, %slk, 0:i64, 10:i64, 5:i64, 45:i64)
+  %sa: ptr = str "build/t/stddir/alpha\0"
+  call st_is(%st, %sa, 0:i64, 8:i64, 0:i64, 48:i64)
+  %sdev: ptr = str "/dev/null\0"
+  call st_is(%st, %sdev, 0:i64, 0:i64, 0:i64, 51:i64)
+  store.i64 %so, 77:i64
+  %smr: i64 = call io_stat(%nope, %so)
+  call t_eq(%st, %smr, -2:i64, 54:i64)
+  %smt: i64 = load.i64 %so
+  call t_eq(%st, %smt, 77:i64, 55:i64)
+  %snd: ptr = str "build/t/std_io.txt/x\0"
+  %snr: i64 = call io_stat(%snd, %so)
+  call t_eq(%st, %snr, -20:i64, 56:i64)
   %r: i64 = load.i64 %st
   ret %r
 }

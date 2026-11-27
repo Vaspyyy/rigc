@@ -1,0 +1,153 @@
+import "std/thread.rig"
+import "std/fmt.rig"
+import "lib/t.rig"
+
+fn job_w(%ctx: ptr, %i: i64, %w: i64) -> void {
+entry:
+  %ntp: ptr = ptradd.ptr %ctx, 8:i64
+  %nt: i64 = load.i64 %ntp
+  %lo: bool = ge.i64 %w, 0:i64
+  %hi: bool = le.i64 %w, %nt
+  %in: bool = and.bool %lo, %hi
+  br %in, go, bad
+bad:
+  %b0: i64 = atomic_add.i64 %ctx, 1:i64
+  ret
+go:
+  %wo: i64 = shl.i64 %w, 3:i64
+  %uo: i64 = add.i64 %wo, 64:i64
+  %up: ptr = ptradd.ptr %ctx, %uo
+  %old: i64 = atomic_add.i64 %up, 1:i64
+  %busy: bool = ne.i64 %old, 0:i64
+  br %busy, clash, work
+clash:
+  %b1: i64 = atomic_add.i64 %ctx, 1:i64
+  br work
+work:
+  %io: i64 = shl.i64 %i, 3:i64
+  %co: i64 = add.i64 %io, 4096:i64
+  %cp: ptr = ptradd.ptr %ctx, %co
+  %c0: i64 = atomic_add.i64 %cp, 1:i64
+  %ho: i64 = add.i64 %wo, 1024:i64
+  %hp: ptr = ptradd.ptr %ctx, %ho
+  %h0: i64 = atomic_add.i64 %hp, 1:i64
+  %lim: i64 = and.i64 %i, 63:i64
+  br spin(0:i64, %i)
+spin(%k: i64, %acc: i64):
+  %more: bool = lt.i64 %k, %lim
+  %acc2: i64 = mul.i64 %acc, 3:i64
+  %k1: i64 = add.i64 %k, 1:i64
+  br %more, spin(%k1, %acc2), out
+out:
+  %u0: i64 = atomic_add.i64 %up, -1:i64
+  ret
+}
+
+fn job2(%ctx: ptr, %i: i64) -> void {
+entry:
+  %io: i64 = shl.i64 %i, 3:i64
+  %co: i64 = add.i64 %io, 4096:i64
+  %cp: ptr = ptradd.ptr %ctx, %co
+  %c0: i64 = atomic_add.i64 %cp, 1:i64
+  ret
+}
+
+fn reset(%ctx: ptr, %n: i64) -> void {
+entry:
+  store.i64 %ctx, 0:i64
+  %hp: ptr = ptradd.ptr %ctx, 64:i64
+  call mem_set(%hp, 0:i64, 1536:i64)
+  %cp: ptr = ptradd.ptr %ctx, 4096:i64
+  %n1: i64 = add.i64 %n, 1:i64
+  %nb: i64 = shl.i64 %n1, 3:i64
+  call mem_set(%cp, 0:i64, %nb)
+  ret
+}
+
+fn counts_ok(%st: ptr, %ctx: ptr, %n: i64, %code: i64) -> void {
+entry:
+  %cp: ptr = ptradd.ptr %ctx, 4096:i64
+  br loop(0:i64)
+loop(%i: i64):
+  %more: bool = lt.i64 %i, %n
+  br %more, chk, tail
+chk:
+  %io: i64 = shl.i64 %i, 3:i64
+  %p: ptr = ptradd.ptr %cp, %io
+  %v: i64 = load.i64 %p
+  %one: bool = eq.i64 %v, 1:i64
+  %i1: i64 = add.i64 %i, 1:i64
+  br %one, loop(%i1), bad
+bad:
+  call t_fail(%st, %code, %i)
+  ret
+tail:
+  %no: i64 = shl.i64 %n, 3:i64
+  %sp: ptr = ptradd.ptr %cp, %no
+  %sv: i64 = load.i64 %sp
+  %c1: i64 = add.i64 %code, 1:i64
+  call t_eq(%st, %sv, 0:i64, %c1)
+  ret
+}
+
+fn run_w(%st: ptr, %pool: ptr, %ctx: ptr, %n: i64, %code: i64) -> void {
+entry:
+  call reset(%ctx, %n)
+  %f: ptr = fnaddr job_w
+  call thr_parallel_for_w(%pool, %f, %ctx, %n)
+  call counts_ok(%st, %ctx, %n, %code)
+  %hp: ptr = ptradd.ptr %ctx, 1024:i64
+  br sum(0:i64, 0:i64)
+sum(%k: i64, %s: i64):
+  %more: bool = lt.i64 %k, 64:i64
+  br %more, add, fin
+add:
+  %ko: i64 = shl.i64 %k, 3:i64
+  %p: ptr = ptradd.ptr %hp, %ko
+  %v: i64 = load.i64 %p
+  %s1: i64 = add.i64 %s, %v
+  %k1: i64 = add.i64 %k, 1:i64
+  br sum(%k1, %s1)
+fin:
+  %c2: i64 = add.i64 %code, 2:i64
+  call t_eq(%st, %s, %n, %c2)
+  %bad: i64 = load.i64 %ctx
+  %c3: i64 = add.i64 %code, 3:i64
+  call t_eq(%st, %bad, 0:i64, %c3)
+  ret
+}
+
+fn main() -> i64 {
+entry:
+  %st: ptr = alloca 8:i64
+  store.i64 %st, 0:i64
+  %nc: i64 = call thr_ncpu()
+  %ncok: bool = ge.i64 %nc, 1:i64
+  call t_true(%st, %ncok, 1:i64)
+  %w: ptr = call w_new(1:i64, 64:i64)
+  call w_i64(%w, %nc)
+  call w_char(%w, 10:i64)
+  %fl: i64 = call w_flush(%w)
+  %pool: ptr = call thr_pool_new(3:i64)
+  %m: i64 = syscall 9:i64, 0:i64, 1048576:i64, 3:i64, 34:i64, -1:i64, 0:i64
+  %ctx: ptr = inttoptr.ptr %m
+  %ntp: ptr = ptradd.ptr %ctx, 8:i64
+  store.i64 %ntp, 3:i64
+  call run_w(%st, %pool, %ctx, 0:i64, 10:i64)
+  call run_w(%st, %pool, %ctx, 1:i64, 20:i64)
+  call run_w(%st, %pool, %ctx, 2:i64, 30:i64)
+  call run_w(%st, %pool, %ctx, 7:i64, 40:i64)
+  call run_w(%st, %pool, %ctx, 1000:i64, 50:i64)
+  call run_w(%st, %pool, %ctx, 100000:i64, 60:i64)
+  call reset(%ctx, 1000:i64)
+  %f2: ptr = fnaddr job2
+  call thr_parallel_for(%pool, %f2, %ctx, 1000:i64)
+  call counts_ok(%st, %ctx, 1000:i64, 70:i64)
+  call run_w(%st, %pool, %ctx, 5000:i64, 80:i64)
+  call reset(%ctx, 3:i64)
+  call thr_parallel_for(%pool, %f2, %ctx, 3:i64)
+  call counts_ok(%st, %ctx, 3:i64, 90:i64)
+  call thr_pool_join(%pool)
+  %r: i64 = load.i64 %st
+  ret %r
+}

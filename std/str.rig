@@ -362,3 +362,133 @@ nodig:
   store.i64 %outpos, -1:i64
   ret 0:i64
 }
+
+fn str_rfind_byte(%p: ptr, %n: i64, %byte: i64) -> i64
+  effects [pure, no_alloc, leaf]
+{
+entry:
+  %b: i64 = and.i64 %byte, 255:i64
+  %bv: u8x32 = splat.u8x32 %b
+  br vloop(%n)
+vloop(%e: i64):
+  %s: i64 = sub.i64 %e, 32:i64
+  %fits: bool = ge.i64 %s, 0:i64
+  br %fits, vchk, rest(%e)
+vchk:
+  %vq: ptr = ptradd.ptr %p, %s
+  %v: u8x32 = loadu.u8x32 %vq
+  %ve: u8x32 = eq.u8x32 %v, %bv
+  %m: i64 = movemask.i64 %ve
+  %vhit: bool = ne.i64 %m, 0:i64
+  br %vhit, vfound, vloop(%s)
+vfound:
+  %vz: i64 = lzcnt.i64 %m
+  %vk: i64 = sub.i64 63:i64, %vz
+  %vat: i64 = add.i64 %s, %vk
+  ret %vat
+rest(%r: i64):
+  %left: bool = gt.i64 %r, 0:i64
+  br %left, rest2, none
+rest2:
+  %big: bool = ge.i64 %n, 32:i64
+  br %big, first32, loop(%r)
+first32:
+  %fv: u8x32 = loadu.u8x32 %p
+  %fe: u8x32 = eq.u8x32 %fv, %bv
+  %fm: i64 = movemask.i64 %fe
+  %bit: i64 = shl.i64 1:i64, %r
+  %keep: i64 = sub.i64 %bit, 1:i64
+  %fm2: i64 = and.i64 %fm, %keep
+  %fhit: bool = ne.i64 %fm2, 0:i64
+  br %fhit, ffound, none
+ffound:
+  %fz: i64 = lzcnt.i64 %fm2
+  %fat: i64 = sub.i64 63:i64, %fz
+  ret %fat
+loop(%j: i64):
+  %more: bool = gt.i64 %j, 0:i64
+  br %more, chk, none
+chk:
+  %j1: i64 = sub.i64 %j, 1:i64
+  %q: ptr = ptradd.ptr %p, %j1
+  %c: i64 = load8.i64 %q
+  %hit: bool = eq.i64 %c, %b
+  br %hit, found(%j1), loop(%j1)
+found(%at: i64):
+  ret %at
+none:
+  ret -1:i64
+}
+
+fn cstr_cmp(%a: ptr, %b: ptr) -> i64
+  effects [pure, no_alloc, leaf]
+{
+entry:
+  br loop(0:i64)
+loop(%i: i64):
+  %pa: ptr = ptradd.ptr %a, %i
+  %pb: ptr = ptradd.ptr %b, %i
+  %ca: i64 = load8.i64 %pa
+  %cb: i64 = load8.i64 %pb
+  %d: i64 = sub.i64 %ca, %cb
+  %ne: bool = ne.i64 %d, 0:i64
+  br %ne, diff, same
+same:
+  %end: bool = eq.i64 %ca, 0:i64
+  %i1: i64 = add.i64 %i, 1:i64
+  br %end, eq, loop(%i1)
+diff:
+  ret %d
+eq:
+  ret 0:i64
+}
+
+fn parse_i64_cstr(%s: ptr, %out: ptr) -> bool
+  effects [no_syscall, no_alloc, leaf]
+{
+entry:
+  %c0: i64 = load8.i64 %s
+  %neg: bool = eq.i64 %c0, 45:i64
+  %start: i64 = zext.i64 %neg
+  br digits(%start, 0:i64)
+digits(%i: i64, %v: i64):
+  %q: ptr = ptradd.ptr %s, %i
+  %c: i64 = load8.i64 %q
+  %end: bool = eq.i64 %c, 0:i64
+  br %end, fin, dg
+dg:
+  %d: i64 = sub.i64 %c, 48:i64
+  %lo: bool = ge.i64 %d, 0:i64
+  %hi: bool = le.i64 %d, 9:i64
+  %isd: bool = and.bool %lo, %hi
+  br %isd, acc, no
+acc:
+  %small: bool = lt.i64 %v, -922337203685477580:i64
+  br %small, no, acc2
+acc2:
+  %v10: i64 = mul.i64 %v, 10:i64
+  %lim: i64 = add.i64 -9223372036854775808:i64, %d
+  %under: bool = lt.i64 %v10, %lim
+  br %under, no, acc3
+acc3:
+  %v2: i64 = sub.i64 %v10, %d
+  %i1: i64 = add.i64 %i, 1:i64
+  br digits(%i1, %v2)
+fin:
+  %empty: bool = eq.i64 %i, %start
+  br %empty, no, sign
+sign:
+  br %neg, putneg, pos
+putneg:
+  store.i64 %out, %v
+  ret 1:bool
+pos:
+  %ismin: bool = eq.i64 %v, -9223372036854775808:i64
+  br %ismin, no, putpos
+putpos:
+  %nv: i64 = sub.i64 0:i64, %v
+  store.i64 %out, %nv
+  ret 1:bool
+no:
+  ret 0:bool
+}

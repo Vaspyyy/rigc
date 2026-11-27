@@ -1,6 +1,7 @@
 import "std/mem.rig"
 import "lib/t.rig"
 import "lib/simd.rig"
+import "std/thread.rig"
 
 fn fill(%p: ptr, %n: i64, %seed: i64) -> void {
 entry:
@@ -213,6 +214,233 @@ entry:
   ret %ret
 }
 
+fn c_cnt(%buf: ptr, %a: i64, %n: i64, %k: i64) -> i64 {
+entry:
+  %rs: ptr = alloca 8:i64
+  %s1: i64 = mul.i64 %a, 1000003:i64
+  %s2: i64 = mul.i64 %n, 1009:i64
+  %s3: i64 = add.i64 %s1, %s2
+  %s4: i64 = add.i64 %s3, %k
+  store.i64 %rs, %s4
+  call g_rfill(%buf, 300:i64, %rs, 3:i64)
+  %p: ptr = ptradd.ptr %buf, %a
+  %k1: bool = eq.i64 %k, 1:i64
+  br %k1, hi, k2
+hi:
+  call flip(%buf, 300:i64)
+  br run(0x1e1:i64, 0xe1:i64)
+k2:
+  %isk2: bool = eq.i64 %k, 2:i64
+  br %isk2, all, run(0x161:i64, 97:i64)
+all:
+  call g_fill(%p, %n, 0xff:i64)
+  br run(0x1ff:i64, 0xff:i64)
+run(%arg: i64, %b: i64):
+  %r: i64 = call mem_count_byte(%p, %n, %arg)
+  %w: i64 = call count_byte(%p, %n, %b)
+  %b1: bool = ne.i64 %r, %w
+  %allk: bool = eq.i64 %k, 2:i64
+  %b2a: bool = ne.i64 %r, %n
+  %b2: bool = and.bool %allk, %b2a
+  %bad: bool = or.bool %b1, %b2
+  %ret: i64 = zext.i64 %bad
+  ret %ret
+}
+
+fn flip(%p: ptr, %n: i64) -> void {
+entry:
+  br loop(0:i64)
+loop(%i: i64):
+  %more: bool = lt.i64 %i, %n
+  br %more, body, done
+body:
+  %q: ptr = ptradd.ptr %p, %i
+  %v: i64 = load8.i64 %q
+  %x: i64 = xor.i64 %v, 0x80:i64
+  store8.i64 %q, %x
+  %i1: i64 = add.i64 %i, 1:i64
+  br loop(%i1)
+done:
+  ret
+}
+
+fn c_gcnt(%g: ptr, %n: i64, %u: i64, %u2: i64) -> i64 {
+entry:
+  %o: i64 = sub.i64 4096:i64, %n
+  %p1: ptr = ptradd.ptr %g, %o
+  call g_pat(%p1, %n, 7:i64, 1:i64)
+  %r1: i64 = call mem_count_byte(%p1, %n, 8:i64)
+  %w1: i64 = call count_byte(%p1, %n, 8:i64)
+  %p2: ptr = ptradd.ptr %g, 8192:i64
+  call g_pat(%p2, %n, 5:i64, 3:i64)
+  %r2: i64 = call mem_count_byte(%p2, %n, 3:i64)
+  %w2: i64 = call count_byte(%p2, %n, 3:i64)
+  %b1: bool = ne.i64 %r1, %w1
+  %b2: bool = ne.i64 %r2, %w2
+  %b: bool = or.bool %b1, %b2
+  %ret: i64 = zext.i64 %b
+  ret %ret
+}
+
+fn ja_fixed(%ctx: ptr, %i: i64) -> void {
+entry:
+  %a: ptr = load.ptr %ctx
+  %pp: ptr = ptradd.ptr %ctx, 8:i64
+  %ptrs: ptr = load.ptr %pp
+  %m: i64 = rem.i64 %i, 13:i64
+  %m1: i64 = add.i64 %m, 1:i64
+  %sz: i64 = shl.i64 %m1, 3:i64
+  %p: ptr = call mem_alloc_atomic(%a, %sz, 8:i64)
+  %io: i64 = shl.i64 %i, 3:i64
+  %slot: ptr = ptradd.ptr %ptrs, %io
+  store.ptr %slot, %p
+  ret
+}
+
+fn ja_mixed(%ctx: ptr, %i: i64) -> void {
+entry:
+  %a: ptr = load.ptr %ctx
+  %pp: ptr = ptradd.ptr %ctx, 8:i64
+  %ptrs: ptr = load.ptr %pp
+  %sz: i64 = rem.i64 %i, 50:i64
+  %sh: i64 = rem.i64 %i, 7:i64
+  %al: i64 = shl.i64 1:i64, %sh
+  %p: ptr = call mem_alloc_atomic(%a, %sz, %al)
+  %io: i64 = shl.i64 %i, 3:i64
+  %slot: ptr = ptradd.ptr %ptrs, %io
+  store.ptr %slot, %p
+  ret
+}
+
+fn ja_full(%ctx: ptr, %i: i64) -> void {
+entry:
+  %a: ptr = load.ptr %ctx
+  %cp: ptr = ptradd.ptr %ctx, 16:i64
+  %p: ptr = call mem_alloc_atomic(%a, 8:i64, 8:i64)
+  %nul: bool = eq.ptr %p, 0:ptr
+  br %nul, done, got
+got:
+  %o: i64 = atomic_add.i64 %cp, 1:i64
+  store.i64 %p, %i
+  br done
+done:
+  ret
+}
+
+fn mark(%cov: ptr, %base: i64, %p: ptr, %n: i64) -> bool {
+entry:
+  %pi: i64 = ptrtoint.i64 %p
+  %off: i64 = sub.i64 %pi, %base
+  %q: ptr = ptradd.ptr %cov, %off
+  br loop(0:i64)
+loop(%i: i64):
+  %more: bool = lt.i64 %i, %n
+  br %more, body, yes
+body:
+  %r: ptr = ptradd.ptr %q, %i
+  %v: i64 = load8.i64 %r
+  %free: bool = eq.i64 %v, 0:i64
+  store8.i64 %r, 1:i64
+  %i1: i64 = add.i64 %i, 1:i64
+  br %free, loop(%i1), no
+yes:
+  ret 1:bool
+no:
+  ret 0:bool
+}
+
+fn verify(%st: ptr, %ctx: ptr, %n: i64, %mixed: bool, %code: i64) -> i64 {
+entry:
+  %a: ptr = load.ptr %ctx
+  %pp: ptr = ptradd.ptr %ctx, 8:i64
+  %ptrs: ptr = load.ptr %pp
+  %cp: ptr = ptradd.ptr %ctx, 24:i64
+  %cov: ptr = load.ptr %cp
+  %base: i64 = ptrtoint.i64 %a
+  %lo: i64 = add.i64 %base, 64:i64
+  %ep: ptr = ptradd.ptr %a, 8:i64
+  %endv: i64 = load.i64 %ep
+  call mem_set(%cov, 0:i64, 4194304:i64)
+  br loop(0:i64, 0:i64)
+loop(%i: i64, %sum: i64):
+  %more: bool = lt.i64 %i, %n
+  br %more, body, fin
+body:
+  %io: i64 = shl.i64 %i, 3:i64
+  %slot: ptr = ptradd.ptr %ptrs, %io
+  %p: ptr = load.ptr %slot
+  %pv: i64 = ptrtoint.i64 %p
+  %m13: i64 = rem.i64 %i, 13:i64
+  %m1: i64 = add.i64 %m13, 1:i64
+  %fsz: i64 = shl.i64 %m1, 3:i64
+  %msz: i64 = rem.i64 %i, 50:i64
+  %sz: i64 = select.i64 %mixed, %msz, %fsz
+  %sh: i64 = rem.i64 %i, 7:i64
+  %mal: i64 = shl.i64 1:i64, %sh
+  %al: i64 = select.i64 %mixed, %mal, 8:i64
+  %am1: i64 = sub.i64 %al, 1:i64
+  %mis: i64 = and.i64 %pv, %am1
+  %aok: bool = eq.i64 %mis, 0:i64
+  %inlo: bool = ge.i64 %pv, %lo
+  %pe: i64 = add.i64 %pv, %sz
+  %inhi: bool = le.i64 %pe, %endv
+  %k1: bool = and.bool %aok, %inlo
+  %k2: bool = and.bool %k1, %inhi
+  br %k2, cov, bad
+cov:
+  %free: bool = call mark(%cov, %base, %p, %sz)
+  %s1: i64 = add.i64 %sum, %sz
+  %i1: i64 = add.i64 %i, 1:i64
+  br %free, loop(%i1, %s1), bad
+bad:
+  call t_fail(%st, %code, %i)
+  ret 0:i64
+fin:
+  ret %sum
+}
+
+fn conc(%st: ptr) -> void {
+entry:
+  %pool: ptr = call thr_pool_new(4:i64)
+  %ctx: ptr = alloca 64:i64
+  %a: ptr = call mem_arena_new(4194304:i64)
+  store.ptr %ctx, %a
+  %ptrs: ptr = call g_scratch(1048576:i64)
+  %pp: ptr = ptradd.ptr %ctx, 8:i64
+  store.ptr %pp, %ptrs
+  %cnt: ptr = ptradd.ptr %ctx, 16:i64
+  store.i64 %cnt, 0:i64
+  %cov: ptr = call g_scratch(4194304:i64)
+  %cp: ptr = ptradd.ptr %ctx, 24:i64
+  store.ptr %cp, %cov
+  %ff: ptr = fnaddr ja_fixed
+  call thr_parallel_for(%pool, %ff, %ctx, 20000:i64)
+  %sum: i64 = call verify(%st, %ctx, 20000:i64, 0:bool, 40:i64)
+  %ai: i64 = ptrtoint.i64 %a
+  %next: i64 = load.i64 %a
+  %used: i64 = sub.i64 %next, %ai
+  %used2: i64 = sub.i64 %used, 64:i64
+  call t_eq(%st, %used2, %sum, 41:i64)
+  call t_eq(%st, %sum, 1119832:i64, 42:i64)
+  call mem_reset(%a)
+  %fm: ptr = fnaddr ja_mixed
+  call thr_parallel_for(%pool, %fm, %ctx, 30000:i64)
+  %sum2: i64 = call verify(%st, %ctx, 30000:i64, 1:bool, 43:i64)
+  call t_eq(%st, %sum2, 735000:i64, 44:i64)
+  %small: ptr = call mem_arena_new(8064:i64)
+  store.ptr %ctx, %small
+  %fu: ptr = fnaddr ja_full
+  call thr_parallel_for(%pool, %fu, %ctx, 3000:i64)
+  %c: i64 = load.i64 %cnt
+  call t_eq(%st, %c, 1000:i64, 45:i64)
+  %sn: i64 = load.i64 %small
+  %si: i64 = ptrtoint.i64 %small
+  %sd: i64 = sub.i64 %sn, %si
+  call t_eq(%st, %sd, 8064:i64, 46:i64)
+  call thr_pool_join(%pool)
+  ret
+}
+
 fn main() -> i64 {
 entry:
   %st: ptr = alloca 8:i64
@@ -350,6 +578,42 @@ entry:
   %fgc: ptr = fnaddr c_gcopy
   %x7: i64 = call drive(%fgc, %g, 101:i64, 1:i64, 1:i64)
   call t_eq(%st, %x7, 0:i64, 37:i64)
+  %aa: ptr = call mem_arena_new(1048576:i64)
+  %aai: i64 = ptrtoint.i64 %aa
+  %q1: ptr = call mem_alloc_atomic(%aa, 10:i64, 1:i64)
+  %q1i: i64 = ptrtoint.i64 %q1
+  %e1d: i64 = sub.i64 %q1i, %aai
+  call t_eq(%st, %e1d, 64:i64, 50:i64)
+  %q2: ptr = call mem_alloc_atomic(%aa, 8:i64, 64:i64)
+  %q2i: i64 = ptrtoint.i64 %q2
+  %e2d: i64 = sub.i64 %q2i, %aai
+  call t_eq(%st, %e2d, 128:i64, 51:i64)
+  %q3: ptr = call mem_alloc_atomic(%aa, 2097152:i64, 1:i64)
+  %q3i: i64 = ptrtoint.i64 %q3
+  call t_eq(%st, %q3i, 0:i64, 52:i64)
+  %q4: ptr = call mem_alloc_atomic(%aa, 1048440:i64, 8:i64)
+  %q4i: i64 = ptrtoint.i64 %q4
+  %e4d: i64 = sub.i64 %q4i, %aai
+  call t_eq(%st, %e4d, 136:i64, 53:i64)
+  %q5: ptr = call mem_alloc_atomic(%aa, 1:i64, 1:i64)
+  %q5i: i64 = ptrtoint.i64 %q5
+  call t_eq(%st, %q5i, 0:i64, 54:i64)
+  %q6: ptr = call mem_alloc_atomic(%aa, 0:i64, 1:i64)
+  %q6i: i64 = ptrtoint.i64 %q6
+  %e6d: i64 = sub.i64 %q6i, %aai
+  call t_eq(%st, %e6d, 1048576:i64, 55:i64)
+  %q7: ptr = call mem_alloc(%aa, 0:i64, 1:i64)
+  %q7i: i64 = ptrtoint.i64 %q7
+  call t_eq(%st, %q7i, %q6i, 56:i64)
+  call conc(%st)
+  %c9: i64 = call mem_count_byte(%sb, 0:i64, 0:i64)
+  call t_eq(%st, %c9, 0:i64, 57:i64)
+  %fcn: ptr = fnaddr c_cnt
+  %x8: i64 = call drive(%fcn, %sb, 32:i64, 101:i64, 3:i64)
+  call t_eq(%st, %x8, 0:i64, 58:i64)
+  %fgn: ptr = fnaddr c_gcnt
+  %x9: i64 = call drive(%fgn, %g, 101:i64, 1:i64, 1:i64)
+  call t_eq(%st, %x9, 0:i64, 59:i64)
   %r: i64 = load.i64 %st
   ret %r
 }

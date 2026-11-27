@@ -1,0 +1,205 @@
+import "std/sort.rig"
+import "lib/t.rig"
+import "lib/simd.rig"
+
+fn cmp_key(%a: ptr, %b: ptr) -> i64 {
+entry:
+  %ka: i64 = load.i64 %a
+  %kb: i64 = load.i64 %b
+  %d: i64 = sub.i64 %ka, %kb
+  ret %d
+}
+
+fn key_of(%kind: i64, %i: i64, %n: i64, %rs: ptr) -> i64 {
+entry:
+  %x: i64 = call g_rnd(%rs)
+  %r10: i64 = rem.i64 %x, 10:i64
+  %rbig: i64 = rem.i64 %x, 1000000:i64
+  %rev: i64 = sub.i64 %n, %i
+  %i3: i64 = div.i64 %i, 3:i64
+  %rev3: i64 = div.i64 %rev, 3:i64
+  %k1: bool = eq.i64 %kind, 1:i64
+  %k2: bool = eq.i64 %kind, 2:i64
+  %k3: bool = eq.i64 %kind, 3:i64
+  %k4: bool = eq.i64 %kind, 4:i64
+  %k5: bool = eq.i64 %kind, 5:i64
+  %k6: bool = eq.i64 %kind, 6:i64
+  %v1: i64 = select.i64 %k1, %i, %r10
+  %v2: i64 = select.i64 %k2, %rev, %v1
+  %v3: i64 = select.i64 %k3, 7:i64, %v2
+  %v4: i64 = select.i64 %k4, %rbig, %v3
+  %v5: i64 = select.i64 %k5, %i3, %v4
+  %v6: i64 = select.i64 %k6, %rev3, %v5
+  ret %v6
+}
+
+fn c_sort(%ctx: ptr, %n: i64, %kind: i64, %u: i64) -> i64 {
+entry:
+  %recs: ptr = load.ptr %ctx
+  %ap: ptr = ptradd.ptr %ctx, 8:i64
+  %arr: ptr = load.ptr %ap
+  %sp: ptr = ptradd.ptr %ctx, 16:i64
+  %scr: ptr = load.ptr %sp
+  %seenp: ptr = ptradd.ptr %ctx, 24:i64
+  %seen: ptr = load.ptr %seenp
+  %rs: ptr = alloca 8:i64
+  %s0: i64 = mul.i64 %n, 7919:i64
+  %s1: i64 = add.i64 %s0, %kind
+  store.i64 %rs, %s1
+  call g_fill(%seen, %n, 0:i64)
+  br fill(0:i64)
+fill(%i: i64):
+  %more: bool = lt.i64 %i, %n
+  br %more, fb, sort
+fb:
+  %ro: i64 = shl.i64 %i, 4:i64
+  %r: ptr = ptradd.ptr %recs, %ro
+  %k: i64 = call key_of(%kind, %i, %n, %rs)
+  store.i64 %r, %k
+  %r8: ptr = ptradd.ptr %r, 8:i64
+  store.i64 %r8, %i
+  %io: i64 = shl.i64 %i, 3:i64
+  %slot: ptr = ptradd.ptr %arr, %io
+  store.ptr %slot, %r
+  %i1: i64 = add.i64 %i, 1:i64
+  br fill(%i1)
+sort:
+  %f: ptr = fnaddr cmp_key
+  call sort_ptrs(%arr, %n, %f, %scr)
+  br chk(0:i64, -1:i64, -1:i64)
+chk(%j: i64, %pk: i64, %ps: i64):
+  %jm: bool = lt.i64 %j, %n
+  br %jm, cb, ok
+cb:
+  %jo: i64 = shl.i64 %j, 3:i64
+  %jp: ptr = ptradd.ptr %arr, %jo
+  %e: ptr = load.ptr %jp
+  %ek: i64 = load.i64 %e
+  %e8: ptr = ptradd.ptr %e, 8:i64
+  %es: i64 = load.i64 %e8
+  %lo: bool = ge.i64 %es, 0:i64
+  %hi: bool = lt.i64 %es, %n
+  %inr: bool = and.bool %lo, %hi
+  br %inr, cb2, bad
+cb2:
+  %eo: i64 = shl.i64 %es, 4:i64
+  %want: ptr = ptradd.ptr %recs, %eo
+  %same: bool = eq.ptr %want, %e
+  %smp: ptr = ptradd.ptr %seen, %es
+  %sm: i64 = load8.i64 %smp
+  %fresh: bool = eq.i64 %sm, 0:i64
+  store8.i64 %smp, 1:i64
+  %up: bool = gt.i64 %ek, %pk
+  %eqk: bool = eq.i64 %ek, %pk
+  %stab: bool = gt.i64 %es, %ps
+  %eqok: bool = and.bool %eqk, %stab
+  %ord: bool = or.bool %up, %eqok
+  %g1: bool = and.bool %same, %fresh
+  %good: bool = and.bool %g1, %ord
+  %j1: i64 = add.i64 %j, 1:i64
+  br %good, chk(%j1, %ek, %es), bad
+bad:
+  %b1: i64 = add.i64 %j, 1:i64
+  ret %b1
+ok:
+  ret 0:i64
+}
+
+fn big(%st: ptr, %ctx: ptr, %n: i64, %code: i64) -> void {
+entry:
+  br loop(0:i64)
+loop(%k: i64):
+  %more: bool = lt.i64 %k, 7:i64
+  br %more, one, done
+one:
+  %r: i64 = call c_sort(%ctx, %n, %k, 0:i64)
+  %c: i64 = add.i64 %code, %k
+  call t_eq(%st, %r, 0:i64, %c)
+  %k1: i64 = add.i64 %k, 1:i64
+  br loop(%k1)
+done:
+  ret
+}
+
+fn at_is(%st: ptr, %arr: ptr, %i: i64, %want: ptr, %code: i64) -> void {
+entry:
+  %io: i64 = shl.i64 %i, 3:i64
+  %p: ptr = ptradd.ptr %arr, %io
+  %v: ptr = load.ptr %p
+  %vi: i64 = ptrtoint.i64 %v
+  %wi: i64 = ptrtoint.i64 %want
+  %d: i64 = sub.i64 %vi, %wi
+  call t_eq(%st, %d, 0:i64, %code)
+  ret
+}
+
+fn main() -> i64 {
+entry:
+  %st: ptr = alloca 8:i64
+  store.i64 %st, 0:i64
+  %ctx: ptr = alloca 64:i64
+  %recs: ptr = call g_scratch(65536:i64)
+  %arr: ptr = call g_scratch(32768:i64)
+  %scr: ptr = call g_scratch(32768:i64)
+  %seen: ptr = call g_scratch(4096:i64)
+  store.ptr %ctx, %recs
+  %c8: ptr = ptradd.ptr %ctx, 8:i64
+  store.ptr %c8, %arr
+  %c16: ptr = ptradd.ptr %ctx, 16:i64
+  store.ptr %c16, %scr
+  %c24: ptr = ptradd.ptr %ctx, 24:i64
+  store.ptr %c24, %seen
+  %fs: ptr = fnaddr c_sort
+  %x1: i64 = call drive(%fs, %ctx, 41:i64, 7:i64, 1:i64)
+  call t_eq(%st, %x1, 0:i64, 1:i64)
+  call big(%st, %ctx, 100:i64, 10:i64)
+  call big(%st, %ctx, 257:i64, 20:i64)
+  call big(%st, %ctx, 1000:i64, 30:i64)
+  call big(%st, %ctx, 4096:i64, 40:i64)
+  %sb: ptr = str "b\0"
+  %sa: ptr = str "a\0x"
+  %sab: ptr = str "ab\0"
+  %se: ptr = str "\0"
+  %s80: ptr = str "a\x80\0"
+  %s7f: ptr = str "a\x7f\0"
+  %sb2: ptr = str "b\0y"
+  %sa2: ptr = str "a\0y"
+  store.ptr %arr, %sb
+  %a1: ptr = ptradd.ptr %arr, 8:i64
+  store.ptr %a1, %sa
+  %a2: ptr = ptradd.ptr %arr, 16:i64
+  store.ptr %a2, %sab
+  %a3: ptr = ptradd.ptr %arr, 24:i64
+  store.ptr %a3, %se
+  %a4: ptr = ptradd.ptr %arr, 32:i64
+  store.ptr %a4, %s80
+  %a5: ptr = ptradd.ptr %arr, 40:i64
+  store.ptr %a5, %s7f
+  %a6: ptr = ptradd.ptr %arr, 48:i64
+  store.ptr %a6, %sb2
+  %a7: ptr = ptradd.ptr %arr, 56:i64
+  store.ptr %a7, %sa2
+  call sort_cstrs(%arr, 8:i64, %scr)
+  call at_is(%st, %arr, 0:i64, %se, 50:i64)
+  call at_is(%st, %arr, 1:i64, %sa, 51:i64)
+  call at_is(%st, %arr, 2:i64, %sa2, 52:i64)
+  call at_is(%st, %arr, 3:i64, %sab, 53:i64)
+  call at_is(%st, %arr, 4:i64, %s7f, 54:i64)
+  call at_is(%st, %arr, 5:i64, %s80, 55:i64)
+  call at_is(%st, %arr, 6:i64, %sb, 56:i64)
+  call at_is(%st, %arr, 7:i64, %sb2, 57:i64)
+  call sort_cstrs(%arr, 1:i64, %scr)
+  call at_is(%st, %arr, 0:i64, %se, 58:i64)
+  call sort_cstrs(%arr, 0:i64, %scr)
+  call at_is(%st, %arr, 1:i64, %sa, 59:i64)
+  store.ptr %arr, %sb
+  store.ptr %a1, %sa
+  call sort_cstrs(%arr, 1:i64, %scr)
+  call at_is(%st, %arr, 0:i64, %sb, 60:i64)
+  call at_is(%st, %arr, 1:i64, %sa, 61:i64)
+  call sort_cstrs(%arr, 2:i64, %scr)
+  call at_is(%st, %arr, 0:i64, %sa, 62:i64)
+  call at_is(%st, %arr, 1:i64, %sb, 63:i64)
+  %r: i64 = load.i64 %st
+  ret %r
+}

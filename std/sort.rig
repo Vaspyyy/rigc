@@ -1,0 +1,115 @@
+import "std/mem.rig"
+import "std/str.rig"
+
+fn sort_merge(%src: ptr, %dst: ptr, %lo: i64, %mid: i64, %hi: i64, %cmp: ptr) -> void {
+entry:
+  %two: bool = lt.i64 %mid, %hi
+  br %two, probe, loop(%lo, %mid, %lo)
+probe:
+  %mo: i64 = shl.i64 %mid, 3:i64
+  %pb: ptr = ptradd.ptr %src, %mo
+  %pa: ptr = ptradd.ptr %pb, -8:i64
+  %xa: ptr = load.ptr %pa
+  %xb: ptr = load.ptr %pb
+  %pc: i64 = icall %cmp(%xa, %xb)
+  %inorder: bool = le.i64 %pc, 0:i64
+  br %inorder, whole, loop(%lo, %mid, %lo)
+whole:
+  %lb: i64 = shl.i64 %lo, 3:i64
+  %ws: ptr = ptradd.ptr %src, %lb
+  %wd: ptr = ptradd.ptr %dst, %lb
+  %span: i64 = sub.i64 %hi, %lo
+  %sb: i64 = shl.i64 %span, 3:i64
+  call mem_copy(%wd, %ws, %sb)
+  ret
+loop(%i: i64, %j: i64, %k: i64):
+  %iok: bool = lt.i64 %i, %mid
+  br %iok, chkj, restj
+chkj:
+  %jok: bool = lt.i64 %j, %hi
+  br %jok, cmp, resti
+cmp:
+  %io: i64 = shl.i64 %i, 3:i64
+  %jo: i64 = shl.i64 %j, 3:i64
+  %pi: ptr = ptradd.ptr %src, %io
+  %pj: ptr = ptradd.ptr %src, %jo
+  %x: ptr = load.ptr %pi
+  %y: ptr = load.ptr %pj
+  %c: i64 = icall %cmp(%x, %y)
+  %ko: i64 = shl.i64 %k, 3:i64
+  %pk: ptr = ptradd.ptr %dst, %ko
+  %k1: i64 = add.i64 %k, 1:i64
+  %le: bool = le.i64 %c, 0:i64
+  br %le, takei, takej
+takei:
+  store.ptr %pk, %x
+  %i1: i64 = add.i64 %i, 1:i64
+  br loop(%i1, %j, %k1)
+takej:
+  store.ptr %pk, %y
+  %j1: i64 = add.i64 %j, 1:i64
+  br loop(%i, %j1, %k1)
+resti:
+  %ri: i64 = shl.i64 %i, 3:i64
+  %rs: ptr = ptradd.ptr %src, %ri
+  %rk: i64 = shl.i64 %k, 3:i64
+  %rd: ptr = ptradd.ptr %dst, %rk
+  %rn: i64 = sub.i64 %mid, %i
+  %rb: i64 = shl.i64 %rn, 3:i64
+  call mem_copy(%rd, %rs, %rb)
+  ret
+restj:
+  %qj: i64 = shl.i64 %j, 3:i64
+  %qs: ptr = ptradd.ptr %src, %qj
+  %qk: i64 = shl.i64 %k, 3:i64
+  %qd: ptr = ptradd.ptr %dst, %qk
+  %qn: i64 = sub.i64 %hi, %j
+  %qb: i64 = shl.i64 %qn, 3:i64
+  call mem_copy(%qd, %qs, %qb)
+  ret
+}
+
+fn sort_ptrs(%arr: ptr, %n: i64, %cmp: ptr, %scratch: ptr) -> void
+  require {
+    %nn: bool = ge.i64 %n, 0:i64
+    check %nn
+  }
+{
+entry:
+  br pass(1:i64, %arr, %scratch)
+pass(%wd: i64, %src: ptr, %dst: ptr):
+  %more: bool = lt.i64 %wd, %n
+  br %more, run(0:i64), done(%src)
+run(%lo: i64):
+  %rm: bool = lt.i64 %lo, %n
+  br %rm, merge, next
+merge:
+  %m0: i64 = add.i64 %lo, %wd
+  %mbig: bool = gt.i64 %m0, %n
+  %mid: i64 = select.i64 %mbig, %n, %m0
+  %w2: i64 = shl.i64 %wd, 1:i64
+  %h0: i64 = add.i64 %lo, %w2
+  %hbig: bool = gt.i64 %h0, %n
+  %hi: i64 = select.i64 %hbig, %n, %h0
+  call sort_merge(%src, %dst, %lo, %mid, %hi, %cmp)
+  br run(%hi)
+next:
+  %wd2: i64 = shl.i64 %wd, 1:i64
+  br pass(%wd2, %dst, %src)
+done(%fin: ptr):
+  %same: bool = eq.ptr %fin, %arr
+  br %same, out, cp
+cp:
+  %bytes: i64 = shl.i64 %n, 3:i64
+  call mem_copy(%arr, %fin, %bytes)
+  ret
+out:
+  ret
+}
+
+fn sort_cstrs(%arr: ptr, %n: i64, %scratch: ptr) -> void {
+entry:
+  %f: ptr = fnaddr cstr_cmp
+  call sort_ptrs(%arr, %n, %f, %scratch)
+  ret
+}

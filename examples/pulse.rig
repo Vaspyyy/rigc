@@ -1,44 +1,6 @@
 import "std/term.rig"
 import "std/time.rig"
-
-fn pulse_arg_i64(%p: ptr) -> i64 {
-entry:
-  %n: i64 = call str_len(%p)
-  %pos: ptr = alloca 8:i64
-  %v: i64 = call parse_i64(%p, %n, %pos)
-  %e: i64 = load.i64 %pos
-  %full: bool = eq.i64 %e, %n
-  %some: bool = gt.i64 %n, 0:i64
-  %ok: bool = and.bool %full, %some
-  %res: i64 = select.i64 %ok, %v, -1:i64
-  ret %res
-}
-
-fn pulse_auxv(%envp: ptr, %type: i64, %dflt: i64) -> i64 {
-entry:
-  br skip(%envp)
-skip(%p: ptr):
-  %e: ptr = load.ptr %p
-  %p1: ptr = ptradd.ptr %p, 8:i64
-  %end: bool = eq.ptr %e, 0:ptr
-  br %end, aux(%p1), skip(%p1)
-aux(%q: ptr):
-  %t: i64 = load.i64 %q
-  %vp: ptr = ptradd.ptr %q, 8:i64
-  %v: i64 = load.i64 %vp
-  %q1: ptr = ptradd.ptr %q, 16:i64
-  %hit: bool = eq.i64 %t, %type
-  br %hit, found, chk
-chk:
-  %null: bool = eq.i64 %t, 0:i64
-  br %null, none, aux(%q1)
-found:
-  %pos: bool = gt.i64 %v, 0:i64
-  %r: i64 = select.i64 %pos, %v, %dflt
-  ret %r
-none:
-  ret %dflt
-}
+import "std/env.rig"
 
 fn pulse_cpu(%smp: ptr, %buf: ptr) -> void {
 entry:
@@ -188,17 +150,12 @@ entry:
 lparen:
   %lp: i64 = call str_find_byte(%buf, %n, 40:i64)
   %lmiss: bool = lt.i64 %lp, 0:i64
-  br %lmiss, no, rscan(%n)
-rscan(%j: i64):
-  %j1: i64 = sub.i64 %j, 1:i64
-  %under: bool = le.i64 %j1, %lp
-  br %under, no, rchk
-rchk:
-  %cp: ptr = ptradd.ptr %buf, %j1
-  %c: i64 = load8.i64 %cp
-  %isr: bool = eq.i64 %c, 41:i64
-  br %isr, comm(%j1), rscan(%j1)
-comm(%rp: i64):
+  br %lmiss, no, rscan
+rscan:
+  %rp: i64 = call str_rfind_byte(%buf, %n, 41:i64)
+  %under: bool = le.i64 %rp, %lp
+  br %under, no, comm
+comm:
   %cs: i64 = add.i64 %lp, 1:i64
   %cl: i64 = sub.i64 %rp, %cs
   %big: bool = gt.i64 %cl, 63:i64
@@ -464,51 +421,6 @@ fin(%cnt: i64):
   ret %cnt
 }
 
-fn pulse_wjstr(%w: ptr, %p: ptr, %n: i64) -> void {
-entry:
-  call w_char(%w, 34:i64)
-  %hex: ptr = str "0123456789abcdef"
-  br loop(0:i64)
-loop(%i: i64):
-  %more: bool = lt.i64 %i, %n
-  br %more, ch, done
-ch:
-  %cp: ptr = ptradd.ptr %p, %i
-  %c: i64 = load8.i64 %cp
-  %i1: i64 = add.i64 %i, 1:i64
-  %q: bool = eq.i64 %c, 34:i64
-  %bs: bool = eq.i64 %c, 92:i64
-  %esc: bool = or.bool %q, %bs
-  br %esc, simple, ctl
-simple:
-  call w_char(%w, 92:i64)
-  call w_char(%w, %c)
-  br loop(%i1)
-ctl:
-  %low: bool = lt.i64 %c, 32:i64
-  %high: bool = ge.i64 %c, 127:i64
-  %odd: bool = or.bool %low, %high
-  br %odd, uni, plain
-uni:
-  %u: ptr = str "\\u00"
-  call w_bytes(%w, %u, 4:i64)
-  %hi: i64 = shr.i64 %c, 4:i64
-  %hp: ptr = ptradd.ptr %hex, %hi
-  %hc: i64 = load8.i64 %hp
-  call w_char(%w, %hc)
-  %lo: i64 = and.i64 %c, 15:i64
-  %lp: ptr = ptradd.ptr %hex, %lo
-  %lc: i64 = load8.i64 %lp
-  call w_char(%w, %lc)
-  br loop(%i1)
-plain:
-  call w_char(%w, %c)
-  br loop(%i1)
-done:
-  call w_char(%w, 34:i64)
-  ret
-}
-
 fn pulse_cpu_pct(%prev: ptr, %cur: ptr) -> f64 {
 entry:
   %t0: i64 = load.i64 %prev
@@ -624,7 +536,7 @@ body:
   %cp: ptr = ptradd.ptr %r, 64:i64
   %clp: ptr = ptradd.ptr %r, 40:i64
   %cl: i64 = load.i64 %clp
-  call pulse_wjstr(%w, %cp, %cl)
+  call w_json_str(%w, %cp, %cl)
   %e3: ptr = str ",\"cpu_pct\":"
   call w_bytes(%w, %e3, 11:i64)
   %pp: f64 = call pulse_proc_pct(%r, %scale)
@@ -641,14 +553,6 @@ body:
 close:
   %s7: ptr = str "]}\n"
   call w_bytes(%w, %s7, 3:i64)
-  ret
-}
-
-fn pulse_eol(%w: ptr) -> void {
-entry:
-  call w_char(%w, 27:i64)
-  %s: ptr = str "[K\n"
-  call w_bytes(%w, %s, 3:i64)
   ret
 }
 
@@ -693,11 +597,14 @@ entry:
   call w_i64(%w, %cn)
   %s5: ptr = str "  (q quits)"
   call w_bytes(%w, %s5, 11:i64)
-  call pulse_eol(%w)
-  call pulse_eol(%w)
+  call w_term_clear_eol(%w)
+  call w_char(%w, 10:i64)
+  call w_term_clear_eol(%w)
+  call w_char(%w, 10:i64)
   %h: ptr = str "    PID S   CPU%    RSS MiB  COMMAND"
   call w_bytes(%w, %h, 36:i64)
-  call pulse_eol(%w)
+  call w_term_clear_eol(%w)
+  call w_char(%w, 10:i64)
   br row(0:i64)
 row(%i: i64):
   %more: bool = lt.i64 %i, %nt
@@ -736,65 +643,12 @@ body:
   %clp: ptr = ptradd.ptr %r, 40:i64
   %cl: i64 = load.i64 %clp
   call w_bytes(%w, %cp, %cl)
-  call pulse_eol(%w)
+  call w_term_clear_eol(%w)
+  call w_char(%w, 10:i64)
   %i1: i64 = add.i64 %i, 1:i64
   br row(%i1)
 done:
-  call w_char(%w, 27:i64)
-  %sj: ptr = str "[J"
-  call w_bytes(%w, %sj, 2:i64)
-  ret
-}
-
-fn pulse_wait(%ms: i64) -> bool {
-entry:
-  %pfd: ptr = alloca 8:i64
-  store32.i64 %pfd, 0:i64
-  %ev: ptr = ptradd.ptr %pfd, 4:i64
-  store32.i64 %ev, 1:i64
-  %r: i64 = syscall 7:i64, %pfd, 1:i64, %ms
-  %rdy: bool = gt.i64 %r, 0:i64
-  br %rdy, rd, no
-rd:
-  %b: ptr = alloca 64:i64
-  %n: i64 = syscall 0:i64, 0:i64, %b, 64:i64
-  %got: bool = gt.i64 %n, 0:i64
-  br %got, scan(0:i64), eof
-eof:
-  %ns: i64 = mul.i64 %ms, 1000000:i64
-  call time_sleep_ns(%ns)
-  ret 0:bool
-scan(%k: i64):
-  %more: bool = lt.i64 %k, %n
-  br %more, chk, no
-chk:
-  %cp: ptr = ptradd.ptr %b, %k
-  %c: i64 = load8.i64 %cp
-  %q: bool = eq.i64 %c, 113:i64
-  %cc: bool = eq.i64 %c, 3:i64
-  %stop: bool = or.bool %q, %cc
-  %k1: i64 = add.i64 %k, 1:i64
-  br %stop, yes, scan(%k1)
-yes:
-  ret 1:bool
-no:
-  ret 0:bool
-}
-
-fn pulse_noisig(%fd: i64) -> void {
-entry:
-  %t: ptr = alloca 64:i64
-  %r: i64 = syscall 16:i64, %fd, 21505:i64, %t
-  %bad: bool = lt.i64 %r, 0:i64
-  br %bad, done, set
-set:
-  %lp: ptr = ptradd.ptr %t, 12:i64
-  %lf: i64 = load32.i64 %lp
-  %lf2: i64 = and.i64 %lf, -2:i64
-  store32.i64 %lp, %lf2
-  %r2: i64 = syscall 16:i64, %fd, 21506:i64, %t
-  br done
-done:
+  call w_term_clear_below(%w)
   ret
 }
 
@@ -805,21 +659,27 @@ entry:
   %buf: ptr = load.ptr %bufp
   %pathp: ptr = ptradd.ptr %ctx, 24:i64
   %path: ptr = load.ptr %pathp
-  %r: i64 = call term_raw(0:i64, %save)
+  %r: i64 = call term_raw_nosig(0:i64, %save)
   %tty: bool = eq.i64 %r, 0:i64
-  br %tty, noisig, go
-noisig:
-  call pulse_noisig(0:i64)
-  br go
-go:
   call w_term_hide_cursor(%w)
   call w_term_clear(%w)
   %f0: i64 = call w_flush(%w)
   call pulse_sample(%a, %buf, %path)
   br loop(%a, %b)
 loop(%prev: ptr, %cur: ptr):
-  %q: bool = call pulse_wait(%ms)
-  br %q, quit, refresh
+  %k: i64 = call term_poll_key(0:i64, %ms)
+  br key(%k)
+key(%kc: i64):
+  %isq: bool = eq.i64 %kc, 113:i64
+  %isc: bool = eq.i64 %kc, 3:i64
+  %q: bool = or.bool %isq, %isc
+  br %q, quit, more
+more:
+  %got: bool = ge.i64 %kc, 0:i64
+  br %got, drain, refresh
+drain:
+  %k2: i64 = call term_poll_key(0:i64, 0:i64)
+  br key(%k2)
 refresh:
   call pulse_sample(%cur, %buf, %path)
   call pulse_screen(%w, %prev, %cur, %ctx)
@@ -861,8 +721,11 @@ t2:
   %both: bool = and.bool %ei, %hv
   br %both, iv, usage
 iv:
-  %n: i64 = call pulse_arg_i64(%v)
-  %okn: bool = gt.i64 %n, 0:i64
+  %num: ptr = alloca 8:i64
+  %pn: bool = call parse_i64_cstr(%v, %num)
+  %n: i64 = load.i64 %num
+  %npos: bool = gt.i64 %n, 0:i64
+  %okn: bool = and.bool %pn, %npos
   br %okn, args(%i2, %once, %n), usage
 usage:
   %u: ptr = str "{\"err\":\"usage\",\"expected\":\"pulse [--once] [--interval MS]\"}\n\0"
@@ -885,8 +748,12 @@ setup:
   %buf: ptr = call mem_alloc(%ar, 8192:i64, 64:i64)
   %path: ptr = call mem_alloc(%ar, 512:i64, 64:i64)
   %ctx: ptr = call mem_alloc(%ar, 256:i64, 64:i64)
-  %clk: i64 = call pulse_auxv(%envp, 17:i64, 100:i64)
-  %pg: i64 = call pulse_auxv(%envp, 6:i64, 4096:i64)
+  %clk0: i64 = call env_auxv(%envp, 17:i64)
+  %clkok: bool = gt.i64 %clk0, 0:i64
+  %clk: i64 = select.i64 %clkok, %clk0, 100:i64
+  %pg0: i64 = call env_auxv(%envp, 6:i64)
+  %pgok: bool = gt.i64 %pg0, 0:i64
+  %pg: i64 = select.i64 %pgok, %pg0, 4096:i64
   store.i64 %ctx, %clk
   %c8: ptr = ptradd.ptr %ctx, 8:i64
   store.i64 %c8, %pg

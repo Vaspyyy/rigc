@@ -26,6 +26,7 @@ entry:
   %np: ptr = ptradd.ptr %pool, 16:i64
   %ctxp: ptr = ptradd.ptr %pool, 8:i64
   %quitp: ptr = ptradd.ptr %pool, 32:i64
+  %modep: ptr = ptradd.ptr %pool, 24:i64
   br wait(0:i64)
 wait(%seen: i64):
   %g: i64 = atomic_load.i64 %genp
@@ -46,7 +47,14 @@ item(%gen: i64):
 run(%gen2: i64, %i2: i64):
   %fn: ptr = load.ptr %pool
   %ctx: ptr = load.ptr %ctxp
+  %md: i64 = load.i64 %modep
+  %w3: bool = ne.i64 %md, 0:i64
+  br %w3, run3, run2
+run2:
   icall %fn(%ctx, %i2)
+  br item(%gen2)
+run3:
+  icall %fn(%ctx, %i2, %idx)
   br item(%gen2)
 park(%gen3: i64):
   %old: i64 = atomic_add.i64 %parkp, 1:i64
@@ -86,18 +94,23 @@ out:
   ret %pool
 }
 
-fn thr_parallel_for(%pool: ptr, %fn: ptr, %ctx: ptr, %n: i64) -> void {
+fn thr_run(%pool: ptr, %fn: ptr, %ctx: ptr, %n: i64, %mode: i64) -> void {
 entry:
   store.ptr %pool, %fn
   %cp: ptr = ptradd.ptr %pool, 8:i64
   store.ptr %cp, %ctx
   %np: ptr = ptradd.ptr %pool, 16:i64
   store.i64 %np, %n
+  %mp: ptr = ptradd.ptr %pool, 24:i64
+  store.i64 %mp, %mode
   %parkp: ptr = ptradd.ptr %pool, 128:i64
   atomic_store.i64 %parkp, 0:i64
   %nextp: ptr = ptradd.ptr %pool, 64:i64
   atomic_store.i64 %nextp, 0:i64
   %genp: ptr = ptradd.ptr %pool, 192:i64
+  %ntp: ptr = ptradd.ptr %pool, 40:i64
+  %nt: i64 = load.i64 %ntp
+  %w3: bool = ne.i64 %mode, 0:i64
   %old: i64 = atomic_add.i64 %genp, 1:i64
   call thr_futex_wake(%genp)
   br item
@@ -106,11 +119,14 @@ item:
   %more: bool = lt.i64 %i, %n
   br %more, run(%i), waitall
 run(%i2: i64):
+  br %w3, run3, run2
+run2:
   icall %fn(%ctx, %i2)
   br item
+run3:
+  icall %fn(%ctx, %i2, %nt)
+  br item
 waitall:
-  %ntp: ptr = ptradd.ptr %pool, 40:i64
-  %nt: i64 = load.i64 %ntp
   br w
 w:
   %p: i64 = atomic_load.i64 %parkp
@@ -120,6 +136,18 @@ sl:
   call thr_futex_wait(%parkp, %p)
   br w
 fin:
+  ret
+}
+
+fn thr_parallel_for(%pool: ptr, %fn: ptr, %ctx: ptr, %n: i64) -> void {
+entry:
+  call thr_run(%pool, %fn, %ctx, %n, 0:i64)
+  ret
+}
+
+fn thr_parallel_for_w(%pool: ptr, %fn: ptr, %ctx: ptr, %n: i64) -> void {
+entry:
+  call thr_run(%pool, %fn, %ctx, %n, 1:i64)
   ret
 }
 
@@ -151,4 +179,28 @@ next(%k2: i64):
   br loop(%k3)
 out:
   ret
+}
+
+fn thr_ncpu() -> i64 {
+entry:
+  %m: ptr = alloca 128:i64
+  %r: i64 = syscall 204:i64, 0:i64, 128:i64, %m
+  %ok: bool = gt.i64 %r, 0:i64
+  br %ok, cnt(0:i64, 0:i64), one
+one:
+  ret 1:i64
+cnt(%i: i64, %c: i64):
+  %more: bool = lt.i64 %i, %r
+  br %more, add, fin
+add:
+  %p: ptr = ptradd.ptr %m, %i
+  %v: i64 = load.i64 %p
+  %pc: i64 = popcnt.i64 %v
+  %c2: i64 = add.i64 %c, %pc
+  %i2: i64 = add.i64 %i, 8:i64
+  br cnt(%i2, %c2)
+fin:
+  %zero: bool = eq.i64 %c, 0:i64
+  %res: i64 = select.i64 %zero, 1:i64, %c
+  ret %res
 }

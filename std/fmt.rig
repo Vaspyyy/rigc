@@ -279,3 +279,48 @@ dot:
 done:
   ret
 }
+
+fn w_json_str(%w: ptr, %p: ptr, %n: i64) -> void {
+entry:
+  call w_char(%w, 34:i64)
+  %hex: ptr = str "0123456789abcdef"
+  br loop(0:i64)
+loop(%i: i64):
+  %more: bool = lt.i64 %i, %n
+  br %more, ch, done
+ch:
+  %cp: ptr = ptradd.ptr %p, %i
+  %c: i64 = load8.i64 %cp
+  %i1: i64 = add.i64 %i, 1:i64
+  %q: bool = eq.i64 %c, 34:i64
+  %bs: bool = eq.i64 %c, 92:i64
+  %esc: bool = or.bool %q, %bs
+  br %esc, simple, ctl
+simple:
+  call w_char(%w, 92:i64)
+  call w_char(%w, %c)
+  br loop(%i1)
+ctl:
+  %low: bool = lt.i64 %c, 32:i64
+  %high: bool = ge.i64 %c, 127:i64
+  %odd: bool = or.bool %low, %high
+  br %odd, uni, plain
+uni:
+  %u: ptr = str "\\u00"
+  call w_bytes(%w, %u, 4:i64)
+  %hi: i64 = shr.i64 %c, 4:i64
+  %hp: ptr = ptradd.ptr %hex, %hi
+  %hc: i64 = load8.i64 %hp
+  call w_char(%w, %hc)
+  %lo: i64 = and.i64 %c, 15:i64
+  %lp: ptr = ptradd.ptr %hex, %lo
+  %lc: i64 = load8.i64 %lp
+  call w_char(%w, %lc)
+  br loop(%i1)
+plain:
+  call w_char(%w, %c)
+  br loop(%i1)
+done:
+  call w_char(%w, 34:i64)
+  ret
+}

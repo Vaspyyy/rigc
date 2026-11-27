@@ -119,6 +119,18 @@ entry:
   call w_bytes(%bw, %abc, 4:i64)
   %fb: i64 = call w_flush(%bw)
   call t_eq(%st, %fb, -9:i64, 11:i64)
+  %jw: ptr = call w_new(1:i64, 4096:i64)
+  %jin: ptr = str "a\"b\\c\x00\x01\x1f ~\x7f\x80\xff\n\t/"
+  call w_json_str(%jw, %jin, 16:i64)
+  call w_json_str(%jw, %jin, 0:i64)
+  %jlp: ptr = ptradd.ptr %jw, 8:i64
+  %jl: i64 = load.i64 %jlp
+  call t_eq(%st, %jl, 62:i64, 60:i64)
+  %jbuf: ptr = ptradd.ptr %jw, 64:i64
+  %jwant: ptr = str "\"a\\\"b\\\\c\\u0000\\u0001\\u001f ~\\u007f\\u0080\\u00ff\\u000a\\u0009/\"\"\""
+  %jeq: bool = call mem_eq(%jbuf, %jwant, 62:i64)
+  call t_true(%st, %jeq, 61:i64)
+  store.i64 %jlp, 0:i64
   %r: i64 = load.i64 %st
   ret %r
 }

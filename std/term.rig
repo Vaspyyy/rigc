@@ -1,4 +1,5 @@
 import "std/fmt.rig"
+import "std/time.rig"
 
 fn term_size(%fd: i64, %out: ptr) -> i64 {
 entry:
@@ -39,6 +40,53 @@ ok:
   store8.i64 %vm, 0:i64
   %r2: i64 = syscall 16:i64, %fd, 21506:i64, %t
   ret %r2
+}
+
+fn term_raw_nosig(%fd: i64, %save: ptr) -> i64 {
+entry:
+  %t: ptr = alloca 64:i64
+  %r: i64 = syscall 16:i64, %fd, 21505:i64, %save
+  %bad: bool = lt.i64 %r, 0:i64
+  br %bad, fail(%r), ok
+fail(%e: i64):
+  ret %e
+ok:
+  call mem_copy(%t, %save, 64:i64)
+  %lp: ptr = ptradd.ptr %t, 12:i64
+  %lf: i64 = load32.i64 %lp
+  %lf2: i64 = and.i64 %lf, -12:i64
+  store32.i64 %lp, %lf2
+  %vt: ptr = ptradd.ptr %t, 22:i64
+  store8.i64 %vt, 1:i64
+  %vm: ptr = ptradd.ptr %t, 23:i64
+  store8.i64 %vm, 0:i64
+  %r2: i64 = syscall 16:i64, %fd, 21506:i64, %t
+  ret %r2
+}
+
+fn term_poll_key(%fd: i64, %ms: i64) -> i64 {
+entry:
+  %pfd: ptr = alloca 8:i64
+  store32.i64 %pfd, %fd
+  %ev: ptr = ptradd.ptr %pfd, 4:i64
+  store32.i64 %ev, 1:i64
+  %r: i64 = syscall 7:i64, %pfd, 1:i64, %ms
+  %rdy: bool = gt.i64 %r, 0:i64
+  br %rdy, rd, none
+rd:
+  %b: ptr = alloca 8:i64
+  %n: i64 = syscall 0:i64, %fd, %b, 1:i64
+  %got: bool = eq.i64 %n, 1:i64
+  br %got, key, idle
+key:
+  %c: i64 = load8.i64 %b
+  ret %c
+idle:
+  %ns: i64 = mul.i64 %ms, 1000000:i64
+  call time_sleep_ns(%ns)
+  ret -1:i64
+none:
+  ret -1:i64
 }
 
 fn term_restore(%fd: i64, %save: ptr) -> i64 {
@@ -105,5 +153,19 @@ fn w_term_reset(%w: ptr) -> void {
 entry:
   %s: ptr = str "\x1b[0m"
   call w_bytes(%w, %s, 4:i64)
+  ret
+}
+
+fn w_term_clear_eol(%w: ptr) -> void {
+entry:
+  %s: ptr = str "\x1b[K"
+  call w_bytes(%w, %s, 3:i64)
+  ret
+}
+
+fn w_term_clear_below(%w: ptr) -> void {
+entry:
+  %s: ptr = str "\x1b[J"
+  call w_bytes(%w, %s, 3:i64)
   ret
 }

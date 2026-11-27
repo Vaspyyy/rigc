@@ -2,43 +2,6 @@ import "std/term.rig"
 import "std/thread.rig"
 import "std/time.rig"
 
-fn life_ncpu() -> i64 {
-entry:
-  %m: ptr = alloca 128:i64
-  %r: i64 = syscall 204:i64, 0:i64, 128:i64, %m
-  %ok: bool = gt.i64 %r, 0:i64
-  br %ok, cnt(0:i64, 0:i64), one
-one:
-  ret 1:i64
-cnt(%i: i64, %c: i64):
-  %more: bool = lt.i64 %i, %r
-  br %more, add, fin
-add:
-  %p: ptr = ptradd.ptr %m, %i
-  %v: i64 = load.i64 %p
-  %pc: i64 = popcnt.i64 %v
-  %c2: i64 = add.i64 %c, %pc
-  %i2: i64 = add.i64 %i, 8:i64
-  br cnt(%i2, %c2)
-fin:
-  %zero: bool = eq.i64 %c, 0:i64
-  %res: i64 = select.i64 %zero, 1:i64, %c
-  ret %res
-}
-
-fn life_arg_i64(%p: ptr) -> i64 {
-entry:
-  %n: i64 = call str_len(%p)
-  %pos: ptr = alloca 8:i64
-  %v: i64 = call parse_i64(%p, %n, %pos)
-  %e: i64 = load.i64 %pos
-  %full: bool = eq.i64 %e, %n
-  %some: bool = gt.i64 %n, 0:i64
-  %ok: bool = and.bool %full, %some
-  %res: i64 = select.i64 %ok, %v, -1:i64
-  ret %res
-}
-
 fn life_size(%opt: ptr, %p: ptr) -> bool {
 entry:
   %n: i64 = call str_len(%p)
@@ -83,6 +46,7 @@ bad:
 
 fn life_opt(%opt: ptr, %a: ptr, %v: ptr) -> i64 {
 entry:
+  %num: ptr = alloca 8:i64
   %s1: ptr = str "--headless\0"
   %e1: bool = call cstr_eq(%a, %s1)
   br %e1, headless, t2
@@ -105,8 +69,11 @@ t4:
   %e4: bool = call cstr_eq(%a, %s4)
   br %e4, frames, t5
 frames:
-  %fv: i64 = call life_arg_i64(%v)
-  %fbad: bool = lt.i64 %fv, 0:i64
+  %fp: bool = call parse_i64_cstr(%v, %num)
+  %fv: i64 = load.i64 %num
+  %fneg: bool = lt.i64 %fv, 0:i64
+  %fnp: bool = xor.bool %fp, 1:bool
+  %fbad: bool = or.bool %fnp, %fneg
   br %fbad, bad, fok
 fok:
   %p8: ptr = ptradd.ptr %opt, 8:i64
@@ -117,8 +84,11 @@ t5:
   %e5: bool = call cstr_eq(%a, %s5)
   br %e5, seed, t6
 seed:
-  %sv: i64 = call life_arg_i64(%v)
-  %sbad: bool = lt.i64 %sv, 0:i64
+  %sp: bool = call parse_i64_cstr(%v, %num)
+  %sv: i64 = load.i64 %num
+  %sneg: bool = lt.i64 %sv, 0:i64
+  %snp: bool = xor.bool %sp, 1:bool
+  %sbad: bool = or.bool %snp, %sneg
   br %sbad, bad, sok
 sok:
   %p32: ptr = ptradd.ptr %opt, 32:i64
@@ -419,58 +389,6 @@ done:
   ret
 }
 
-fn life_noisig(%fd: i64) -> void {
-entry:
-  %t: ptr = alloca 64:i64
-  %r: i64 = syscall 16:i64, %fd, 21505:i64, %t
-  %bad: bool = lt.i64 %r, 0:i64
-  br %bad, done, set
-set:
-  %lp: ptr = ptradd.ptr %t, 12:i64
-  %lf: i64 = load32.i64 %lp
-  %lf2: i64 = and.i64 %lf, -2:i64
-  store32.i64 %lp, %lf2
-  %r2: i64 = syscall 16:i64, %fd, 21506:i64, %t
-  br done
-done:
-  ret
-}
-
-fn life_poll_quit(%ms: i64) -> bool {
-entry:
-  %pfd: ptr = alloca 8:i64
-  store32.i64 %pfd, 0:i64
-  %ev: ptr = ptradd.ptr %pfd, 4:i64
-  store32.i64 %ev, 1:i64
-  %r: i64 = syscall 7:i64, %pfd, 1:i64, %ms
-  %rdy: bool = gt.i64 %r, 0:i64
-  br %rdy, rd, no
-rd:
-  %b: ptr = alloca 64:i64
-  %n: i64 = syscall 0:i64, 0:i64, %b, 64:i64
-  %got: bool = gt.i64 %n, 0:i64
-  br %got, scan(0:i64), eof
-eof:
-  %ns: i64 = mul.i64 %ms, 1000000:i64
-  call time_sleep_ns(%ns)
-  ret 0:bool
-scan(%k: i64):
-  %more: bool = lt.i64 %k, %n
-  br %more, chk, no
-chk:
-  %cp: ptr = ptradd.ptr %b, %k
-  %c: i64 = load8.i64 %cp
-  %q: bool = eq.i64 %c, 113:i64
-  %cc: bool = eq.i64 %c, 3:i64
-  %stop: bool = or.bool %q, %cc
-  %k1: i64 = add.i64 %k, 1:i64
-  br %stop, yes, scan(%k1)
-yes:
-  ret 1:bool
-no:
-  ret 0:bool
-}
-
 fn life_status(%w: ptr, %ctx: ptr, %gen: i64, %ns: i64, %nt: i64) -> void {
 entry:
   %s1: ptr = str "gen "
@@ -495,9 +413,7 @@ entry:
   call w_i64(%w, %nt)
   %s5: ptr = str " | q quits"
   call w_bytes(%w, %s5, 10:i64)
-  call w_char(%w, 27:i64)
-  %s6: ptr = str "[K"
-  call w_bytes(%w, %s6, 2:i64)
+  call w_term_clear_eol(%w)
   ret
 }
 
@@ -505,13 +421,8 @@ fn life_interactive(%pool: ptr, %f: ptr, %ctx: ptr, %w: ptr, %frames: i64, %nt: 
 entry:
   %save: ptr = alloca 64:i64
   %buf: ptr = alloca 8256:i64
-  %r: i64 = call term_raw(0:i64, %save)
+  %r: i64 = call term_raw_nosig(0:i64, %save)
   %tty: bool = eq.i64 %r, 0:i64
-  br %tty, noisig, go
-noisig:
-  call life_noisig(0:i64)
-  br go
-go:
   call w_term_hide_cursor(%w)
   call w_term_clear(%w)
   br frame(0:i64, 0:i64)
@@ -529,9 +440,20 @@ step:
   call life_step(%pool, %f, %ctx)
   %t1: i64 = call time_now_ns()
   %dt: i64 = sub.i64 %t1, %t0
-  %q: bool = call life_poll_quit(50:i64)
+  %k: i64 = call term_poll_key(0:i64, 50:i64)
   %gen1: i64 = add.i64 %gen, 1:i64
-  br %q, quit, frame(%gen1, %dt)
+  br key(%k)
+key(%kc: i64):
+  %isq: bool = eq.i64 %kc, 113:i64
+  %isc: bool = eq.i64 %kc, 3:i64
+  %q: bool = or.bool %isq, %isc
+  br %q, quit, more
+more:
+  %got: bool = ge.i64 %kc, 0:i64
+  br %got, drain, frame(%gen1, %dt)
+drain:
+  %k2: i64 = call term_poll_key(0:i64, 0:i64)
+  br key(%k2)
 quit:
   call w_char(%w, 10:i64)
   call w_term_show_cursor(%w)
@@ -654,7 +576,7 @@ rand:
   call life_seed(%ctx, %seed)
   br pool
 pool:
-  %nc: i64 = call life_ncpu()
+  %nc: i64 = call thr_ncpu()
   %nw: i64 = sub.i64 %nc, 1:i64
   %lo: bool = lt.i64 %nw, 1:i64
   %nw1: i64 = select.i64 %lo, 1:i64, %nw

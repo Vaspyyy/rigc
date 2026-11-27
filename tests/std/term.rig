@@ -108,8 +108,55 @@ go:
   %g2: i64 = syscall 16:i64, %s, 21505:i64, %now
   %blf: i64 = load32.i64 %nlp
   call t_eq(%st, %blf, %slf, 64:i64)
-  %c1: i64 = call io_close(%s)
+  %save2: ptr = alloca 64:i64
+  %rn: i64 = call term_raw_nosig(%s, %save2)
+  call t_eq(%st, %rn, 0:i64, 65:i64)
+  %g3: i64 = syscall 16:i64, %s, 21505:i64, %now
+  %qlf: i64 = load32.i64 %nlp
+  %qsig: i64 = and.i64 %qlf, 11:i64
+  call t_eq(%st, %qsig, 0:i64, 66:i64)
+  %qrest: i64 = and.i64 %qlf, -12:i64
+  %qsrest: i64 = and.i64 %slf, -12:i64
+  call t_eq(%st, %qrest, %qsrest, 67:i64)
+  %qvt: i64 = load8.i64 %vtp
+  call t_eq(%st, %qvt, 1:i64, 68:i64)
+  %qvm: i64 = load8.i64 %vmp
+  call t_eq(%st, %qvm, 0:i64, 69:i64)
+  %s2l: ptr = ptradd.ptr %save2, 12:i64
+  %s2f: i64 = load32.i64 %s2l
+  call t_eq(%st, %s2f, %slf, 70:i64)
+  %t0: i64 = call time_now_ns()
+  %k0: i64 = call term_poll_key(%s, 50:i64)
+  %t1: i64 = call time_now_ns()
+  call t_eq(%st, %k0, -1:i64, 71:i64)
+  %dt: i64 = sub.i64 %t1, %t0
+  %waited: bool = ge.i64 %dt, 40000000:i64
+  call t_true(%st, %waited, 72:i64)
+  %kx: ptr = str "x\x03q"
+  %wx: i64 = call io_write_all(%m, %kx, 3:i64)
+  call t_eq(%st, %wx, 3:i64, 73:i64)
+  %k1: i64 = call term_poll_key(%s, 1000:i64)
+  call t_eq(%st, %k1, 120:i64, 74:i64)
+  %k2: i64 = call term_poll_key(%s, 1000:i64)
+  call t_eq(%st, %k2, 3:i64, 75:i64)
+  %k3: i64 = call term_poll_key(%s, 0:i64)
+  call t_eq(%st, %k3, 113:i64, 76:i64)
+  %k4: i64 = call term_poll_key(%s, 0:i64)
+  call t_eq(%st, %k4, -1:i64, 77:i64)
+  %rs2: i64 = call term_restore(%s, %save2)
+  call t_eq(%st, %rs2, 0:i64, 78:i64)
+  %g4: i64 = syscall 16:i64, %s, 21505:i64, %now
+  %blf2: i64 = load32.i64 %nlp
+  call t_eq(%st, %blf2, %slf, 79:i64)
   %c2: i64 = call io_close(%m)
+  %t2: i64 = call time_now_ns()
+  %k5: i64 = call term_poll_key(%s, 30:i64)
+  %t3: i64 = call time_now_ns()
+  call t_eq(%st, %k5, -1:i64, 80:i64)
+  %dt2: i64 = sub.i64 %t3, %t2
+  %waited2: bool = ge.i64 %dt2, 25000000:i64
+  call t_true(%st, %waited2, 81:i64)
+  %c1: i64 = call io_close(%s)
   ret
 }
 
@@ -145,6 +192,21 @@ entry:
   %sw: ptr = call w_new(1:i64, 8:i64)
   call seqs(%sw)
   %f2: i64 = call w_flush(%sw)
+  %nfd: i64 = call io_open(%fpath, 0:i64, 0:i64)
+  %rn: i64 = call term_raw_nosig(%nfd, %save)
+  call t_eq(%st, %rn, -25:i64, 9:i64)
+  %ncl: i64 = call io_close(%nfd)
+  %ew: ptr = call w_new(1:i64, 64:i64)
+  call w_term_clear_eol(%ew)
+  call w_term_clear_below(%ew)
+  %elp: ptr = ptradd.ptr %ew, 8:i64
+  %el: i64 = load.i64 %elp
+  call t_eq(%st, %el, 6:i64, 10:i64)
+  %eb: ptr = ptradd.ptr %ew, 64:i64
+  %ewant: ptr = str "\x1b[K\x1b[J"
+  %eeq: bool = call mem_eq(%eb, %ewant, 6:i64)
+  call t_true(%st, %eeq, 11:i64)
+  store.i64 %elp, 0:i64
   call pty(%st)
   %r: i64 = load.i64 %st
   ret %r

@@ -84,5 +84,7 @@ std term "$(printf '\033[2J\033[H\033[3;12H\033[?25l\033[?25h\033[38;5;196m\033[
 [ "$(cat "$T/std_term.out")" = "$(printf '\033[2J\033[H\033[3;12H\033[?25l\033[?25h\033[38;5;196m\033[0m')" ] && ok std:term:file || bad std:term:file "$(od -c "$T/std_term.out")"
 std env ""
 std shm ""
+std thread "$(python3 -c 'import os; print(len(os.sched_getaffinity(0)))')"
+std sort ""
 
 exit $fail
