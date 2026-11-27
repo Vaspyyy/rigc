@@ -1,0 +1,5 @@
+fn main() -> i64 {
+entry:
+  %a: i32x8 = add.i32x8 1:i32x8, 2:i32x8
+  ret 0:i64
+}

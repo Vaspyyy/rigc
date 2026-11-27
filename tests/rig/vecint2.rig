@@ -1,0 +1,103 @@
+fn bump(%v: u8x32, %k: i64) -> u8x32 {
+entry:
+  %s: u8x32 = splat.u8x32 %k
+  %r: u8x32 = add.u8x32 %v, %s
+  ret %r
+}
+
+fn noop(%x: i64) -> i64 {
+entry:
+  %y: i64 = add.i64 %x, 1:i64
+  ret %y
+}
+
+fn lanes(%v: i32x8, %n: i64) -> i32x8 {
+entry:
+  %s: i32x8 = splat.i32x8 %n
+  %m: i32x8 = mul.i32x8 %v, %s
+  ret %m
+}
+
+fn main() -> i64 {
+entry:
+  %m: ptr = alloca 256:i64
+  br fill(0:i64)
+fill(%i: i64):
+  %p: ptr = ptradd.ptr %m, %i
+  store8.i64 %p, %i
+  %i2: i64 = add.i64 %i, 1:i64
+  %more: bool = lt.i64 %i2, 128:i64
+  br %more, fill(%i2), go
+go:
+  %a: u8x32 = load.u8x32 %m
+  %one: i64 = call noop(0:i64)
+  %b: u8x32 = call bump(%a, %one)
+  %d: u8x32 = sub.u8x32 %b, %a
+  %ones: u8x32 = splat.u8x32 %one
+  %e1: u8x32 = eq.u8x32 %d, %ones
+  %mk1: i64 = movemask.i64 %e1
+  %c1: i64 = popcnt.i64 %mk1
+  %cp: ptr = ptradd.ptr %m, 32:i64
+  %c: u8x32 = load.u8x32 %cp
+  %g: u8x32 = gt.u8x32 %c, %b
+  %mk2: i64 = movemask.i64 %g
+  %c2: i64 = popcnt.i64 %mk2
+  %n: i64 = call noop(2:i64)
+  %s3: i32x8 = splat.i32x8 %n
+  %l9: i32x8 = call lanes(%s3, %n)
+  %q: ptr = ptradd.ptr %m, 128:i64
+  store.i32x8 %q, %l9
+  %k9: i64 = call noop(8:i64)
+  %nine: i32x8 = splat.i32x8 %k9
+  %ld: i32x8 = load.i32x8 %q
+  %e2: i32x8 = eq.i32x8 %ld, %nine
+  %x3: i32x8 = and.i32x8 %e2, %s3
+  %q2: ptr = ptradd.ptr %m, 160:i64
+  storeu.i32x8 %q2, %x3
+  %lane: i64 = load32.i64 %q2
+  %cond: bool = ne.i64 %one, 0:i64
+  %sp: ptr = select.ptr %cond, %m, 0:ptr
+  %sp5: ptr = ptradd.ptr %sp, 5:i64
+  %v5: i64 = load8.i64 %sp5
+  %cond2: bool = eq.i64 %one, 7:i64
+  %sb: bool = select.bool %cond2, 0:bool, %cond
+  %sbi: i64 = zext.i64 %sb
+  %si: i64 = select.i64 %cond, 0:i64, %n
+  %z: i64 = sub.i64 %one, 1:i64
+  %tz: i64 = tzcnt.i64 %z
+  %lz: i64 = lzcnt.i64 %one
+  %pz: i64 = popcnt.i64 %z
+  %zero: u8x32 = xor.u8x32 %a, %a
+  %up: ptr = ptradd.ptr %m, 3:i64
+  %u: u8x32 = loadu.u8x32 %up
+  %uz: u8x32 = sub.u8x32 %u, %u
+  %uzm: i64 = movemask.i64 %uz
+  br loop(%zero, %a, %b, 0:i64)
+loop(%acc: u8x32, %pp: u8x32, %qq: u8x32, %j: i64):
+  %acc2: u8x32 = add.u8x32 %acc, %ones
+  %j2: i64 = add.i64 %j, 1:i64
+  %lm: bool = lt.i64 %j2, 6:i64
+  br %lm, loop(%acc2, %qq, %pp, %j2), out
+out:
+  %six: u8x32 = splat.u8x32 6:i64
+  %e3: u8x32 = eq.u8x32 %acc2, %six
+  %mk3: i64 = movemask.i64 %e3
+  %c3: i64 = popcnt.i64 %mk3
+  %df: u8x32 = sub.u8x32 %pp, %qq
+  %e4: u8x32 = eq.u8x32 %df, %ones
+  %mk4: i64 = movemask.i64 %e4
+  %c4: i64 = popcnt.i64 %mk4
+  %r1: i64 = add.i64 %c1, %c2
+  %r2: i64 = add.i64 %r1, %lane
+  %r3: i64 = add.i64 %r2, %v5
+  %r4: i64 = add.i64 %r3, %sbi
+  %r5: i64 = add.i64 %r4, %si
+  %r6: i64 = add.i64 %r5, %tz
+  %r7: i64 = add.i64 %r6, %lz
+  %r8: i64 = add.i64 %r7, %pz
+  %r9: i64 = sub.i64 %r8, 100:i64
+  %r10: i64 = add.i64 %r9, %c3
+  %r11: i64 = add.i64 %r10, %c4
+  %r12: i64 = add.i64 %r11, %uzm
+  ret %r12
+}

@@ -1,0 +1,20 @@
+fn main(%argc: i64, %argv: ptr, %envp: ptr) -> i64 {
+entry:
+  %a1p: ptr = ptradd.ptr %argv, 8:i64
+  %a1: ptr = load.ptr %a1p
+  br len(0:i64)
+len(%i: i64):
+  %p: ptr = ptradd.ptr %a1, %i
+  %c: i64 = load8.i64 %p
+  %end: bool = eq.i64 %c, 0:i64
+  %i2: i64 = add.i64 %i, 1:i64
+  br %end, done(%i), len(%i2)
+done(%n: i64):
+  %e0: ptr = load.ptr %envp
+  %hasenv: bool = ne.ptr %e0, 0:ptr
+  %ev: i64 = select.i64 %hasenv, 100:i64, 0:i64
+  %t: i64 = mul.i64 %argc, 10:i64
+  %r1: i64 = add.i64 %t, %n
+  %r2: i64 = add.i64 %r1, %ev
+  ret %r2
+}

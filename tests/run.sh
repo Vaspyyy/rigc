@@ -265,6 +265,46 @@ err kernel_sig
 err kernel_cfg
 err call_sig_kernel call_sig
 
+LEGACY_INT_SSE='\s(pand|por|pxor|paddb|paddd|psubb|psubd|pmulld|pcmpeqb|pcmpeqd|pcmpgtb|pcmpgtd|pmovmskb|movdqa|movdqu|pbroadcastb|pbroadcastd)\s'
+run vecint 61
+ops vecint 'vpaddb +ymm[0-9]+,ymm[0-9]+,YMMWORD PTR \[r[a-z0-9]+\+0x1\]' 'vpsubb +ymm[0-9]+,ymm[0-9]+,ymm[0-9]+' 'vpcmpeqb +ymm[0-9]+,ymm[0-9]+,ymm[0-9]+' \
+  'vpcmpgtb +ymm[0-9]+,ymm[0-9]+,ymm[0-9]+' 'vpmovmskb +[a-z0-9]+,ymm[0-9]+' 'vpbroadcastb +ymm[0-9]+,BYTE PTR \[rip\+0x' 'vpbroadcastd +ymm[0-9]+,DWORD PTR \[rip\+0x' \
+  'vpmulld +ymm[0-9]+,ymm[0-9]+,ymm[0-9]+' 'vpaddd +ymm[0-9]+,ymm[0-9]+,ymm[0-9]+' 'vpsubd +ymm[0-9]+,ymm[0-9]+,ymm[0-9]+' 'vpcmpeqd +ymm[0-9]+,ymm[0-9]+,ymm[0-9]+' \
+  'vpcmpgtd +ymm[0-9]+,ymm[0-9]+,ymm[0-9]+' 'vpand +ymm[0-9]+,ymm[0-9]+,ymm[0-9]+' 'vpor +ymm[0-9]+,ymm[0-9]+,ymm[0-9]+' 'vpxor +ymm[0-9]+,ymm[0-9]+,ymm[0-9]+' \
+  'vmovdqa +ymm[0-9]+,YMMWORD PTR \[r[a-z0-9]+\]' 'vmovdqa +YMMWORD PTR \[r[a-z0-9]+\+0x40\],ymm[0-9]+' 'vmovdqu +YMMWORD PTR \[r[a-z0-9]+\+0x41\],ymm[0-9]+' \
+  'vmovdqu +YMMWORD PTR \[r[a-z0-9]+\+0x20\],ymm[0-9]+' 'popcnt +r[a-z0-9]+,r[a-z0-9]+' 'tzcnt +r[a-z0-9]+,r[a-z0-9]+' 'lzcnt +r[a-z0-9]+,r[a-z0-9]+' \
+  'cmovne +r[a-z0-9]+,r[a-z0-9]+'
+nops vecint "$LEGACY_INT_SSE"
+run vecint2 164
+ops vecint2 'vmovd +xmm[0-9]+,edi' 'vmovd +xmm[0-9]+,r[0-9]+d' 'vpbroadcastb +ymm[0-9]+,xmm[0-9]+' 'vpbroadcastd +ymm[0-9]+,xmm[0-9]+' \
+  'vpmulld +ymm0,ymm0,ymm1' 'vpaddb +ymm0,ymm0,ymm1' 'vmovdqa +ymm1[2-4],YMMWORD PTR \[r[a-z0-9]+\]' 'vmovaps +ymm0,ymm1[2-4]' \
+  'vmovups +YMMWORD PTR \[rsp\+0x[0-9a-f]+\],ymm12' 'vmovups +ymm12,YMMWORD PTR \[rsp\+0x[0-9a-f]+\]' 'vpsubb +ymm[0-9]+,ymm1[2-4],ymm1[2-4]' \
+  'vpcmpgtb +ymm[0-9]+,ymm[0-9]+,ymm1[2-4]' 'vpcmpeqd +ymm[0-9]+,ymm[0-9]+,YMMWORD PTR \[r[a-z0-9]+\+0x80\]' 'vmovdqu +ymm[0-9]+,YMMWORD PTR \[r[a-z0-9]+\+0x3\]' \
+  'vmovaps +ymm15,ymm1[2-4]' 'vmovaps +ymm1[2-4],ymm15' 'cmove +r[a-z0-9]+,r[a-z0-9]+' 'cmovne +r[a-z0-9]+,r[a-z0-9]+' 'tzcnt' 'lzcnt' 'popcnt'
+nops vecint2 "$LEGACY_INT_SSE"
+$R tests/rig/vecint2.rig -o "$T/vecint2_r0" --regs 0 && "$T/vecint2_r0"; [ $? = 164 ] && ok vecint2:regs0:exit || bad vecint2:regs0:exit "$?"
+d=$(dis "$T/vecint2_r0")
+for want in 'vmovups +YMMWORD PTR \[rsp(\+0x[0-9a-f]+)?\],ymm15' 'vmovups +ymm15,YMMWORD PTR \[rsp' 'vpaddb +ymm15,ymm15,YMMWORD PTR \[rsp' 'vpbroadcastb +ymm15,BYTE PTR \[rsp' \
+  'vpmovmskb +r11d,ymm15' 'popcnt +r11,QWORD PTR \[rsp' 'cmovne +r11,QWORD PTR \[rsp' 'push +QWORD PTR \[rsp'; do
+  echo "$d" | grep -qE "$want" && ok "vecint2:regs0:op:$want" || bad "vecint2:regs0:op:$want" missing
+done
+run vecunroll 20
+[ "$(dis "$T/vecunroll" | grep -cE 'vpaddb')" -ge 5 ] && ok vecunroll:unroll_inline || bad vecunroll:unroll_inline "unrolled u8x32 reduce missing"
+nops vecunroll "$LEGACY_INT_SSE"
+for regs in 99 0 2; do
+  $R tests/rig/argsmain.rig -o "$T/argsmain" --regs $regs && env -i RIGTEST=1 "$T/argsmain" hello world; c=$?
+  [ "$c" = 135 ] && ok argsmain:env:regs$regs || bad argsmain:env:regs$regs "exit $c"
+  env -i "$T/argsmain" hi; c=$?
+  [ "$c" = 22 ] && ok argsmain:noenv:regs$regs || bad argsmain:noenv:regs$regs "exit $c"
+done
+ops argsmain 'mov +rdi,QWORD PTR \[rsp\]' 'lea +rsi,\[rsp\+0x8\]' 'lea +rdx,\[rsi\+rdi\*8\+0x8\]' 'cmovne +r[a-z0-9]+,r[a-z0-9]+'
+$R tests/rig/argsmain.rig --map | grep -q '"name":"main","params":\["i64","ptr","ptr"\],"ret":"i64"' && ok map:argsmain || bad map:argsmain "$($R tests/rig/argsmain.rig --map)"
+err bad_op_type_vec bad_op_type
+err select_f64_cpu bad_op_type
+err vec_literal bad_literal
+err main_sig
+err not_in_kernel_popcnt not_in_kernel
+
 prof() {
   name=$1 want=$2
   out=$($R "tests/rig/$name.rig" -o "$T/prof_$name" --profile-json 2>&1)

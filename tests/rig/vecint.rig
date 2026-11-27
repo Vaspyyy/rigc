@@ -1,0 +1,59 @@
+fn main() -> i64 {
+entry:
+  %m: ptr = alloca 128:i64
+  br fill(0:i64)
+fill(%i: i64):
+  %p: ptr = ptradd.ptr %m, %i
+  %v: i64 = and.i64 %i, 7:i64
+  store8.i64 %p, %v
+  %i2: i64 = add.i64 %i, 1:i64
+  %more: bool = lt.i64 %i2, 64:i64
+  br %more, fill(%i2), go
+go:
+  %a: u8x32 = load.u8x32 %m
+  %p1: ptr = ptradd.ptr %m, 1:i64
+  %b: u8x32 = loadu.u8x32 %p1
+  %s: u8x32 = add.u8x32 %a, %b
+  %three: u8x32 = splat.u8x32 3:i64
+  %eq: u8x32 = eq.u8x32 %s, %three
+  %mask: i64 = movemask.i64 %eq
+  %cnt: i64 = popcnt.i64 %mask
+  %tz: i64 = tzcnt.i64 %mask
+  %lz: i64 = lzcnt.i64 %mask
+  %gt: u8x32 = gt.u8x32 %a, %three
+  %gm: i64 = movemask.i64 %gt
+  %gc: i64 = popcnt.i64 %gm
+  %x: u8x32 = xor.u8x32 %a, %a
+  %o: u8x32 = or.u8x32 %x, %three
+  %n: u8x32 = and.u8x32 %o, %a
+  %d: u8x32 = sub.u8x32 %n, %three
+  %out: ptr = ptradd.ptr %m, 64:i64
+  store.u8x32 %out, %d
+  %o2: ptr = ptradd.ptr %m, 65:i64
+  storeu.u8x32 %o2, %d
+  %b0: i64 = load8.i64 %out
+  %seven: i32x8 = splat.i32x8 7:i64
+  %six: i32x8 = splat.i32x8 6:i64
+  %prod: i32x8 = mul.i32x8 %seven, %six
+  %sum8: i32x8 = add.i32x8 %prod, %six
+  %df: i32x8 = sub.i32x8 %sum8, %seven
+  %ie: i32x8 = eq.i32x8 %df, %df
+  %ig: i32x8 = gt.i32x8 %seven, %six
+  %ia: i32x8 = and.i32x8 %ie, %ig
+  %io: i32x8 = or.i32x8 %ia, %df
+  %ix: i32x8 = xor.i32x8 %io, %ia
+  %iv: ptr = ptradd.ptr %m, 32:i64
+  storeu.i32x8 %iv, %ix
+  %lane: i64 = load32.i64 %iv
+  %big: bool = gt.i64 %lane, 40:i64
+  %sel: i64 = select.i64 %big, %lane, 0:i64
+  %r1: i64 = add.i64 %cnt, %tz
+  %r2: i64 = add.i64 %r1, %lz
+  %r3: i64 = add.i64 %r2, %gc
+  %r4: i64 = add.i64 %r3, %b0
+  %r5: i64 = add.i64 %r4, %sel
+  %small: bool = lt.i64 %lane, 1:i64
+  %sel2: i64 = select.i64 %small, 5:i64, 9:i64
+  %r6: i64 = add.i64 %r5, %sel2
+  ret %r6
+}

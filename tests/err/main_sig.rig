@@ -1,0 +1,4 @@
+fn main(%argc: i64, %argv: ptr) -> i64 {
+entry:
+  ret %argc
+}

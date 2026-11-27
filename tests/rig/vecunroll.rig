@@ -1,0 +1,23 @@
+fn dbl(%v: u8x32) -> u8x32 @inline {
+entry:
+  %r: u8x32 = add.u8x32 %v, %v
+  ret %r
+}
+
+fn main() -> i64 {
+entry:
+  %m: ptr = alloca 64:i64
+  %one: u8x32 = splat.u8x32 1:i64
+  %z: u8x32 = xor.u8x32 %one, %one
+  br loop(0:i64, %z)
+loop(%i: i64, %acc: u8x32 @reduce) @unroll(4):
+  %d: u8x32 = call dbl(%one)
+  %acc2: u8x32 = add.u8x32 %acc, %d
+  %i2: i64 = add.i64 %i, 1:i64
+  %more: bool = lt.i64 %i2, 10:i64
+  br %more, loop(%i2, %acc2), out(%acc2)
+out(%f: u8x32):
+  store.u8x32 %m, %f
+  %b: i64 = load8.i64 %m
+  ret %b
+}

@@ -1,0 +1,7 @@
+fn main() -> i64 {
+entry:
+  %a: u8x32 = splat.u8x32 1:i64
+  %b: u8x32 = mul.u8x32 %a, %a
+  %m: i64 = movemask.i64 %b
+  ret %m
+}

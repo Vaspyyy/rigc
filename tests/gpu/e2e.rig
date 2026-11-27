@@ -49,6 +49,23 @@ done:
   ret
 }
 
+kernel fn flip32(%buf: ptr, %n: i64) -> void {
+entry:
+  %i: i64 = global_id 0:i64
+  %in: bool = lt.i64 %i, %n
+  br %in, body, done
+body:
+  %o: i64 = mul.i64 %i, 4:i64
+  %p: ptr = ptradd.ptr %buf, %o
+  %v: i64 = load32.i64 %p
+  %alive: bool = eq.i64 %v, 1:i64
+  %nv: i64 = select.i64 %alive, 0:i64, 1:i64
+  store32.i64 %p, %nv
+  br done
+done:
+  ret
+}
+
 fn run(%force_copy: i64) -> i64 {
 entry:
   %helper: ptr = str "build/rigvk\0"
@@ -130,6 +147,37 @@ c2b(%i4: i64, %acc4: i64):
   %i5: i64 = add.i64 %i4, 1:i64
   br %eq3, c2(%i5, %acc5), e14
 fin:
+  %fb: ptr = ptradd.ptr %heap, 131072:i64
+  br ffill(0:i64)
+ffill(%fi: i64):
+  %fo: i64 = mul.i64 %fi, 4:i64
+  %fp: ptr = ptradd.ptr %fb, %fo
+  %fbit: i64 = and.i64 %fi, 1:i64
+  store32.i64 %fp, %fbit
+  %fi2: i64 = add.i64 %fi, 1:i64
+  %fmore: bool = lt.i64 %fi2, 64:i64
+  br %fmore, ffill(%fi2), fgo
+fgo:
+  %dfb: ptr = call gpu_addr(%g, %fb)
+  store.ptr %pc, %dfb
+  store.i64 %pc1, 64:i64
+  %name3: ptr = str "flip32\0"
+  %st3: i64 = call gpu_dispatch(%g, %name3, 1:i64, 1:i64, 1:i64)
+  %st3ok: bool = eq.i64 %st3, 0:i64
+  br %st3ok, fchk(0:i64), e15
+fchk(%ci: i64):
+  %cmore: bool = lt.i64 %ci, 64:i64
+  br %cmore, fchk2(%ci), done2
+fchk2(%cj: i64):
+  %co: i64 = mul.i64 %cj, 4:i64
+  %cp: ptr = ptradd.ptr %fb, %co
+  %cv: i64 = load32.i64 %cp
+  %cbit: i64 = and.i64 %cj, 1:i64
+  %cwant: i64 = sub.i64 1:i64, %cbit
+  %cok: bool = eq.i64 %cv, %cwant
+  %cj2: i64 = add.i64 %cj, 1:i64
+  br %cok, fchk(%cj2), e16
+done2:
   %mode: i64 = call gpu_mode(%g)
   call gpu_close(%g)
   ret %mode
@@ -143,6 +191,10 @@ e13:
   ret 13:i64
 e14:
   ret 14:i64
+e15:
+  ret 15:i64
+e16:
+  ret 16:i64
 }
 
 fn main() -> i64 {

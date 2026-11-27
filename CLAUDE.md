@@ -39,7 +39,7 @@ No human reads, edits, or formats this code. Only LLMs. Optimize for: LLM token 
   - Block args / call args / fn params = parallel move (cycle temp r11 / ymm15, mem->mem via push/pop).
   - Shrink-wrap: if the entry block branches to a `ret` block and neither needs the frame, the prologue moves to the other successor.
 - Emit rules: `lea` for 3-operand add / mul by 3,5,9; `shl` for mul by 2^k; BMI2 `shlx/shrx/sarx` for variable shifts; `test r,r` for cmp 0; `xor r32,r32` zero; imm8 forms; rel8 jumps; 2-byte VEX when possible; float consts rip-relative from a per-fn pool; aligned `load.f32x8` may fuse into the consumer (then it no longer faults on misalignment).
-- Cache (`--cache FILE`): key = 128-bit hash of the fn item text mixed with env (compiler version, `--regs`, relax/shrink/contracts flags, all `soa`, `kernel` and `@inline` fn texts). Entry = code + call refs + string refs (names/strings stored inline). Append-only; rewritten compact when > 4x live size. Any mismatch -> recompile, never wrong code.
+- Cache (`--cache FILE`): `RIGC_VERSION` = 4. key = 128-bit hash of the fn item text mixed with env (compiler version, `--regs`, relax/shrink/contracts flags, all `soa`, `kernel` and `@inline` fn texts). Entry = code + call refs + string refs (names/strings stored inline). Append-only; rewritten compact when > 4x live size. Any mismatch -> recompile, never wrong code.
 - Goal: self-host rigc in rigc ASAP.
 
 ## Language: `.rig` = typed SSA source
@@ -47,7 +47,7 @@ No human reads, edits, or formats this code. Only LLMs. Optimize for: LLM token 
 - Every SSA value has an explicit type: `%x: f32x8 = fma.f32x8 %a, %b, %c`.
 - Plain-word ops: `add`, `fma`, `load`, `br`, `ret`.
 - Blocks with params: `loop(%i: i64):`, `br loop(%next)`.
-- Hardware types map 1:1 to ymm: `f32x8 f64x4 i32x8 u8x32` (only `f32x8` implemented).
+- Hardware types map 1:1 to ymm: `f32x8 f64x4 i32x8 u8x32` (`f64x4` not implemented).
 - Fn headers carry `effects [...]`, `require`, `ensure`, optional `perf_budget {...}` (`perf_budget` not parsed yet).
 - `soa` structs: each field is its own 64B-aligned array.
 - `syscall(num, a1..a6)` is a builtin. No glibc ever.
@@ -82,16 +82,19 @@ rhs      = OP "." TYPE opnd "," opnd | "fma." VT opnd "," opnd "," opnd | CAST "
          | "call" NAME "(" args? ")" | "icall" opnd(ptr) "(" args? ")" | "syscall" opnd ("," opnd)*
          | "atomic_add.i64" p "," v | "atomic_cas.i64" p "," expected "," new | "atomic_load.i64" p   (all return old/current i64)
          | "global_id" 0|1|2:i64 (kernel only) | "spirv_module" (ptr to [u64 nbytes][SPIR-V words] of all kernels)
+         | "select." T opnd(bool) "," a "," b   (T = i64|ptr|bool on CPU via test+cmov; kernels also f32|f64 via OpSelect)
          | "fnaddr" NAME | "spawn" NAME "," opnd(stack_top ptr) "," opnd(arg ptr) "," opnd(tid_word ptr)
          | "alloca" (LITERAL:i64 | SOANAME) | "sizeof" SOANAME | "field" SOANAME "." FIELD "," opnd(ptr) | "str" "\"...\""
 term     = "ret" opnd? | "br" target | "br" opnd "," target "," target | "br.prob(" P ")" opnd "," target "," target
 target   = LABEL ("(" args ")")?
 opnd     = "%"NAME | LITERAL ":" TYPE
-TYPE     = i64 | f64 | f32 | f32x8 | ptr | bool | void        VT = f64 | f32 | f32x8
+TYPE     = i64 | f64 | f32 | f32x8 | u8x32 | i32x8 | ptr | bool | void        VT = f64 | f32 | f32x8
 OP       = add sub mul div rem and or xor shl shr sar (i64) | and or xor (bool) | add sub mul div (f64 f32 f32x8)
+         | add sub and or xor eq gt (u8x32) | add sub mul and or xor eq gt (i32x8)   (vector eq/gt -> same vector type, lanes all-ones/zero)
          | eq ne lt le gt ge (i64, f64; eq ne also bool, ptr) -> bool
 CAST     = sitofp.f64(i64) fptosi.i64(f64) zext.i64(bool) fpext.f64(f32) fptrunc.f32(f64)
-           splat.f32x8(f32) inttoptr.ptr(i64) ptrtoint.i64(ptr)
+           splat.f32x8(f32) splat.u8x32(i64 low byte) splat.i32x8(i64 low 32) inttoptr.ptr(i64) ptrtoint.i64(ptr)
+           movemask.i64(u8x32: bit i = top bit of byte i) popcnt.i64 tzcnt.i64 lzcnt.i64 (i64; tzcnt/lzcnt of 0 = 64)
 ```
 - Values must be defined textually before use and dominate every use. `soa` may be declared anywhere. Entry block has no params. Every block ends in `br`/`ret`; no fallthrough. Max 16 block params / edge args.
 - `fma.T a, b, c` = a*b + c. `load/store.f32x8` = aligned (`vmovaps`), `loadu/storeu.f32x8` = unaligned. `load/store` of `i64 ptr bool` move 8 bytes.
@@ -105,7 +108,10 @@ CAST     = sitofp.f64(i64) fptosi.i64(f64) zext.i64(bool) fpext.f64(f32) fptrunc
 - `spawn F, top, arg, tidp` = raw `clone` (VM|FS|FILES|SIGHAND|THREAD|SYSVSEM|PARENT_SETTID|CHILD_CLEARTID). F must be `(ptr) -> void`. `top` must be 16B aligned. Child runs F(arg) then exits the thread. Kernel writes tid to `*tidp` and zeroes + futex-wakes it on exit (use for join). Returns tid or -errno.
 - Process exit (`main` return) uses `exit_group`, killing all threads.
 - `str` = pointer to bytes after the code (read-only, no NUL added). Escapes: `\n \t \0 \\ \"`. One line only.
-- `main() -> i64` is required; its return value is the process exit code. Literals: `42:i64`, `0xff:i64`, `1.5:f64`, `1.5:f32`, `0:ptr`, `1:bool`. No f32x8 literals: use `splat`.
+- `main() -> i64` or `main(%argc: i64, %argv: ptr, %envp: ptr) -> i64` is required (argv/envp = NULL-terminated arrays of C strings; entry stub: rdi=[rsp], rsi=rsp+8, rdx=rsi+8*argc+8). Any other signature -> `main_sig`. Its return value is the process exit code. Literals: `42:i64`, `0xff:i64`, `1.5:f64`, `1.5:f32`, `0:ptr`, `1:bool`. No vector literals (f32x8/u8x32/i32x8): use `splat`.
+- Int vectors (u8x32, i32x8) live in ymm like f32x8 (same vector pool, 32B spill slots, ymm args/return, ymm12-14 across calls). `load/store` = vmovdqa (32B aligned), `loadu/storeu` = vmovdqu; register moves/spills use vmovaps/vmovups. add/sub wrap; `gt` is a signed compare (vpcmpgtb/d). splat = vmovd+vpbroadcastb/d (or broadcast from a stack slot / rip constant). movemask = vpmovmskb. No vector shifts/shuffles yet.
+- Load-op fusion applies to int-vector binops too (operands swapped only for commutative ops, never for gt/sub). A fused aligned load no longer faults on misalignment (same as f32x8).
+- `select` emits test+cmovne/cmove (never xor-zeroes after the test). popcnt/tzcnt/lzcnt take reg or memory sources and fold constants.
 - Float/vector code is VEX only. Tests assert zero legacy SSE.
 
 ## Hints (all explicit, none change results except `@reduce`)
@@ -124,7 +130,7 @@ CAST     = sitofp.f64(i64) fptosi.i64(f64) zext.i64(bool) fpext.f64(f32) fptrunc
 2. [x] Typed SSA parser + i64/f64 arithmetic, blocks, branches, calls. `fib(35)` runs native. `rigc --map`.
    - Debt: `perf_budget`, `mod` not parsed yet.
 3. [x] Pointers, slices, `soa`, `f32x8` with VEX `vmovaps`/`vfmadd231ps`. Zero legacy SSE in objdump.
-   - Debt: no i32/u32/u8 value types (use load8/load32 + shifts); no i32x8/f64x4/u8x32; no f32 compares; slices = ptr + i64 by convention; soa capacity is compile-time only.
+   - Debt: no i32/u32/u8 scalar types (use load8/load32 + shifts); no f64x4; no vector shifts/shuffles; no f32 compares; slices = ptr + i64 by convention; soa capacity is compile-time only.
 4. [x] 100k-LOC synthetic generator + per-phase timings JSON in microseconds.
    - `tools/gen.py LINES SEED [hints]` simulates every fn in Python and bakes the expected hash into `main`; binary exits 0 iff compiler output matches.
 4b. [x] Speed pass: no-libc build, AVX2 lexer, strict layout, new backend (addressing modes, fusion, custom ABI, shrink-wrap), threads, `--cache`, `@inline`, `@unroll`/`@reduce`, `br.prob`, `@prefetch`, `align`.
@@ -143,7 +149,7 @@ CAST     = sitofp.f64(i64) fptosi.i64(f64) zext.i64(bool) fpext.f64(f32) fptrunc
      Control block (mmap'd 4 KiB): 0 fd, 8 ring ptr, 16 sqes ptr, 24 sq_entries, 256.. io_uring_params (sq_off at 296.., cq_off at 336..).
    - [x] 5d GPU (verified on lavapipe in cloud; RTX 3070 pending):
      - `kernel fn` -> SPIR-V 1.5 (Vulkan 1.2), PhysicalStorageBuffer64: a kernel `ptr` is a GPU buffer device address, so ptradd/load/store work like CPU code. Params arrive as push constants, 8 bytes per param in order (max 16 = 128 B). Types: i64, ptr, f32, f64 (bool only as values).
-     - Kernel subset: int/bool/f32/f64 ops, cmp, casts (no splat), fma (GLSL Fma), load/store.{i64,ptr,f32,f64} (aligned), ptradd, global_id, br, ret. No calls/syscalls/alloca/atomics/vectors/contracts (`not_in_kernel`).
+     - Kernel subset: int/bool/f32/f64 ops, cmp, casts (no splat/movemask/popcnt/tzcnt/lzcnt), fma (GLSL Fma), load/store.{i64,ptr,f32,f64} (aligned), load32/store32.i64 (u32 in GPU memory, OpUConvert to/from u64), select (OpSelect), ptradd, global_id, br, ret. No 256-bit types. No calls/syscalls/alloca/atomics/vectors/contracts (`not_in_kernel`).
      - Structured CFG is derived automatically: block params -> OpPhi; loop = header with exactly one back edge (latch = continue target) and exactly one exit block (= loop merge); other conditional branches get OpSelectionMerge at the immediate post-dominator unless they break/continue. Violations -> `kernel_cfg` with a hint (e.g. "add a separate join block" when two constructs would share a merge).
      - `rigc f.rig --spirv out.spv` writes the module (main optional then). Every kernel test is validated with `spirv-val --target-env vulkan1.2`.
      - `tools/rigvk.c` (C, links libvulkan; `make gpu` -> build/rigvk) is the only libc/Vulkan code. rig binaries stay static/no-libc and talk to it over a shared memfd (dup2'd to fd 3 in the helper) + cross-process futexes.

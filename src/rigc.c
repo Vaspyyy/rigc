@@ -24,7 +24,7 @@ register u32 *tp __asm__("r13");
 #define CODE_OFF 128u
 #define MAXP 16
 #define MAXT 64
-#define RIGC_VERSION 3u
+#define RIGC_VERSION 4u
 
 enum { SYS_read = 0, SYS_write = 1, SYS_open = 2, SYS_close = 3, SYS_fstat = 5, SYS_mmap = 9, SYS_munmap = 11, SYS_writev = 20,
        SYS_clone = 56, SYS_exit = 60, SYS_fchmod = 91, SYS_futex = 202, SYS_sched_getaffinity = 204, SYS_clock_gettime = 228,
@@ -71,9 +71,11 @@ __asm__(".text\n.globl _start\n_start:\n mov %rsp,%rdi\n and $-16,%rsp\n call ri
         " xor %edi,%edi\n mov $60,%eax\n syscall\n1: ret\n");
 long thr_spawn(void *stack_top, void (*fn)(void *), void *arg, int *tid);
 
-enum { TV, TB, TI, TF, TP, TF32, TV8, NTYPES };
-static const char *const tname[] = {"void", "bool", "i64", "f64", "ptr", "f32", "f32x8"};
-INL int isvec(u8 t) { return (0x68 >> t) & 1; }
+enum { TV, TB, TI, TF, TP, TF32, TV8, TU8, TI8, NTYPES };
+static const char *const tname[] = {"void", "bool", "i64", "f64", "ptr", "f32", "f32x8", "u8x32", "i32x8"};
+INL int isvec(u8 t) { return (0x1E8 >> t) & 1; }
+INL int is256(u8 t) { return t >= TV8; }
+INL int isivec(u8 t) { return t >= TU8; }
 INL u8 vpp(u8 t) { return t == TF ? 3 : t == TF32 ? 2 : 0; }
 
 enum { RAX, RCX, RDX, RBX, RSP, RBP, RSI, RDI, R8, R9, R10, R11, R12, R13, R14, R15 };
@@ -88,18 +90,18 @@ static const u8 gp_order[14] = {RAX, RCX, RDX, RSI, RDI, R8, R9, R10, RBX, RBP, 
 static const u8 gp_callee_list[6] = {RBX, RBP, R12, R13, R14, R15};
 
 enum { O_NOP, O_BIN, O_CMP, O_CAST, O_FMA, O_LOAD, O_STORE, O_PTRADD, O_CALL, O_SYS, O_ALLOCA, O_STR, O_BR, O_BRC, O_RET,
-       O_ICALL, O_SPAWN, O_FNADDR, O_ATOM, O_FENCE, O_TRAP, O_GID };
+       O_ICALL, O_SPAWN, O_FNADDR, O_ATOM, O_FENCE, O_TRAP, O_GID, O_SEL };
 enum { A_ADD, A_CAS, A_LOAD, A_STORE };
 enum { E_SYS = 1, E_ALLOC = 2, E_WRITE = 4, E_IND = 8, E_CALL = 16 };
 enum { D_PURE = 1, D_NOSYS = 2, D_NOALLOC = 4, D_LEAF = 8 };
 static const char *const decl_names[] = {"pure", "no_syscall", "no_alloc", "leaf", 0};
 static const char *const does_names[] = {"syscall", "alloc", "write", "indirect", "call", 0};
 enum { CK_CALL, CK_ADDR, CK_SPAWN };
-enum { B_ADD, B_SUB, B_MUL, B_DIV, B_REM, B_AND, B_OR, B_XOR, B_SHL, B_SHR, B_SAR };
+enum { B_ADD, B_SUB, B_MUL, B_DIV, B_REM, B_AND, B_OR, B_XOR, B_SHL, B_SHR, B_SAR, B_VEQ, B_VGT };
 enum { C_EQ, C_NE, C_LT, C_LE, C_GT, C_GE };
-enum { K_SITOFP, K_FPTOSI, K_ZEXT, K_FPEXT, K_FPTRUNC, K_SPLAT, K_INTTOPTR, K_PTRTOINT };
+enum { K_SITOFP, K_FPTOSI, K_ZEXT, K_FPEXT, K_FPTRUNC, K_SPLAT, K_INTTOPTR, K_PTRTOINT, K_SPLATB, K_SPLATD, K_MOVEMASK, K_POPCNT, K_TZCNT, K_LZCNT, NCASTS };
 enum { KW_NONE, KW_BIN, KW_CMP, KW_CAST, KW_FMA, KW_LOAD, KW_STORE, KW_PTRADD, KW_CALL, KW_SYS, KW_ALLOCA, KW_SIZEOF, KW_FIELD, KW_STR,
-       KW_BR, KW_BRP, KW_RET, KW_ICALL, KW_SPAWN, KW_FNADDR, KW_ATOM, KW_ASTORE, KW_FENCE, KW_GID, KW_SPVMOD };
+       KW_BR, KW_BRP, KW_RET, KW_ICALL, KW_SPAWN, KW_FNADDR, KW_ATOM, KW_ASTORE, KW_FENCE, KW_GID, KW_SPVMOD, KW_SEL };
 enum { F_FUSE = 1, F_MEM = 2, F_RMW = 4, F_UNAL = 8 };
 enum { VF_CONST = 1, VF_REDUCE = 2 };
 enum { PH_READ, PH_SCAN, PH_LEX, PH_PARSE, PH_ANALYZE, PH_CODEGEN, PH_LINK, PH_WRITE, NPH };
@@ -592,19 +594,33 @@ INL OpE *op_find(K16 k) {
     h = (h + 1) & 511;
   }
 }
-static const u8 cast_from[] = {TI, TF, TB, TF32, TF, TF32, TI, TP}, cast_to[] = {TF, TI, TI, TF, TF32, TV8, TP, TI};
+static const u8 cast_from[] = {TI, TF, TB, TF32, TF, TF32, TI, TP, TI, TI, TU8, TI, TI, TI}, cast_to[] = {TF, TI, TI, TF, TF32, TV8, TP, TI, TU8, TI8, TI, TI, TI, TI};
 static void op_init(void) {
   static const char *const ib[] = {"add", "sub", "mul", "div", "rem", "and", "or", "xor", "shl", "shr", "sar"};
   static const char *const cm[] = {"eq", "ne", "lt", "le", "gt", "ge"};
-  static const char *const cs[] = {"sitofp", "fptosi", "zext", "fpext", "fptrunc", "splat", "inttoptr", "ptrtoint"};
-  static const u8 ft[] = {TF, TF32, TV8}, lt[] = {TB, TI, TF, TP, TF32, TV8};
+  static const char *const cs[] = {"sitofp", "fptosi", "zext", "fpext", "fptrunc", "splat", "inttoptr", "ptrtoint", "splat", "splat", "movemask", "popcnt", "tzcnt", "lzcnt"};
+  static const u8 ft[] = {TF, TF32, TV8}, lt[] = {TB, TI, TF, TP, TF32, TV8, TU8, TI8}, iv[] = {TU8, TI8}, st[] = {TI, TP, TB, TF, TF32};
   for (u8 i = 0; i < 11; i++) op_reg(ib[i], "i64", KW_BIN, i, TI, TI);
   for (u8 i = 5; i < 8; i++) op_reg(ib[i], "bool", KW_BIN, i, TB, TB);
   for (u8 i = 0; i < 4; i++) for (int j = 0; j < 3; j++) op_reg(ib[i], tname[ft[j]], KW_BIN, i, ft[j], ft[j]);
   for (u8 i = 0; i < 6; i++) { op_reg(cm[i], "i64", KW_CMP, i, TI, TB); op_reg(cm[i], "f64", KW_CMP, i, TF, TB); }
   for (u8 i = 0; i < 2; i++) { op_reg(cm[i], "bool", KW_CMP, i, TB, TB); op_reg(cm[i], "ptr", KW_CMP, i, TP, TB); }
-  for (u8 i = 0; i < 8; i++) op_reg(cs[i], tname[cast_to[i]], KW_CAST, i, cast_from[i], cast_to[i]);
-  for (int j = 0; j < 6; j++) { op_reg("load", tname[lt[j]], KW_LOAD, 0, lt[j], lt[j]); op_reg("store", tname[lt[j]], KW_STORE, 0, lt[j], TV); }
+  for (int j = 0; j < 2; j++) {
+    const char *tn = tname[iv[j]];
+    op_reg("add", tn, KW_BIN, B_ADD, iv[j], iv[j]);
+    op_reg("sub", tn, KW_BIN, B_SUB, iv[j], iv[j]);
+    op_reg("and", tn, KW_BIN, B_AND, iv[j], iv[j]);
+    op_reg("or", tn, KW_BIN, B_OR, iv[j], iv[j]);
+    op_reg("xor", tn, KW_BIN, B_XOR, iv[j], iv[j]);
+    op_reg("eq", tn, KW_BIN, B_VEQ, iv[j], iv[j]);
+    op_reg("gt", tn, KW_BIN, B_VGT, iv[j], iv[j]);
+    op_reg("loadu", tn, KW_LOAD, 1, iv[j], iv[j]);
+    op_reg("storeu", tn, KW_STORE, 1, iv[j], TV);
+  }
+  op_reg("mul", "i32x8", KW_BIN, B_MUL, TI8, TI8);
+  for (u8 i = 0; i < NCASTS; i++) op_reg(cs[i], tname[cast_to[i]], KW_CAST, i, cast_from[i], cast_to[i]);
+  for (int j = 0; j < 5; j++) op_reg("select", tname[st[j]], KW_SEL, 0, st[j], st[j]);
+  for (int j = 0; j < 8; j++) { op_reg("load", tname[lt[j]], KW_LOAD, 0, lt[j], lt[j]); op_reg("store", tname[lt[j]], KW_STORE, 0, lt[j], TV); }
   op_reg("load8", "i64", KW_LOAD, 2, TI, TI);
   op_reg("load32", "i64", KW_LOAD, 3, TI, TI);
   op_reg("store8", "i64", KW_STORE, 2, TI, TV);
@@ -646,6 +662,8 @@ INL int ptype(const u8 *p, u32 n) {
   case S3('b', 'o', 'o') | (u64)'l' << 24: return TB;
   case S3('v', 'o', 'i') | (u64)'d' << 24: return TV;
   case S3('f', '3', '2') | (u64)'x' << 24 | (u64)'8' << 32: return TV8;
+  case S3('u', '8', 'x') | (u64)'3' << 24 | (u64)'2' << 32: return TU8;
+  case S3('i', '3', '2') | (u64)'x' << 24 | (u64)'8' << 32: return TI8;
   }
   return -1;
 }
@@ -854,7 +872,7 @@ static __attribute__((noinline)) Opnd literal(u32 s, u32 e, u8 cm) {
   else if (n >= 7 && src[e - 6] == ':') tl = 5;
   else fail("syntax", s, e, "operand: %value or literal:type");
   int t = ptype(src + e - tl, tl);
-  if (t < 0) fail("unknown_type", e - tl, e, "i64|f64|f32|f32x8|ptr|bool|void");
+  if (t < 0) fail("unknown_type", e - tl, e, "i64|f64|f32|f32x8|u8x32|i32x8|ptr|bool|void");
   u32 ln = n - tl - 1;
   u64 bits = 0;
   int ok = 0;
@@ -924,7 +942,7 @@ static u32 parse_params(int fn_style, u32 *ids, u8 *pt) {
     u32 t0 = TKS, t1 = TKE;
     int cm = t1 > t0 && src[t1 - 1] == ',';
     int t = ptype(src + t0, t1 - t0 - (u32)cm);
-    if (UNLIKELY(t < 0)) fail("unknown_type", t0, t1, "i64|f64|f32|f32x8|ptr|bool|void");
+    if (UNLIKELY(t < 0)) fail("unknown_type", t0, t1, "i64|f64|f32|f32x8|u8x32|i32x8|ptr|bool|void");
     if (UNLIKELY(t == TV)) fail("type_mismatch", s, t1, "non-void param");
     tp += 2;
     u8 vfl = 0;
@@ -1116,7 +1134,7 @@ static __attribute__((noreturn, noinline)) void op_err(u32 s, u32 e) {
   u32 d = s;
   while (d < e && src[d] != '.') d++;
   if (d == e) fail("syntax", s, e, "op.type");
-  if (ptype(src + d + 1, e - d - 1) < 0) fail("unknown_type", d + 1, e, "i64|f64|f32|f32x8|ptr|bool|void");
+  if (ptype(src + d + 1, e - d - 1) < 0) fail("unknown_type", d + 1, e, "i64|f64|f32|f32x8|u8x32|i32x8|ptr|bool|void");
   fail("bad_op_type", s, e, "op defined for this type");
 }
 
@@ -1126,7 +1144,7 @@ static void parse_def(void) {
   tp += 2;
   u32 t0 = TKS, t1 = TKE;
   int t = ptype(src + t0, t1 - t0);
-  if (UNLIKELY(t < 0)) fail("unknown_type", t0, t1, "i64|f64|f32|f32x8|ptr|bool|void");
+  if (UNLIKELY(t < 0)) fail("unknown_type", t0, t1, "i64|f64|f32|f32x8|u8x32|i32x8|ptr|bool|void");
   tp += 2;
   if (UNLIKELY(!tok_is('='))) fail("syntax", TKS, TKE, "=");
   tp += 2;
@@ -1200,6 +1218,23 @@ static void parse_def(void) {
       x->aux2 = (u32)d;
       expect(')');
     }
+    break;
+  }
+  case KW_SEL: {
+    Opnd a = operand();
+    comma(a);
+    Opnd b = operand();
+    comma(b);
+    Opnd c = operand();
+    nocomma(c);
+    need(a, TB);
+    need(b, o->t);
+    need(c, o->t);
+    if (!w->kernel && isvec(o->t)) fail("bad_op_type", os, oe, "select.{i64|ptr|bool} (kernels also f32|f64)");
+    x->op = O_SEL;
+    x->a = a.id;
+    x->b = b.id;
+    x->c = c.id;
     break;
   }
   case KW_PTRADD: {
@@ -1746,9 +1781,9 @@ static void prep(void) {
         break;
       case O_BIN:
         if (!na || x->a == x->b) break;
-        if (isvec(x->t) ? x->sub > B_DIV : (x->sub == B_DIV || x->sub == B_REM || x->sub > B_XOR)) break;
+        if (isivec(x->t) ? 0 : isvec(x->t) ? x->sub > B_DIV : (x->sub == B_DIV || x->sub == B_REM || x->sub > B_XOR)) break;
         if (fusable(x->b, ep, lep)) { do_fuse(x, x->b, 1, lep); x->b = NONE; }
-        else if (x->sub != B_SUB && x->sub != B_DIV && fusable(x->a, ep, lep)) { u32 a = x->a; x->a = x->b; do_fuse(x, a, 1, lep); x->b = NONE; }
+        else if (x->sub != B_SUB && x->sub != B_DIV && x->sub != B_VGT && fusable(x->a, ep, lep)) { u32 a = x->a; x->a = x->b; do_fuse(x, a, 1, lep); x->b = NONE; }
         if ((x->fl & F_MEM) && x->t == TI) lep[x->dst] = ep;
         break;
       case O_FMA:
@@ -1835,7 +1870,8 @@ static void regalloc(u32 *order, u32 no, u32 *calls, u32 nc, Clob *oc, u32 noc, 
             else { c0 = x->a; if (x->sub != B_SUB && x->sub < B_SHL) c1 = x->b; }
             break;
           case O_PTRADD: c0 = x->a; c1 = x->b; break;
-          case O_CAST: if (x->sub == K_ZEXT || x->sub == K_INTTOPTR || x->sub == K_PTRTOINT) c0 = x->a; break;
+          case O_CAST: if (x->sub == K_ZEXT || x->sub == K_INTTOPTR || x->sub == K_PTRTOINT || x->sub >= K_POPCNT) c0 = x->a; break;
+          case O_SEL: c0 = x->c; c1 = x->b; break;
           case O_FMA: c0 = x->c; c1 = x->a; c2 = x->b; break;
           case O_CALL:
           case O_ICALL:
@@ -1868,7 +1904,7 @@ static void regalloc(u32 *order, u32 no, u32 *calls, u32 nc, Clob *oc, u32 noc, 
         Val *O = &V[owner[cls][best]];
         O->reg = -1;
         O->off = spill;
-        spill += O->type == TV8 ? 32 : 8;
+        spill += is256(O->type) ? 32 : 8;
         r = (int)best;
       }
     }
@@ -1880,7 +1916,7 @@ static void regalloc(u32 *order, u32 no, u32 *calls, u32 nc, Clob *oc, u32 noc, 
     } else {
       X->reg = -1;
       X->off = spill;
-      spill += X->type == TV8 ? 32 : 8;
+      spill += is256(X->type) ? 32 : 8;
     }
   }
   w->spill = spill;
@@ -2224,12 +2260,12 @@ INL void ri8(u8 dg, u8 rm, i8 imm) {
 INL void push_r(u8 r) { if (r >= 8) e8(0x41); e8((u8)(0x50 + (r & 7))); }
 INL void pop_r(u8 r) { if (r >= 8) e8(0x41); e8((u8)(0x58 + (r & 7))); }
 static void vld(u8 r, Rm m, u8 t) {
-  if (m.k == M_REG) { if (m.base != (i8)r) vx(0, 1, 0, t == TV8, 0, 0x28, r, m); }
-  else if (t == TV8) vx(0, 1, 0, 1, 0, 0x10, r, m);
+  if (m.k == M_REG) { if (m.base != (i8)r) vx(0, 1, 0, is256(t), 0, 0x28, r, m); }
+  else if (is256(t)) vx(0, 1, 0, 1, 0, 0x10, r, m);
   else vx(vpp(t), 1, 0, 0, 0, 0x10, r, m);
 }
 static void vst(Rm m, u8 r, u8 t) {
-  if (t == TV8) vx(0, 1, 0, 1, 0, 0x11, r, m);
+  if (is256(t)) vx(0, 1, 0, 1, 0, 0x11, r, m);
   else vx(vpp(t), 1, 0, 0, 0, 0x11, r, m);
 }
 static u32 pool_get(u64 bits) {
@@ -2389,7 +2425,7 @@ static void move1(Loc d, Loc s) {
   } else if (s.k == L_REG) vst(SL((u32)d.off), (u8)s.r, t);
   else if (s.k == L_IMM) imm_store(SL((u32)d.off), s.bits, t == TF);
   else
-    for (u32 k = 0; k < (t == TV8 ? 32u : 8u); k += 8) { rx(0, 0xFF, 6, SL((u32)s.off + k)); rx(0, 0x8F, 0, SL((u32)d.off + k)); }
+    for (u32 k = 0; k < (is256(t) ? 32u : 8u); k += 8) { rx(0, 0xFF, 6, SL((u32)s.off + k)); rx(0, 0x8F, 0, SL((u32)d.off + k)); }
 }
 static void par_move(Loc *d, Loc *s, u32 n) {
   while (n) {
@@ -2567,7 +2603,11 @@ static void bin_vec(Ins *x) {
   u8 ar;
   if (A.k == OD_REG) ar = A.r;
   else { ar = (B.k == OD_REG && B.r == T) ? VTMP : T; vload_od(ar, A, t); }
-  vx(vpp(t), 1, 0, t == TV8, ar, codes[x->sub], T, vrm(B));
+  if (isivec(t)) {
+    static const u8 ib[] = {[B_ADD] = 0xFC, [B_SUB] = 0xF8, [B_AND] = 0xDB, [B_OR] = 0xEB, [B_XOR] = 0xEF, [B_VEQ] = 0x74, [B_VGT] = 0x64};
+    static const u8 id[] = {[B_ADD] = 0xFE, [B_SUB] = 0xFA, [B_MUL] = 0x40, [B_AND] = 0xDB, [B_OR] = 0xEB, [B_XOR] = 0xEF, [B_VEQ] = 0x76, [B_VGT] = 0x66};
+    vx(1, x->sub == B_MUL ? 2 : 1, 0, 1, ar, t == TU8 ? ib[x->sub] : id[x->sub], T, vrm(B));
+  } else vx(vpp(t), 1, 0, t == TV8, ar, codes[x->sub], T, vrm(B));
   vdst_end(D, T, t);
 }
 
@@ -2641,6 +2681,29 @@ static void lea_fn(u8 T, u32 fi) {
   cref_here(fi);
   e32(0);
 }
+static void emit_sel(Ins *x) {
+  Val *D = &w->vals[x->dst];
+  Od C = god(x->a), H = god(x->b), L = god(x->c);
+  if (C.k == OD_IMM || x->b == x->c) {
+    Loc d = vloc(x->dst), s = vloc(C.k == OD_IMM && !C.imm ? x->c : x->b);
+    if (!same_loc(d, s)) move1(d, s);
+    return;
+  }
+  u8 cc = 5;
+  int dr = D->reg;
+  int hd = dr >= 0 && H.k == OD_REG && H.r == dr, ld = dr >= 0 && L.k == OD_REG && L.r == dr;
+  if (hd || (H.k == OD_IMM && L.k != OD_IMM && !ld)) { Od t = H; H = L; L = t; cc = 4; }
+  u8 T = dr >= 0 && !(H.k == OD_REG && H.r == dr) ? (u8)dr : tmp_gp();
+  int cfirst = C.k == OD_REG && C.r == T;
+  if (H.k == OD_IMM) { u8 r = tmp_gp(); movimm(r, H.imm); H.k = OD_REG; H.r = r; }
+  if (!cfirst) gload_od(T, L);
+  if (C.k == OD_REG) rx(1, 0x85, C.r, RR(C.r));
+  else alu_ri(7, SL(C.off), 0);
+  if (cfirst && L.k == OD_IMM && !L.imm) { if (T >= 8) e8(0x41); e8((u8)(0xB8 + (T & 7))); e32(0); }
+  else if (cfirst) gload_od(T, L);
+  rx(1, 0x140u | cc, T, orm(H));
+  gdst_end(D, T);
+}
 static void emit_ins(Ins *x, u32 next) {
   Val *V = w->vals;
   switch (x->op) {
@@ -2699,6 +2762,38 @@ static void emit_ins(Ins *x, u32 next) {
       vdst_end(D, T, x->sub == K_FPEXT ? TF : TF32);
       break;
     }
+    case K_SPLATB:
+    case K_SPLATD: {
+      u8 T = D->reg >= 0 ? (u8)D->reg : VTMP, op = x->sub == K_SPLATB ? 0x78 : 0x58;
+      Od A = god(x->a);
+      if (A.k == OD_REG) { vx(1, 1, 0, 0, 0, 0x6E, T, RR(A.r)); vx(1, 2, 0, 1, 0, op, T, RR(T)); }
+      else vx(1, 2, 0, 1, 0, op, T, vrm(A));
+      vdst_end(D, T, D->type);
+      break;
+    }
+    case K_MOVEMASK: {
+      u8 T = gdst(D);
+      Od A = god(x->a);
+      u8 ar = A.k == OD_REG ? A.r : (vld(VTMP, orm(A), TU8), VTMP);
+      vx(1, 1, 0, 1, 0, 0xD7, T, RR(ar));
+      gdst_end(D, T);
+      break;
+    }
+    case K_POPCNT:
+    case K_TZCNT:
+    case K_LZCNT: {
+      u8 T = gdst(D);
+      Od A = god(x->a);
+      if (A.k == OD_IMM) {
+        u64 v = A.imm;
+        movimm(T, x->sub == K_POPCNT ? (u64)__builtin_popcountll(v) : !v ? 64 : x->sub == K_TZCNT ? (u64)__builtin_ctzll(v) : (u64)__builtin_clzll(v));
+      } else {
+        e8(0xF3);
+        rx(1, x->sub == K_POPCNT ? 0x1B8 : x->sub == K_TZCNT ? 0x1BC : 0x1BD, T, orm(A));
+      }
+      gdst_end(D, T);
+      break;
+    }
     default: {
       u8 T = D->reg >= 0 ? (u8)D->reg : VTMP;
       vx(1, 2, 0, 1, 0, 0x18, T, vrm(god(x->a)));
@@ -2709,6 +2804,7 @@ static void emit_ins(Ins *x, u32 next) {
     break;
   }
   case O_FMA: emit_fma(x); break;
+  case O_SEL: emit_sel(x); break;
   case O_LOAD: {
     Val *D = &V[x->dst];
     Rm m = mem_of(x, x->a, x->c);
@@ -2716,7 +2812,9 @@ static void emit_ins(Ins *x, u32 next) {
     if (!isvec(x->t)) { u8 T = gdst(D); if (x->nx == 1) rx(0, 0x1B6, T, m); else rx(x->nx != 4, 0x8B, T, m); gdst_end(D, T); }
     else {
       u8 T = D->reg >= 0 ? (u8)D->reg : VTMP;
-      if (x->t == TV8) vx(0, 1, 0, 1, 0, (x->fl & F_UNAL) ? 0x10 : 0x28, T, m); else vld(T, m, x->t);
+      if (x->t == TV8) vx(0, 1, 0, 1, 0, (x->fl & F_UNAL) ? 0x10 : 0x28, T, m);
+      else if (isivec(x->t)) vx((x->fl & F_UNAL) ? 2 : 1, 1, 0, 1, 0, 0x6F, T, m);
+      else vld(T, m, x->t);
       vdst_end(D, T, x->t);
     }
     break;
@@ -2736,7 +2834,9 @@ static void emit_ins(Ins *x, u32 next) {
     else if (!isvec(x->t)) rx(1, 0x89, greg(x->b), m);
     else {
       u8 r = S->reg >= 0 ? (u8)S->reg : (vld(VTMP, SL(S->off), x->t), VTMP);
-      if (x->t == TV8) vx(0, 1, 0, 1, 0, (x->fl & F_UNAL) ? 0x11 : 0x29, r, m); else vst(m, r, x->t);
+      if (x->t == TV8) vx(0, 1, 0, 1, 0, (x->fl & F_UNAL) ? 0x11 : 0x29, r, m);
+      else if (isivec(x->t)) vx((x->fl & F_UNAL) ? 2 : 1, 1, 0, 1, 0, 0x7F, r, m);
+      else vst(m, r, x->t);
     }
     break;
   }
@@ -3204,7 +3304,7 @@ static void parse_item(u32 s, u32 e) {
   if (UNLIKELY(TKE - TKS != 2 || src[TKS] != '-' || src[TKS + 1] != '>')) fail("syntax", TKS, TKE, "->");
   tp += 2;
   int rt = ptype(src + TKS, TKE - TKS);
-  if (UNLIKELY(rt < 0)) fail("unknown_type", TKS, TKE, "i64|f64|f32|f32x8|ptr|bool|void");
+  if (UNLIKELY(rt < 0)) fail("unknown_type", TKS, TKE, "i64|f64|f32|f32x8|u8x32|i32x8|ptr|bool|void");
   w->ret = (u8)rt;
   tp += 2;
   w->inl = w->inl_depth = 0;
@@ -3229,7 +3329,7 @@ static void parse_item(u32 s, u32 e) {
   if (w->kernel) {
     if (w->ret != TV) fail("kernel_sig", ns, tp[-1], "kernel fn returns void");
     for (u32 i = 0; i < w->np; i++)
-      if (w->pt[i] == TB || w->pt[i] == TV8) fail("kernel_sig", ns, tp[-1], "kernel params are i64|ptr|f32|f64");
+      if (w->pt[i] == TB || is256(w->pt[i])) fail("kernel_sig", ns, tp[-1], "kernel params are i64|ptr|f32|f64");
     if (w->inl) fail("not_in_kernel", ns, tp[-1], "no @inline on kernels");
   }
   int have_req = 0;
@@ -3819,7 +3919,7 @@ typedef struct { u32 type, lo, hi, id; } SConst;
 static SBuf sb[NSB];
 static u32 spv_next = 1;
 static u32 st_void, st_fn, st_bool, st_u64, st_u32, st_f32, st_f64, st_v3, st_pin, st_gid, st_glsl, st_true, st_false;
-static u32 st_psb[NTYPES], st_pcp[NTYPES];
+static u32 st_psb[NTYPES], st_pcp[NTYPES], st_psb32;
 static SConst *sconsts;
 static u32 nsconsts;
 
@@ -3918,10 +4018,10 @@ static int dominates(u32 *idom, u32 root, u32 a, u32 b) {
 static __attribute__((noreturn)) void kfail(const char *why) { fail("kernel_cfg", w->fname_s, w->fname_s + w->fname_n, why); }
 static int kernel_ok(const Ins *x) {
   switch (x->op) {
-  case O_BIN: case O_CMP: case O_FMA: return x->t != TV8;
-  case O_CAST: return x->sub != K_SPLAT;
-  case O_LOAD: case O_STORE: return !(x->fl & F_UNAL) && !x->nx && !x->pf && (x->t == TI || x->t == TP || x->t == TF || x->t == TF32);
-  case O_PTRADD: case O_BR: case O_BRC: case O_RET: case O_GID: return 1;
+  case O_BIN: case O_CMP: case O_FMA: return !is256(x->t);
+  case O_CAST: return x->sub < K_SPLATB && x->sub != K_SPLAT;
+  case O_LOAD: case O_STORE: return !(x->fl & F_UNAL) && !x->pf && ((!x->nx && (x->t == TI || x->t == TP || x->t == TF || x->t == TF32)) || (x->nx == 4 && x->t == TI));
+  case O_PTRADD: case O_BR: case O_BRC: case O_RET: case O_GID: case O_SEL: return 1;
   default: return 0;
   }
 }
@@ -3935,7 +4035,7 @@ static void emit_spirv_fn(void) {
   u32 *xargs = w->xargs;
   for (u32 i = 0; i < w->nins; i++)
     if (!kernel_ok(&ins[i]))
-      fail("not_in_kernel", w->fname_s, w->fname_s + w->fname_n, "kernel subset: int/bool/f32/f64 ops, cmp, casts (no splat), fma, load/store.{i64,ptr,f32,f64}, ptradd, global_id, br, ret");
+      fail("not_in_kernel", w->fname_s, w->fname_s + w->fname_n, "kernel subset: int/bool/f32/f64 ops, cmp, select, casts (no splat/movemask/popcnt/tzcnt/lzcnt), fma, load/store.{i64,ptr,f32,f64}, load32/store32.i64, ptradd, global_id, br, ret");
   u32 nb = w->nblks, n = nb + 1, VX = nb, s2[2], np_ = w->np, nvals = w->nvals;
   u32 *soff = tz(4ull * (n + 1)), *poff = tz(4ull * (n + 1));
   u32 *sadj = TA(u32, 2 * n + 1), *padj = TA(u32, 2 * n + 1);
@@ -4068,7 +4168,9 @@ static void emit_spirv_fn(void) {
     Blk *B = &blks[rpo[k]];
     for (u32 i = B->first; i < B->last; i++) {
       Ins *x = &ins[i];
-      if (x->op == O_LOAD || x->op == O_STORE) sptr(st_psb, 5349, x->t);
+      if ((x->op == O_LOAD || x->op == O_STORE) && x->nx == 4) {
+        if (!st_psb32) { st_psb32 = sid(); sop(SB_TYPES, 32, 4); spw(SB_TYPES, st_psb32); spw(SB_TYPES, 5349); spw(SB_TYPES, st_u32); }
+      } else if (x->op == O_LOAD || x->op == O_STORE) sptr(st_psb, 5349, x->t);
       u32 nu = uses_of(x, us);
       for (u32 j = 0; j < nu; j++) if (vals[us[j]].fl & VF_CONST) sconst(vals[us[j]].type, vals[us[j]].bits);
       if (x->op == O_CAST && x->sub == K_ZEXT) { sconst(TI, 0); sconst(TI, 1); }
@@ -4128,9 +4230,24 @@ static void emit_spirv_fn(void) {
       case O_FMA:
         sop(F0, 12, 8); spw(F0, sty(x->t)); spw(F0, d); spw(F0, st_glsl); spw(F0, 50); spw(F0, VOP(x->a)); spw(F0, VOP(x->b)); spw(F0, VOP(x->c));
         break;
+      case O_SEL:
+        sop(F0, 169, 6); spw(F0, sty(x->t)); spw(F0, d); spw(F0, VOP(x->a)); spw(F0, VOP(x->b)); spw(F0, VOP(x->c));
+        break;
       case O_LOAD:
       case O_STORE: {
         u32 pid = sid();
+        if (x->nx == 4) {
+          u32 t32 = sid();
+          sop(F0, 120, 4); spw(F0, st_psb32); spw(F0, pid); spw(F0, VOP(x->a));
+          if (x->op == O_LOAD) {
+            sop(F0, 61, 6); spw(F0, st_u32); spw(F0, t32); spw(F0, pid); spw(F0, 2); spw(F0, 4);
+            sop(F0, 113, 4); spw(F0, st_u64); spw(F0, d); spw(F0, t32);
+          } else {
+            sop(F0, 113, 4); spw(F0, st_u32); spw(F0, t32); spw(F0, VOP(x->b));
+            sop(F0, 62, 5); spw(F0, pid); spw(F0, t32); spw(F0, 2); spw(F0, 4);
+          }
+          break;
+        }
         sop(F0, 120, 4); spw(F0, st_psb[x->t]); spw(F0, pid); spw(F0, VOP(x->a));
         u32 al = x->t == TF32 ? 4 : 8;
         if (x->op == O_LOAD) { sop(F0, 61, 6); spw(F0, sty(x->t)); spw(F0, d); spw(F0, pid); spw(F0, 2); spw(F0, al); }
@@ -4887,12 +5004,17 @@ int rigc_main(long *sp) {
   FnRec *M = fn_lookup(fht, fmask, fn_hash((const u8 *)"main", 4), (const u8 *)"main", 4);
   if (!M && g.spirv_path) return 0;
   if (!M) fail("no_main", g.srclen, g.srclen, "fn main() -> i64");
-  if (M->np || M->ret != TI || M->kernel) fail("main_sig", M->ns, M->ns + 4, "fn main() -> i64");
+  int main_args = M->np == 3 && M->sig == ((u64)TI | (u64)TP << 4 | (u64)TP << 8);
+  if ((M->np && !main_args) || M->ret != TI || M->kernel) fail("main_sig", M->ns, M->ns + 4, "fn main() -> i64 | fn main(%argc: i64, %argv: ptr, %envp: ptr) -> i64");
   static u8 hdr[CODE_OFF] = {0x7F, 'E', 'L', 'F', 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0x3E, 0, 1, 0, 0, 0};
-  static u8 stub[16] = {0xE8, 0, 0, 0, 0, 0x48, 0x89, 0xC7, 0xB8, 0xE7, 0, 0, 0, 0x0F, 0x05, 0xCC};
-  u32 stub_off = off, rel = (g.chunks[M->chunk].base + M->off) - (stub_off + 5);
-  memcpy(stub + 1, &rel, 4);
-  off += 16;
+  static u8 stub[32] = {0x48, 0x8B, 0x3C, 0x24, 0x48, 0x8D, 0x74, 0x24, 0x08, 0x48, 0x8D, 0x54, 0xFE, 0x08};
+  u32 sargs = main_args ? 14 : 0, slen_ = main_args ? 32 : 16;
+  static const u8 stail[] = {0xE8, 0, 0, 0, 0, 0x48, 0x89, 0xC7, 0xB8, 0xE7, 0, 0, 0, 0x0F, 0x05};
+  memcpy(stub + sargs, stail, sizeof stail);
+  memset(stub + sargs + sizeof stail, 0xCC, slen_ - sargs - sizeof stail);
+  u32 stub_off = off, rel = (g.chunks[M->chunk].base + M->off) - (stub_off + sargs + 5);
+  memcpy(stub + sargs + 1, &rel, 4);
+  off += slen_;
   u64 sbytes = 0;
   for (u32 c = 0; c < g.nchunks; c++)
     for (u32 i = 0; i < g.chunks[c].nsr; i++) sbytes += g.chunks[c].srefs[i].n;
@@ -4934,7 +5056,7 @@ int rigc_main(long *sp) {
     u32 n = 0;
     iov[n++] = (Iov){hdr, CODE_OFF};
     for (u32 c = 0; c < g.nchunks; c++) iov[n++] = (Iov){g.chunks[c].code, g.chunks[c].len};
-    iov[n++] = (Iov){stub, 16};
+    iov[n++] = (Iov){stub, slen_};
     iov[n++] = (Iov){sbuf, (u64)(so - sbuf)};
     write_out(outpath, iov, n);
     if (g.cache_on) cache_save();

@@ -1,0 +1,7 @@
+fn main() -> i64 {
+entry:
+  %c: bool = eq.i64 1:i64, 1:i64
+  %x: f64 = select.f64 %c, 1.0:f64, 2.0:f64
+  %r: i64 = fptosi.i64 %x
+  ret %r
+}

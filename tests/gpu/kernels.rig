@@ -47,3 +47,42 @@ pos(%v: i64):
 done:
   ret
 }
+
+kernel fn flip32(%buf: ptr, %n: i64) -> void {
+entry:
+  %i: i64 = global_id 0:i64
+  %in: bool = lt.i64 %i, %n
+  br %in, body, done
+body:
+  %o: i64 = mul.i64 %i, 4:i64
+  %p: ptr = ptradd.ptr %buf, %o
+  %v: i64 = load32.i64 %p
+  %alive: bool = eq.i64 %v, 1:i64
+  %nv: i64 = select.i64 %alive, 0:i64, 1:i64
+  store32.i64 %p, %nv
+  br done
+done:
+  ret
+}
+
+kernel fn selk(%buf: ptr, %n: i64, %lo: f32) -> void {
+entry:
+  %i: i64 = global_id 0:i64
+  %in: bool = lt.i64 %i, %n
+  br %in, body, done
+body:
+  %o: i64 = mul.i64 %i, 8:i64
+  %p: ptr = ptradd.ptr %buf, %o
+  %v: f64 = load.f64 %p
+  %neg: bool = lt.f64 %v, 0.0:f64
+  %r: f64 = select.f64 %neg, 0.0:f64, %v
+  store.f64 %p, %r
+  %v32: f32 = fptrunc.f32 %r
+  %big: bool = select.bool %neg, 0:bool, 1:bool
+  %s32: f32 = select.f32 %big, %v32, %lo
+  %s64: f64 = fpext.f64 %s32
+  store.f64 %p, %s64
+  br done
+done:
+  ret
+}

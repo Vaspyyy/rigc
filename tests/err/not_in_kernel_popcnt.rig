@@ -1,0 +1,6 @@
+kernel fn k(%buf: ptr, %n: i64) -> void {
+entry:
+  %c: i64 = popcnt.i64 %n
+  store.i64 %buf, %c
+  ret
+}
