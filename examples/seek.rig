@@ -443,7 +443,59 @@ fin(%r: i64):
   ret %r
 }
 
-fn seek_job(%ctx: ptr, %i: i64) -> void {
+fn seek_buf(%slot: ptr, %need: i64) -> ptr {
+entry:
+  %buf: ptr = load.ptr %slot
+  %cp: ptr = ptradd.ptr %slot, 8:i64
+  %cap: i64 = load.i64 %cp
+  %fits: bool = le.i64 %need, %cap
+  br %fits, have, grow
+have:
+  ret %buf
+grow:
+  %old: bool = ne.ptr %buf, 0:ptr
+  br %old, drop, fresh
+drop:
+  %u: i64 = syscall 11:i64, %buf, %cap
+  br fresh
+fresh:
+  %small: bool = lt.i64 %need, 67108864:i64
+  %nc: i64 = select.i64 %small, 67108864:i64, %need
+  %m: i64 = syscall 9:i64, 0:i64, %nc, 3:i64, 16418:i64, -1:i64, 0:i64
+  %bad: bool = lt.i64 %m, 0:i64
+  br %bad, fail, ok
+fail:
+  store.ptr %slot, 0:ptr
+  store.i64 %cp, 0:i64
+  ret 0:ptr
+ok:
+  %nb: ptr = inttoptr.ptr %m
+  store.ptr %slot, %nb
+  store.i64 %cp, %nc
+  ret %nb
+}
+
+fn seek_job(%ctx: ptr, %k: i64) -> void {
+entry:
+  %so: i64 = shl.i64 %k, 6:i64
+  %so2: i64 = add.i64 %so, 256:i64
+  %slot: ptr = ptradd.ptr %ctx, %so2
+  %nextp: ptr = ptradd.ptr %ctx, 192:i64
+  %nfp: ptr = ptradd.ptr %ctx, 24:i64
+  %nf: i64 = load.i64 %nfp
+  br next
+next:
+  %i: i64 = atomic_add.i64 %nextp, 1:i64
+  %more: bool = lt.i64 %i, %nf
+  br %more, file, done
+file:
+  call seek_file(%ctx, %slot, %i)
+  br next
+done:
+  ret
+}
+
+fn seek_file(%ctx: ptr, %slot: ptr, %i: i64) -> void {
 entry:
   %fp: ptr = ptradd.ptr %ctx, 16:i64
   %files: ptr = load.ptr %fp
@@ -473,11 +525,10 @@ map:
   %s4k: i64 = add.i64 %size, 4096:i64
   %insize: i64 = and.i64 %s4k, -4096:i64
   %total: i64 = add.i64 %insize, %bound
-  %m: i64 = syscall 9:i64, 0:i64, %total, 3:i64, 16418:i64, -1:i64, 0:i64
-  %mbad: bool = lt.i64 %m, 0:i64
+  %buf: ptr = call seek_buf(%slot, %total)
+  %mbad: bool = eq.ptr %buf, 0:ptr
   br %mbad, err, read
 read:
-  %buf: ptr = inttoptr.ptr %m
   %n: i64 = call io_read_file(%path, %buf, %size)
   %rbad: bool = lt.i64 %n, 0:i64
   br %rbad, rerr, bin
@@ -513,7 +564,6 @@ copy:
   store.i64 %r24, %olen
   br unmap
 unmap:
-  %u: i64 = syscall 11:i64, %m, %total
   br done
 done:
   ret
@@ -607,7 +657,8 @@ radd:
   br search
 search:
   %nf: i64 = load.i64 %st24
-  %ctx: ptr = alloca 256:i64
+  %ctx: ptr = alloca 4352:i64
+  call mem_set(%ctx, 0:i64, 4352:i64)
   %mapped: bool = call seek_resmap(%ctx)
   br %mapped, go, oom
 oom:
@@ -630,7 +681,8 @@ go:
   %nw2: i64 = select.i64 %nhi, 63:i64, %nw1
   %pool: ptr = call thr_pool_new(%nw2)
   %jf: ptr = fnaddr seek_job
-  call thr_parallel_for(%pool, %jf, %ctx, %nf)
+  %nt: i64 = add.i64 %nw2, 1:i64
+  call thr_parallel_for(%pool, %jf, %ctx, %nt)
   call thr_pool_join(%pool)
   %w: ptr = call w_new(1:i64, 262144:i64)
   %err0: i64 = load.i64 %st32
