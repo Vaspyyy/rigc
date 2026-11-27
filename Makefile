@@ -8,6 +8,7 @@ build/rigc: src/rigc.c
 
 test: build/rigc
 	@sh tests/run.sh
+	@RIGC=build/rigc sh tests/std.sh
 
 build/rigvk: tools/rigvk.c
 	@mkdir -p build
