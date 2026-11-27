@@ -1,0 +1,680 @@
+import "std/term.rig"
+import "std/thread.rig"
+import "std/time.rig"
+
+fn life_ncpu() -> i64 {
+entry:
+  %m: ptr = alloca 128:i64
+  %r: i64 = syscall 204:i64, 0:i64, 128:i64, %m
+  %ok: bool = gt.i64 %r, 0:i64
+  br %ok, cnt(0:i64, 0:i64), one
+one:
+  ret 1:i64
+cnt(%i: i64, %c: i64):
+  %more: bool = lt.i64 %i, %r
+  br %more, add, fin
+add:
+  %p: ptr = ptradd.ptr %m, %i
+  %v: i64 = load.i64 %p
+  %pc: i64 = popcnt.i64 %v
+  %c2: i64 = add.i64 %c, %pc
+  %i2: i64 = add.i64 %i, 8:i64
+  br cnt(%i2, %c2)
+fin:
+  %zero: bool = eq.i64 %c, 0:i64
+  %res: i64 = select.i64 %zero, 1:i64, %c
+  ret %res
+}
+
+fn life_arg_i64(%p: ptr) -> i64 {
+entry:
+  %n: i64 = call str_len(%p)
+  %pos: ptr = alloca 8:i64
+  %v: i64 = call parse_i64(%p, %n, %pos)
+  %e: i64 = load.i64 %pos
+  %full: bool = eq.i64 %e, %n
+  %some: bool = gt.i64 %n, 0:i64
+  %ok: bool = and.bool %full, %some
+  %res: i64 = select.i64 %ok, %v, -1:i64
+  ret %res
+}
+
+fn life_size(%opt: ptr, %p: ptr) -> bool {
+entry:
+  %n: i64 = call str_len(%p)
+  %pos: ptr = alloca 8:i64
+  %w: i64 = call parse_i64(%p, %n, %pos)
+  %e: i64 = load.i64 %pos
+  %neg: bool = lt.i64 %e, 0:i64
+  br %neg, bad, sep
+sep:
+  %xp: ptr = ptradd.ptr %p, %e
+  %xc: i64 = load8.i64 %xp
+  %isx: bool = eq.i64 %xc, 120:i64
+  br %isx, second, bad
+second:
+  %e1: i64 = add.i64 %e, 1:i64
+  %rest: ptr = ptradd.ptr %p, %e1
+  %rn: i64 = sub.i64 %n, %e1
+  %h: i64 = call parse_i64(%rest, %rn, %pos)
+  %e2: i64 = load.i64 %pos
+  %full: bool = eq.i64 %e2, %rn
+  %wpos: bool = gt.i64 %w, 0:i64
+  %wlo: i64 = and.i64 %w, 31:i64
+  %w32: bool = eq.i64 %wlo, 0:i64
+  %wmax: bool = le.i64 %w, 8192:i64
+  %hpos: bool = gt.i64 %h, 0:i64
+  %hmax: bool = le.i64 %h, 8192:i64
+  %k1: bool = and.bool %full, %wpos
+  %k2: bool = and.bool %k1, %w32
+  %k3: bool = and.bool %k2, %wmax
+  %k4: bool = and.bool %k3, %hpos
+  %k5: bool = and.bool %k4, %hmax
+  br %k5, good, bad
+good:
+  %pw: ptr = ptradd.ptr %opt, 16:i64
+  store.i64 %pw, %w
+  %ph: ptr = ptradd.ptr %opt, 24:i64
+  store.i64 %ph, %h
+  ret 1:bool
+bad:
+  ret 0:bool
+}
+
+fn life_opt(%opt: ptr, %a: ptr, %v: ptr) -> i64 {
+entry:
+  %s1: ptr = str "--headless\0"
+  %e1: bool = call cstr_eq(%a, %s1)
+  br %e1, headless, t2
+headless:
+  store.i64 %opt, 1:i64
+  ret 1:i64
+t2:
+  %s2: ptr = str "--dump\0"
+  %e2: bool = call cstr_eq(%a, %s2)
+  br %e2, dump, t3
+dump:
+  %p48: ptr = ptradd.ptr %opt, 48:i64
+  store.i64 %p48, 1:i64
+  ret 1:i64
+t3:
+  %nov: bool = eq.ptr %v, 0:ptr
+  br %nov, bad, t4
+t4:
+  %s4: ptr = str "--frames\0"
+  %e4: bool = call cstr_eq(%a, %s4)
+  br %e4, frames, t5
+frames:
+  %fv: i64 = call life_arg_i64(%v)
+  %fbad: bool = lt.i64 %fv, 0:i64
+  br %fbad, bad, fok
+fok:
+  %p8: ptr = ptradd.ptr %opt, 8:i64
+  store.i64 %p8, %fv
+  ret 2:i64
+t5:
+  %s5: ptr = str "--seed\0"
+  %e5: bool = call cstr_eq(%a, %s5)
+  br %e5, seed, t6
+seed:
+  %sv: i64 = call life_arg_i64(%v)
+  %sbad: bool = lt.i64 %sv, 0:i64
+  br %sbad, bad, sok
+sok:
+  %p32: ptr = ptradd.ptr %opt, 32:i64
+  store.i64 %p32, %sv
+  ret 2:i64
+t6:
+  %s6: ptr = str "--size\0"
+  %e6: bool = call cstr_eq(%a, %s6)
+  br %e6, size, t7
+size:
+  %zok: bool = call life_size(%opt, %v)
+  br %zok, two, bad
+two:
+  ret 2:i64
+t7:
+  %s7: ptr = str "--pattern\0"
+  %e7: bool = call cstr_eq(%a, %s7)
+  br %e7, pat, bad
+pat:
+  %sg: ptr = str "glider\0"
+  %eg: bool = call cstr_eq(%v, %sg)
+  %sr: ptr = str "random\0"
+  %er: bool = call cstr_eq(%v, %sr)
+  %either: bool = or.bool %eg, %er
+  br %either, pok, bad
+pok:
+  %gv: i64 = zext.i64 %eg
+  %p40: ptr = ptradd.ptr %opt, 40:i64
+  store.i64 %p40, %gv
+  ret 2:i64
+bad:
+  ret 0:i64
+}
+
+fn life_autosize(%opt: ptr) -> void {
+entry:
+  %pw: ptr = ptradd.ptr %opt, 16:i64
+  %ph: ptr = ptradd.ptr %opt, 24:i64
+  %w0: i64 = load.i64 %pw
+  %set: bool = gt.i64 %w0, 0:i64
+  br %set, done, pick
+pick:
+  %hl: i64 = load.i64 %opt
+  %ish: bool = ne.i64 %hl, 0:i64
+  br %ish, fixed(64:i64, 48:i64), tsz
+tsz:
+  %ts: ptr = alloca 16:i64
+  %r: i64 = call term_size(1:i64, %ts)
+  %ok: bool = eq.i64 %r, 0:i64
+  br %ok, fromterm, fixed(64:i64, 24:i64)
+fromterm:
+  %cols: i64 = load.i64 %ts
+  %rp: ptr = ptradd.ptr %ts, 8:i64
+  %rows: i64 = load.i64 %rp
+  %c32: i64 = and.i64 %cols, -32:i64
+  %csmall: bool = lt.i64 %c32, 32:i64
+  %cw: i64 = select.i64 %csmall, 32:i64, %c32
+  %cbig: bool = gt.i64 %cw, 8192:i64
+  %cw2: i64 = select.i64 %cbig, 8192:i64, %cw
+  %r1: i64 = sub.i64 %rows, 1:i64
+  %rsmall: bool = lt.i64 %r1, 8:i64
+  %rh: i64 = select.i64 %rsmall, 8:i64, %r1
+  %rbig: bool = gt.i64 %rh, 8192:i64
+  %rh2: i64 = select.i64 %rbig, 8192:i64, %rh
+  br fixed(%cw2, %rh2)
+fixed(%fw: i64, %fh: i64):
+  store.i64 %pw, %fw
+  store.i64 %ph, %fh
+  br done
+done:
+  ret
+}
+
+fn life_seed(%ctx: ptr, %seed: i64) -> void {
+entry:
+  %g: ptr = load.ptr %ctx
+  %sp: ptr = ptradd.ptr %ctx, 16:i64
+  %s: i64 = load.i64 %sp
+  %wp: ptr = ptradd.ptr %ctx, 24:i64
+  %w: i64 = load.i64 %wp
+  %hp: ptr = ptradd.ptr %ctx, 32:i64
+  %h: i64 = load.i64 %hp
+  %st: i64 = xor.i64 %seed, 0x9E3779B97F4A7C15:i64
+  %z: bool = eq.i64 %st, 0:i64
+  %st0: i64 = select.i64 %z, 1:i64, %st
+  br row(1:i64, %st0)
+row(%y: i64, %s1: i64):
+  %more: bool = le.i64 %y, %h
+  br %more, rb, done
+rb:
+  %ys: i64 = mul.i64 %y, %s
+  %ro: i64 = add.i64 %ys, 32:i64
+  %rp: ptr = ptradd.ptr %g, %ro
+  br col(0:i64, %s1)
+col(%x: i64, %s2: i64):
+  %cm: bool = lt.i64 %x, %w
+  br %cm, cb, rnext(%s2)
+cb:
+  %a: i64 = shl.i64 %s2, 13:i64
+  %s3: i64 = xor.i64 %s2, %a
+  %b: i64 = shr.i64 %s3, 7:i64
+  %s4: i64 = xor.i64 %s3, %b
+  %c: i64 = shl.i64 %s4, 17:i64
+  %s5: i64 = xor.i64 %s4, %c
+  %t: i64 = shr.i64 %s5, 32:i64
+  %t3: i64 = and.i64 %t, 3:i64
+  %al: bool = eq.i64 %t3, 0:i64
+  %v: i64 = zext.i64 %al
+  %cp: ptr = ptradd.ptr %rp, %x
+  store8.i64 %cp, %v
+  %x1: i64 = add.i64 %x, 1:i64
+  br col(%x1, %s5)
+rnext(%s6: i64):
+  %y1: i64 = add.i64 %y, 1:i64
+  br row(%y1, %s6)
+done:
+  ret
+}
+
+fn life_set(%ctx: ptr, %x: i64, %y: i64) -> void {
+entry:
+  %g: ptr = load.ptr %ctx
+  %sp: ptr = ptradd.ptr %ctx, 16:i64
+  %s: i64 = load.i64 %sp
+  %y1: i64 = add.i64 %y, 1:i64
+  %ys: i64 = mul.i64 %y1, %s
+  %ro: i64 = add.i64 %ys, 32:i64
+  %o: i64 = add.i64 %ro, %x
+  %p: ptr = ptradd.ptr %g, %o
+  store8.i64 %p, 1:i64
+  ret
+}
+
+fn life_glider(%ctx: ptr) -> void {
+entry:
+  call life_set(%ctx, 2:i64, 1:i64)
+  call life_set(%ctx, 3:i64, 2:i64)
+  call life_set(%ctx, 1:i64, 3:i64)
+  call life_set(%ctx, 2:i64, 3:i64)
+  call life_set(%ctx, 3:i64, 3:i64)
+  ret
+}
+
+fn life_row(%ctx: ptr, %i: i64) -> void {
+entry:
+  %src: ptr = load.ptr %ctx
+  %dp: ptr = ptradd.ptr %ctx, 8:i64
+  %dst: ptr = load.ptr %dp
+  %sp: ptr = ptradd.ptr %ctx, 16:i64
+  %s: i64 = load.i64 %sp
+  %wp: ptr = ptradd.ptr %ctx, 24:i64
+  %w: i64 = load.i64 %wp
+  %y: i64 = add.i64 %i, 1:i64
+  %ys: i64 = mul.i64 %y, %s
+  %ro: i64 = add.i64 %ys, 32:i64
+  %m: ptr = ptradd.ptr %src, %ro
+  %ns: i64 = sub.i64 0:i64, %s
+  %u: ptr = ptradd.ptr %m, %ns
+  %d: ptr = ptradd.ptr %m, %s
+  %o: ptr = ptradd.ptr %dst, %ro
+  %one: u8x32 = splat.u8x32 1:i64
+  %two: u8x32 = splat.u8x32 2:i64
+  %three: u8x32 = splat.u8x32 3:i64
+  br loop(0:i64)
+loop(%x: i64):
+  %pu: ptr = ptradd.ptr %u, %x
+  %pm: ptr = ptradd.ptr %m, %x
+  %pd: ptr = ptradd.ptr %d, %x
+  %pul: ptr = ptradd.ptr %pu, -1:i64
+  %pur: ptr = ptradd.ptr %pu, 1:i64
+  %pml: ptr = ptradd.ptr %pm, -1:i64
+  %pmr: ptr = ptradd.ptr %pm, 1:i64
+  %pdl: ptr = ptradd.ptr %pd, -1:i64
+  %pdr: ptr = ptradd.ptr %pd, 1:i64
+  %ul: u8x32 = loadu.u8x32 %pul
+  %uc: u8x32 = load.u8x32 %pu
+  %ur: u8x32 = loadu.u8x32 %pur
+  %ml: u8x32 = loadu.u8x32 %pml
+  %c: u8x32 = load.u8x32 %pm
+  %mr: u8x32 = loadu.u8x32 %pmr
+  %dl: u8x32 = loadu.u8x32 %pdl
+  %dc: u8x32 = load.u8x32 %pd
+  %dr: u8x32 = loadu.u8x32 %pdr
+  %n1: u8x32 = add.u8x32 %ul, %uc
+  %n2: u8x32 = add.u8x32 %n1, %ur
+  %n3: u8x32 = add.u8x32 %n2, %ml
+  %n4: u8x32 = add.u8x32 %n3, %mr
+  %n5: u8x32 = add.u8x32 %n4, %dl
+  %n6: u8x32 = add.u8x32 %n5, %dc
+  %n: u8x32 = add.u8x32 %n6, %dr
+  %e3: u8x32 = eq.u8x32 %n, %three
+  %e2: u8x32 = eq.u8x32 %n, %two
+  %born: u8x32 = and.u8x32 %e3, %one
+  %stay: u8x32 = and.u8x32 %e2, %c
+  %next: u8x32 = or.u8x32 %born, %stay
+  %po: ptr = ptradd.ptr %o, %x
+  store.u8x32 %po, %next
+  %x1: i64 = add.i64 %x, 32:i64
+  %more: bool = lt.i64 %x1, %w
+  br %more, loop(%x1), done
+done:
+  ret
+}
+
+fn life_step(%pool: ptr, %f: ptr, %ctx: ptr) -> void {
+entry:
+  %hp: ptr = ptradd.ptr %ctx, 32:i64
+  %h: i64 = load.i64 %hp
+  call thr_parallel_for(%pool, %f, %ctx, %h)
+  %a: ptr = load.ptr %ctx
+  %bp: ptr = ptradd.ptr %ctx, 8:i64
+  %b: ptr = load.ptr %bp
+  store.ptr %ctx, %b
+  store.ptr %bp, %a
+  ret
+}
+
+fn life_stats(%ctx: ptr, %out: ptr) -> void {
+entry:
+  %g: ptr = load.ptr %ctx
+  %sp: ptr = ptradd.ptr %ctx, 16:i64
+  %s: i64 = load.i64 %sp
+  %wp: ptr = ptradd.ptr %ctx, 24:i64
+  %w: i64 = load.i64 %wp
+  %hp: ptr = ptradd.ptr %ctx, 32:i64
+  %h: i64 = load.i64 %hp
+  br row(1:i64, 0:i64, 0xcbf29ce484222325:i64)
+row(%y: i64, %a: i64, %hs: i64):
+  %more: bool = le.i64 %y, %h
+  br %more, rb, done
+rb:
+  %ys: i64 = mul.i64 %y, %s
+  %ro: i64 = add.i64 %ys, 32:i64
+  %rp: ptr = ptradd.ptr %g, %ro
+  br col(0:i64, %a, %hs)
+col(%x: i64, %a2: i64, %h2: i64):
+  %cm: bool = lt.i64 %x, %w
+  br %cm, cb, rnext(%a2, %h2)
+cb:
+  %cp: ptr = ptradd.ptr %rp, %x
+  %v: i64 = load8.i64 %cp
+  %a3: i64 = add.i64 %a2, %v
+  %hx: i64 = xor.i64 %h2, %v
+  %h3: i64 = mul.i64 %hx, 0x100000001b3:i64
+  %x1: i64 = add.i64 %x, 1:i64
+  br col(%x1, %a3, %h3)
+rnext(%a4: i64, %h4: i64):
+  %y1: i64 = add.i64 %y, 1:i64
+  br row(%y1, %a4, %h4)
+done:
+  store.i64 %out, %a
+  %o8: ptr = ptradd.ptr %out, 8:i64
+  store.i64 %o8, %hs
+  ret
+}
+
+fn life_render(%w: ptr, %ctx: ptr, %dead: i64, %alive: i64, %buf: ptr) -> void {
+entry:
+  %g: ptr = load.ptr %ctx
+  %sp: ptr = ptradd.ptr %ctx, 16:i64
+  %s: i64 = load.i64 %sp
+  %wp: ptr = ptradd.ptr %ctx, 24:i64
+  %wd: i64 = load.i64 %wp
+  %hp: ptr = ptradd.ptr %ctx, 32:i64
+  %h: i64 = load.i64 %hp
+  %vd: u8x32 = splat.u8x32 %dead
+  %dx: i64 = xor.i64 %dead, %alive
+  %vx: u8x32 = splat.u8x32 %dx
+  %one: u8x32 = splat.u8x32 1:i64
+  %nlp: ptr = ptradd.ptr %buf, %wd
+  %wd1: i64 = add.i64 %wd, 1:i64
+  br row(1:i64)
+row(%y: i64):
+  %more: bool = le.i64 %y, %h
+  br %more, rb, done
+rb:
+  %ys: i64 = mul.i64 %y, %s
+  %ro: i64 = add.i64 %ys, 32:i64
+  %rp: ptr = ptradd.ptr %g, %ro
+  br col(0:i64)
+col(%x: i64):
+  %src: ptr = ptradd.ptr %rp, %x
+  %c: u8x32 = load.u8x32 %src
+  %m: u8x32 = eq.u8x32 %c, %one
+  %a: u8x32 = and.u8x32 %m, %vx
+  %ch: u8x32 = xor.u8x32 %a, %vd
+  %dp: ptr = ptradd.ptr %buf, %x
+  storeu.u8x32 %dp, %ch
+  %x1: i64 = add.i64 %x, 32:i64
+  %cm: bool = lt.i64 %x1, %wd
+  br %cm, col(%x1), rend
+rend:
+  store8.i64 %nlp, 10:i64
+  call w_bytes(%w, %buf, %wd1)
+  %y1: i64 = add.i64 %y, 1:i64
+  br row(%y1)
+done:
+  ret
+}
+
+fn life_noisig(%fd: i64) -> void {
+entry:
+  %t: ptr = alloca 64:i64
+  %r: i64 = syscall 16:i64, %fd, 21505:i64, %t
+  %bad: bool = lt.i64 %r, 0:i64
+  br %bad, done, set
+set:
+  %lp: ptr = ptradd.ptr %t, 12:i64
+  %lf: i64 = load32.i64 %lp
+  %lf2: i64 = and.i64 %lf, -2:i64
+  store32.i64 %lp, %lf2
+  %r2: i64 = syscall 16:i64, %fd, 21506:i64, %t
+  br done
+done:
+  ret
+}
+
+fn life_poll_quit(%ms: i64) -> bool {
+entry:
+  %pfd: ptr = alloca 8:i64
+  store32.i64 %pfd, 0:i64
+  %ev: ptr = ptradd.ptr %pfd, 4:i64
+  store32.i64 %ev, 1:i64
+  %r: i64 = syscall 7:i64, %pfd, 1:i64, %ms
+  %rdy: bool = gt.i64 %r, 0:i64
+  br %rdy, rd, no
+rd:
+  %b: ptr = alloca 64:i64
+  %n: i64 = syscall 0:i64, 0:i64, %b, 64:i64
+  %got: bool = gt.i64 %n, 0:i64
+  br %got, scan(0:i64), eof
+eof:
+  %ns: i64 = mul.i64 %ms, 1000000:i64
+  call time_sleep_ns(%ns)
+  ret 0:bool
+scan(%k: i64):
+  %more: bool = lt.i64 %k, %n
+  br %more, chk, no
+chk:
+  %cp: ptr = ptradd.ptr %b, %k
+  %c: i64 = load8.i64 %cp
+  %q: bool = eq.i64 %c, 113:i64
+  %cc: bool = eq.i64 %c, 3:i64
+  %stop: bool = or.bool %q, %cc
+  %k1: i64 = add.i64 %k, 1:i64
+  br %stop, yes, scan(%k1)
+yes:
+  ret 1:bool
+no:
+  ret 0:bool
+}
+
+fn life_status(%w: ptr, %ctx: ptr, %gen: i64, %ns: i64, %nt: i64) -> void {
+entry:
+  %s1: ptr = str "gen "
+  call w_bytes(%w, %s1, 4:i64)
+  call w_i64(%w, %gen)
+  %s2: ptr = str " | "
+  call w_bytes(%w, %s2, 3:i64)
+  %nf: f64 = sitofp.f64 %ns
+  %ms: f64 = div.f64 %nf, 1000000.0:f64
+  call w_f64(%w, %ms, 3:i64)
+  %s3: ptr = str " ms/gen | "
+  call w_bytes(%w, %s3, 10:i64)
+  %wp: ptr = ptradd.ptr %ctx, 24:i64
+  %wd: i64 = load.i64 %wp
+  %hp: ptr = ptradd.ptr %ctx, 32:i64
+  %h: i64 = load.i64 %hp
+  call w_i64(%w, %wd)
+  call w_char(%w, 120:i64)
+  call w_i64(%w, %h)
+  %s4: ptr = str " | threads "
+  call w_bytes(%w, %s4, 11:i64)
+  call w_i64(%w, %nt)
+  %s5: ptr = str " | q quits"
+  call w_bytes(%w, %s5, 10:i64)
+  call w_char(%w, 27:i64)
+  %s6: ptr = str "[K"
+  call w_bytes(%w, %s6, 2:i64)
+  ret
+}
+
+fn life_interactive(%pool: ptr, %f: ptr, %ctx: ptr, %w: ptr, %frames: i64, %nt: i64) -> i64 {
+entry:
+  %save: ptr = alloca 64:i64
+  %buf: ptr = alloca 8256:i64
+  %r: i64 = call term_raw(0:i64, %save)
+  %tty: bool = eq.i64 %r, 0:i64
+  br %tty, noisig, go
+noisig:
+  call life_noisig(0:i64)
+  br go
+go:
+  call w_term_hide_cursor(%w)
+  call w_term_clear(%w)
+  br frame(0:i64, 0:i64)
+frame(%gen: i64, %ns: i64):
+  call w_term_home(%w)
+  call life_render(%w, %ctx, 32:i64, 35:i64, %buf)
+  call life_status(%w, %ctx, %gen, %ns, %nt)
+  %fl: i64 = call w_flush(%w)
+  %lim: bool = ge.i64 %frames, 0:i64
+  %reached: bool = ge.i64 %gen, %frames
+  %stop: bool = and.bool %lim, %reached
+  br %stop, quit, step
+step:
+  %t0: i64 = call time_now_ns()
+  call life_step(%pool, %f, %ctx)
+  %t1: i64 = call time_now_ns()
+  %dt: i64 = sub.i64 %t1, %t0
+  %q: bool = call life_poll_quit(50:i64)
+  %gen1: i64 = add.i64 %gen, 1:i64
+  br %q, quit, frame(%gen1, %dt)
+quit:
+  call w_char(%w, 10:i64)
+  call w_term_show_cursor(%w)
+  %fl2: i64 = call w_flush(%w)
+  br %tty, restore, out
+restore:
+  %rr: i64 = call term_restore(0:i64, %save)
+  br out
+out:
+  ret 0:i64
+}
+
+fn life_headless(%pool: ptr, %f: ptr, %ctx: ptr, %w: ptr, %frames: i64, %dump: i64) -> i64 {
+entry:
+  br loop(0:i64)
+loop(%g: i64):
+  %more: bool = lt.i64 %g, %frames
+  br %more, step, fin
+step:
+  call life_step(%pool, %f, %ctx)
+  %g1: i64 = add.i64 %g, 1:i64
+  br loop(%g1)
+fin:
+  %st: ptr = alloca 16:i64
+  call life_stats(%ctx, %st)
+  %alive: i64 = load.i64 %st
+  %hp: ptr = ptradd.ptr %st, 8:i64
+  %hash: i64 = load.i64 %hp
+  %s1: ptr = str "gen="
+  call w_bytes(%w, %s1, 4:i64)
+  call w_i64(%w, %frames)
+  %s2: ptr = str " alive="
+  call w_bytes(%w, %s2, 7:i64)
+  call w_i64(%w, %alive)
+  %s3: ptr = str " hash="
+  call w_bytes(%w, %s3, 6:i64)
+  call w_u64_hex(%w, %hash)
+  call w_char(%w, 10:i64)
+  %dd: bool = ne.i64 %dump, 0:i64
+  br %dd, dodump, out
+dodump:
+  %buf: ptr = alloca 8256:i64
+  call life_render(%w, %ctx, 46:i64, 35:i64, %buf)
+  br out
+out:
+  %fl: i64 = call w_flush(%w)
+  ret 0:i64
+}
+
+fn main(%argc: i64, %argv: ptr, %envp: ptr) -> i64 {
+entry:
+  %opt: ptr = alloca 64:i64
+  call mem_set(%opt, 0:i64, 64:i64)
+  %pf: ptr = ptradd.ptr %opt, 8:i64
+  store.i64 %pf, -1:i64
+  %ps: ptr = ptradd.ptr %opt, 32:i64
+  store.i64 %ps, 1:i64
+  br args(1:i64)
+args(%i: i64):
+  %more: bool = lt.i64 %i, %argc
+  br %more, arg, run
+arg:
+  %io: i64 = shl.i64 %i, 3:i64
+  %ap: ptr = ptradd.ptr %argv, %io
+  %a: ptr = load.ptr %ap
+  %vp: ptr = ptradd.ptr %ap, 8:i64
+  %v: ptr = load.ptr %vp
+  %used: i64 = call life_opt(%opt, %a, %v)
+  %bad: bool = eq.i64 %used, 0:i64
+  %ni: i64 = add.i64 %i, %used
+  br %bad, usage, args(%ni)
+usage:
+  %u: ptr = str "{\"err\":\"usage\",\"expected\":\"life [--headless] [--frames N] [--size WxH (W%32==0)] [--seed S] [--pattern glider|random] [--dump]\"}\n\0"
+  %un: i64 = call str_len(%u)
+  %uw: i64 = call io_write_all(2:i64, %u, %un)
+  ret 2:i64
+run:
+  call life_autosize(%opt)
+  %hl: i64 = load.i64 %opt
+  %frames: i64 = load.i64 %pf
+  %pw: ptr = ptradd.ptr %opt, 16:i64
+  %wd: i64 = load.i64 %pw
+  %ph: ptr = ptradd.ptr %opt, 24:i64
+  %h: i64 = load.i64 %ph
+  %seed: i64 = load.i64 %ps
+  %pg: ptr = ptradd.ptr %opt, 40:i64
+  %glider: i64 = load.i64 %pg
+  %pd: ptr = ptradd.ptr %opt, 48:i64
+  %dump: i64 = load.i64 %pd
+  %s: i64 = add.i64 %wd, 64:i64
+  %h2: i64 = add.i64 %h, 2:i64
+  %bytes: i64 = mul.i64 %h2, %s
+  %m0: i64 = syscall 9:i64, 0:i64, %bytes, 3:i64, 34:i64, -1:i64, 0:i64
+  %m1: i64 = syscall 9:i64, 0:i64, %bytes, 3:i64, 34:i64, -1:i64, 0:i64
+  %f0: bool = lt.i64 %m0, 0:i64
+  %f1: bool = lt.i64 %m1, 0:i64
+  %mf: bool = or.bool %f0, %f1
+  br %mf, oom, setup
+oom:
+  ret 3:i64
+setup:
+  %g0: ptr = inttoptr.ptr %m0
+  %g1: ptr = inttoptr.ptr %m1
+  %ctx: ptr = alloca 64:i64
+  store.ptr %ctx, %g0
+  %c8: ptr = ptradd.ptr %ctx, 8:i64
+  store.ptr %c8, %g1
+  %c16: ptr = ptradd.ptr %ctx, 16:i64
+  store.i64 %c16, %s
+  %c24: ptr = ptradd.ptr %ctx, 24:i64
+  store.i64 %c24, %wd
+  %c32: ptr = ptradd.ptr %ctx, 32:i64
+  store.i64 %c32, %h
+  %isg: bool = ne.i64 %glider, 0:i64
+  br %isg, glide, rand
+glide:
+  call life_glider(%ctx)
+  br pool
+rand:
+  call life_seed(%ctx, %seed)
+  br pool
+pool:
+  %nc: i64 = call life_ncpu()
+  %nw: i64 = sub.i64 %nc, 1:i64
+  %lo: bool = lt.i64 %nw, 1:i64
+  %nw1: i64 = select.i64 %lo, 1:i64, %nw
+  %hi: bool = gt.i64 %nw1, 63:i64
+  %nw2: i64 = select.i64 %hi, 63:i64, %nw1
+  %pool: ptr = call thr_pool_new(%nw2)
+  %fr: ptr = fnaddr life_row
+  %w: ptr = call w_new(1:i64, 1048576:i64)
+  %nt: i64 = add.i64 %nw2, 1:i64
+  %isheadless: bool = ne.i64 %hl, 0:i64
+  br %isheadless, head, inter
+head:
+  %fneg: bool = lt.i64 %frames, 0:i64
+  %fh: i64 = select.i64 %fneg, 100:i64, %frames
+  %rh: i64 = call life_headless(%pool, %fr, %ctx, %w, %fh, %dump)
+  br fin(%rh)
+inter:
+  %ri: i64 = call life_interactive(%pool, %fr, %ctx, %w, %frames, %nt)
+  br fin(%ri)
+fin(%rc: i64):
+  call thr_pool_join(%pool)
+  ret %rc
+}

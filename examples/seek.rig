@@ -1,0 +1,669 @@
+import "std/fmt.rig"
+import "std/thread.rig"
+
+fn seek_ncpu() -> i64 {
+entry:
+  %m: ptr = alloca 128:i64
+  %r: i64 = syscall 204:i64, 0:i64, 128:i64, %m
+  %ok: bool = gt.i64 %r, 0:i64
+  br %ok, cnt(0:i64, 0:i64), one
+one:
+  ret 1:i64
+cnt(%i: i64, %c: i64):
+  %more: bool = lt.i64 %i, %r
+  br %more, add, fin
+add:
+  %p: ptr = ptradd.ptr %m, %i
+  %v: i64 = load.i64 %p
+  %pc: i64 = popcnt.i64 %v
+  %c2: i64 = add.i64 %c, %pc
+  %i2: i64 = add.i64 %i, 8:i64
+  br cnt(%i2, %c2)
+fin:
+  %zero: bool = eq.i64 %c, 0:i64
+  %res: i64 = select.i64 %zero, 1:i64, %c
+  ret %res
+}
+
+fn seek_wjstr(%w: ptr, %p: ptr, %n: i64) -> void {
+entry:
+  call w_char(%w, 34:i64)
+  %hex: ptr = str "0123456789abcdef"
+  br loop(0:i64)
+loop(%i: i64):
+  %more: bool = lt.i64 %i, %n
+  br %more, ch, done
+ch:
+  %cp: ptr = ptradd.ptr %p, %i
+  %c: i64 = load8.i64 %cp
+  %i1: i64 = add.i64 %i, 1:i64
+  %q: bool = eq.i64 %c, 34:i64
+  %bs: bool = eq.i64 %c, 92:i64
+  %esc: bool = or.bool %q, %bs
+  br %esc, simple, ctl
+simple:
+  call w_char(%w, 92:i64)
+  call w_char(%w, %c)
+  br loop(%i1)
+ctl:
+  %low: bool = lt.i64 %c, 32:i64
+  %high: bool = ge.i64 %c, 127:i64
+  %odd: bool = or.bool %low, %high
+  br %odd, uni, plain
+uni:
+  %u: ptr = str "\\u00"
+  call w_bytes(%w, %u, 4:i64)
+  %hi: i64 = shr.i64 %c, 4:i64
+  %hp: ptr = ptradd.ptr %hex, %hi
+  %hc: i64 = load8.i64 %hp
+  call w_char(%w, %hc)
+  %lo: i64 = and.i64 %c, 15:i64
+  %lp: ptr = ptradd.ptr %hex, %lo
+  %lc: i64 = load8.i64 %lp
+  call w_char(%w, %lc)
+  br loop(%i1)
+plain:
+  call w_char(%w, %c)
+  br loop(%i1)
+done:
+  call w_char(%w, 34:i64)
+  ret
+}
+
+fn seek_errpath(%code: ptr, %path: ptr) -> void {
+entry:
+  %w: ptr = call w_new(2:i64, 4096:i64)
+  %s1: ptr = str "{\"err\":\""
+  call w_bytes(%w, %s1, 8:i64)
+  call w_cstr(%w, %code)
+  %s2: ptr = str "\",\"path\":"
+  call w_bytes(%w, %s2, 9:i64)
+  %n: i64 = call str_len(%path)
+  call seek_wjstr(%w, %path, %n)
+  %s3: ptr = str "}\n"
+  call w_bytes(%w, %s3, 2:i64)
+  %f: i64 = call w_flush(%w)
+  %u: i64 = syscall 11:i64, %w, 4160:i64
+  ret
+}
+
+fn seek_cmp(%a: ptr, %b: ptr) -> i64
+  effects [pure, no_alloc, leaf]
+{
+entry:
+  br loop(0:i64)
+loop(%i: i64):
+  %pa: ptr = ptradd.ptr %a, %i
+  %pb: ptr = ptradd.ptr %b, %i
+  %ca: i64 = load8.i64 %pa
+  %cb: i64 = load8.i64 %pb
+  %d: i64 = sub.i64 %ca, %cb
+  %ne: bool = ne.i64 %d, 0:i64
+  br %ne, diff, same
+same:
+  %end: bool = eq.i64 %ca, 0:i64
+  %i1: i64 = add.i64 %i, 1:i64
+  br %end, eq, loop(%i1)
+diff:
+  ret %d
+eq:
+  ret 0:i64
+}
+
+fn seek_le(%a: ptr, %i: i64, %j: i64) -> bool {
+entry:
+  %io: i64 = shl.i64 %i, 3:i64
+  %jo: i64 = shl.i64 %j, 3:i64
+  %pi: ptr = ptradd.ptr %a, %io
+  %pj: ptr = ptradd.ptr %a, %jo
+  %x: ptr = load.ptr %pi
+  %y: ptr = load.ptr %pj
+  %x1: ptr = ptradd.ptr %x, 1:i64
+  %y1: ptr = ptradd.ptr %y, 1:i64
+  %c: i64 = call seek_cmp(%x1, %y1)
+  %r: bool = le.i64 %c, 0:i64
+  ret %r
+}
+
+fn seek_merge(%a: ptr, %t: ptr, %lo: i64, %mid: i64, %hi: i64) -> void {
+entry:
+  br loop(%lo, %mid, %lo)
+loop(%i: i64, %j: i64, %k: i64):
+  %done: bool = ge.i64 %k, %hi
+  br %done, fin, pick
+pick:
+  %iok: bool = lt.i64 %i, %mid
+  br %iok, chkj, takej
+chkj:
+  %jend: bool = ge.i64 %j, %hi
+  br %jend, takei, cmp
+cmp:
+  %le: bool = call seek_le(%a, %i, %j)
+  br %le, takei, takej
+takei:
+  %io: i64 = shl.i64 %i, 3:i64
+  %pi: ptr = ptradd.ptr %a, %io
+  %vi: ptr = load.ptr %pi
+  %ko: i64 = shl.i64 %k, 3:i64
+  %pk: ptr = ptradd.ptr %t, %ko
+  store.ptr %pk, %vi
+  %i1: i64 = add.i64 %i, 1:i64
+  %k1: i64 = add.i64 %k, 1:i64
+  br loop(%i1, %j, %k1)
+takej:
+  %jo: i64 = shl.i64 %j, 3:i64
+  %pj: ptr = ptradd.ptr %a, %jo
+  %vj: ptr = load.ptr %pj
+  %ko2: i64 = shl.i64 %k, 3:i64
+  %pk2: ptr = ptradd.ptr %t, %ko2
+  store.ptr %pk2, %vj
+  %j1: i64 = add.i64 %j, 1:i64
+  %k2: i64 = add.i64 %k, 1:i64
+  br loop(%i, %j1, %k2)
+fin:
+  ret
+}
+
+fn seek_sort(%a: ptr, %t: ptr, %n: i64) -> void {
+entry:
+  %bytes: i64 = shl.i64 %n, 3:i64
+  br pass(1:i64)
+pass(%wd: i64):
+  %more: bool = lt.i64 %wd, %n
+  br %more, run(0:i64), done
+run(%lo: i64):
+  %rm: bool = lt.i64 %lo, %n
+  br %rm, merge, copy
+merge:
+  %m0: i64 = add.i64 %lo, %wd
+  %mbig: bool = gt.i64 %m0, %n
+  %mid: i64 = select.i64 %mbig, %n, %m0
+  %w2: i64 = shl.i64 %wd, 1:i64
+  %h0: i64 = add.i64 %lo, %w2
+  %hbig: bool = gt.i64 %h0, %n
+  %hi: i64 = select.i64 %hbig, %n, %h0
+  call seek_merge(%a, %t, %lo, %mid, %hi)
+  br run(%hi)
+copy:
+  call mem_copy(%a, %t, %bytes)
+  %wd2: i64 = shl.i64 %wd, 1:i64
+  br pass(%wd2)
+done:
+  ret
+}
+
+fn seek_type(%path: ptr, %flags: i64) -> i64 {
+entry:
+  %sb: ptr = alloca 256:i64
+  %r: i64 = syscall 262:i64, -100:i64, %path, %sb, %flags
+  %bad: bool = lt.i64 %r, 0:i64
+  br %bad, fail, ok
+fail:
+  ret -1:i64
+ok:
+  %mp: ptr = ptradd.ptr %sb, 24:i64
+  %mode: i64 = load32.i64 %mp
+  %fmt: i64 = and.i64 %mode, 0xf000:i64
+  %isd: bool = eq.i64 %fmt, 0x4000:i64
+  br %isd, dir, f
+dir:
+  ret 4:i64
+f:
+  %isf: bool = eq.i64 %fmt, 0x8000:i64
+  %r2: i64 = select.i64 %isf, 8:i64, 0:i64
+  ret %r2
+}
+
+fn seek_addfile(%st: ptr, %path: ptr, %n: i64) -> void {
+entry:
+  %names: ptr = load.ptr %st
+  %fp: ptr = ptradd.ptr %st, 8:i64
+  %files: ptr = load.ptr %fp
+  %n1: i64 = add.i64 %n, 1:i64
+  %cp: ptr = call mem_alloc(%names, %n1, 1:i64)
+  %rec: ptr = call mem_alloc(%files, 32:i64, 8:i64)
+  %nul1: bool = eq.ptr %cp, 0:ptr
+  %nul2: bool = eq.ptr %rec, 0:ptr
+  %full: bool = or.bool %nul1, %nul2
+  br %full, oom, ok
+oom:
+  %ep: ptr = ptradd.ptr %st, 32:i64
+  store.i64 %ep, 1:i64
+  ret
+ok:
+  call mem_copy(%cp, %path, %n1)
+  store.ptr %rec, %cp
+  %r8: ptr = ptradd.ptr %rec, 8:i64
+  store.i64 %r8, %n
+  %r16: ptr = ptradd.ptr %rec, 16:i64
+  store.ptr %r16, 0:ptr
+  %r24: ptr = ptradd.ptr %rec, 24:i64
+  store.i64 %r24, 0:i64
+  %np: ptr = ptradd.ptr %st, 24:i64
+  %c: i64 = load.i64 %np
+  %c1: i64 = add.i64 %c, 1:i64
+  store.i64 %np, %c1
+  ret
+}
+
+fn seek_walk(%st: ptr, %path: ptr, %plen: i64) -> void {
+entry:
+  %dot: ptr = str ".\0"
+  %git: ptr = str ".git\0"
+  %root: bool = eq.i64 %plen, 0:i64
+  %op: ptr = select.ptr %root, %dot, %path
+  %it: ptr = call dir_open(%op)
+  %none: bool = eq.ptr %it, 0:ptr
+  br %none, fail, opened
+fail:
+  %code: ptr = str "open\0"
+  call seek_errpath(%code, %path)
+  %ep: ptr = ptradd.ptr %st, 32:i64
+  store.i64 %ep, 1:i64
+  ret
+opened:
+  %names: ptr = load.ptr %st
+  %pap: ptr = ptradd.ptr %st, 16:i64
+  %pa: ptr = load.ptr %pap
+  %mark: ptr = call mem_alloc(%pa, 0:i64, 8:i64)
+  br collect(0:i64)
+collect(%cnt: i64):
+  %e: ptr = call dir_next(%it)
+  %end: bool = eq.ptr %e, 0:ptr
+  br %end, sorted, ent
+ent:
+  %name: ptr = call ent_name(%e)
+  %t: i64 = call ent_type(%e)
+  %nl: i64 = call str_len(%name)
+  %nl2: i64 = add.i64 %nl, 2:i64
+  %np: ptr = call mem_alloc(%names, %nl2, 1:i64)
+  %slot: ptr = call mem_alloc(%pa, 8:i64, 8:i64)
+  %n0: bool = eq.ptr %np, 0:ptr
+  %s0: bool = eq.ptr %slot, 0:ptr
+  %oom: bool = or.bool %n0, %s0
+  br %oom, sorted, keep
+keep:
+  store8.i64 %np, %t
+  %nm: ptr = ptradd.ptr %np, 1:i64
+  %nl1: i64 = add.i64 %nl, 1:i64
+  call mem_copy(%nm, %name, %nl1)
+  store.ptr %slot, %np
+  %cnt1: i64 = add.i64 %cnt, 1:i64
+  br collect(%cnt1)
+sorted:
+  %c: i64 = call dir_close(%it)
+  %tb: i64 = shl.i64 %cnt, 3:i64
+  %tmp: ptr = call mem_alloc(%pa, %tb, 8:i64)
+  %tnull: bool = eq.ptr %tmp, 0:ptr
+  br %tnull, fin, dosort
+dosort:
+  call seek_sort(%mark, %tmp, %cnt)
+  %plp: ptr = ptradd.ptr %path, %plen
+  br each(0:i64)
+each(%k: i64):
+  %more: bool = lt.i64 %k, %cnt
+  br %more, item, fin
+item:
+  %ko: i64 = shl.i64 %k, 3:i64
+  %kp: ptr = ptradd.ptr %mark, %ko
+  %ip: ptr = load.ptr %kp
+  %it0: i64 = load8.i64 %ip
+  %iname: ptr = ptradd.ptr %ip, 1:i64
+  %k1: i64 = add.i64 %k, 1:i64
+  %inl: i64 = call str_len(%iname)
+  %tot: i64 = add.i64 %plen, %inl
+  %long: bool = gt.i64 %tot, 8000:i64
+  br %long, each(%k1), join
+join:
+  store8.i64 %plp, 0:i64
+  %len: i64 = call path_join(%path, %path, %iname)
+  %unk: bool = eq.i64 %it0, 0:i64
+  br %unk, probe, typed(%it0)
+probe:
+  %pt: i64 = call seek_type(%path, 256:i64)
+  br typed(%pt)
+typed(%ty: i64):
+  %isdir: bool = eq.i64 %ty, 4:i64
+  br %isdir, dir, notdir
+dir:
+  %isgit: bool = call cstr_eq(%iname, %git)
+  br %isgit, each(%k1), recurse
+recurse:
+  call seek_walk(%st, %path, %len)
+  br each(%k1)
+notdir:
+  %isreg: bool = eq.i64 %ty, 8:i64
+  br %isreg, add, each(%k1)
+add:
+  call seek_addfile(%st, %path, %len)
+  br each(%k1)
+fin:
+  %plp2: ptr = ptradd.ptr %path, %plen
+  store8.i64 %plp2, 0:i64
+  ret
+}
+
+fn seek_count_nl(%p: ptr, %n: i64) -> i64
+  effects [pure, no_alloc, leaf]
+{
+entry:
+  %nlv: u8x32 = splat.u8x32 10:i64
+  br vec(0:i64, 0:i64)
+vec(%i: i64, %c: i64):
+  %i32: i64 = add.i64 %i, 32:i64
+  %fits: bool = le.i64 %i32, %n
+  br %fits, body, tail(%i, %c)
+body:
+  %q: ptr = ptradd.ptr %p, %i
+  %v: u8x32 = loadu.u8x32 %q
+  %m: u8x32 = eq.u8x32 %v, %nlv
+  %mm: i64 = movemask.i64 %m
+  %pc: i64 = popcnt.i64 %mm
+  %c2: i64 = add.i64 %c, %pc
+  br vec(%i32, %c2)
+tail(%j: i64, %c3: i64):
+  %more: bool = lt.i64 %j, %n
+  br %more, one, done
+one:
+  %r: ptr = ptradd.ptr %p, %j
+  %b: i64 = load8.i64 %r
+  %isn: bool = eq.i64 %b, 10:i64
+  %inc: i64 = zext.i64 %isn
+  %c4: i64 = add.i64 %c3, %inc
+  %j1: i64 = add.i64 %j, 1:i64
+  br tail(%j1, %c4)
+done:
+  ret %c3
+}
+
+fn seek_scan(%ctx: ptr, %buf: ptr, %n: i64, %rec: ptr, %out: ptr) -> i64 {
+entry:
+  %pat: ptr = load.ptr %ctx
+  %pnp: ptr = ptradd.ptr %ctx, 8:i64
+  %pn: i64 = load.i64 %pnp
+  %path: ptr = load.ptr %rec
+  %plp: ptr = ptradd.ptr %rec, 8:i64
+  %pl: i64 = load.i64 %plp
+  br loop(0:i64, 1:i64, 0:i64)
+loop(%cur: i64, %line: i64, %o: i64):
+  %more: bool = lt.i64 %cur, %n
+  br %more, find, fin(%o)
+find:
+  %hp: ptr = ptradd.ptr %buf, %cur
+  %left: i64 = sub.i64 %n, %cur
+  %k: i64 = call str_find(%hp, %left, %pat, %pn)
+  %miss: bool = lt.i64 %k, 0:i64
+  br %miss, fin(%o), hit
+hit:
+  %at: i64 = add.i64 %cur, %k
+  br back(%at)
+back(%j: i64):
+  %above: bool = gt.i64 %j, %cur
+  br %above, peek, start(%j)
+peek:
+  %j1: i64 = sub.i64 %j, 1:i64
+  %bp: ptr = ptradd.ptr %buf, %j1
+  %bc: i64 = load8.i64 %bp
+  %isnl: bool = eq.i64 %bc, 10:i64
+  br %isnl, start(%j), back(%j1)
+start(%ls: i64):
+  %skip: i64 = sub.i64 %ls, %cur
+  %nls: i64 = call seek_count_nl(%hp, %skip)
+  %ln: i64 = add.i64 %line, %nls
+  %ap: ptr = ptradd.ptr %buf, %at
+  %rest: i64 = sub.i64 %n, %at
+  %e: i64 = call str_find_byte(%ap, %rest, 10:i64)
+  %noeol: bool = lt.i64 %e, 0:i64
+  %ae: i64 = add.i64 %at, %e
+  %le: i64 = select.i64 %noeol, %n, %ae
+  %d0: ptr = ptradd.ptr %out, %o
+  call mem_copy(%d0, %path, %pl)
+  %o1: i64 = add.i64 %o, %pl
+  %d1: ptr = ptradd.ptr %out, %o1
+  store8.i64 %d1, 58:i64
+  %o2: i64 = add.i64 %o1, 1:i64
+  %d2: ptr = ptradd.ptr %out, %o2
+  %nd: i64 = call fmt_i64(%d2, %ln)
+  %o3: i64 = add.i64 %o2, %nd
+  %d3: ptr = ptradd.ptr %out, %o3
+  store8.i64 %d3, 58:i64
+  %o4: i64 = add.i64 %o3, 1:i64
+  %d4: ptr = ptradd.ptr %out, %o4
+  %src: ptr = ptradd.ptr %buf, %ls
+  %ll: i64 = sub.i64 %le, %ls
+  call mem_copy(%d4, %src, %ll)
+  %o5: i64 = add.i64 %o4, %ll
+  %d5: ptr = ptradd.ptr %out, %o5
+  store8.i64 %d5, 10:i64
+  %o6: i64 = add.i64 %o5, 1:i64
+  %nx: i64 = add.i64 %le, 1:i64
+  %ln1: i64 = add.i64 %ln, 1:i64
+  br loop(%nx, %ln1, %o6)
+fin(%r: i64):
+  ret %r
+}
+
+fn seek_job(%ctx: ptr, %i: i64) -> void {
+entry:
+  %fp: ptr = ptradd.ptr %ctx, 16:i64
+  %files: ptr = load.ptr %fp
+  %ro: i64 = shl.i64 %i, 5:i64
+  %rec: ptr = ptradd.ptr %files, %ro
+  %path: ptr = load.ptr %rec
+  %plp: ptr = ptradd.ptr %rec, 8:i64
+  %pl: i64 = load.i64 %plp
+  %r24: ptr = ptradd.ptr %rec, 24:i64
+  %sb: ptr = alloca 256:i64
+  %r: i64 = syscall 262:i64, -100:i64, %path, %sb, 0:i64
+  %bad: bool = lt.i64 %r, 0:i64
+  br %bad, err, sized
+err:
+  store.i64 %r24, -1:i64
+  ret
+sized:
+  %szp: ptr = ptradd.ptr %sb, 48:i64
+  %size: i64 = load.i64 %szp
+  %empty: bool = le.i64 %size, 0:i64
+  br %empty, done, map
+map:
+  %s1: i64 = add.i64 %size, 1:i64
+  %per: i64 = add.i64 %pl, 24:i64
+  %ob: i64 = mul.i64 %s1, %per
+  %bound: i64 = add.i64 %ob, %size
+  %s4k: i64 = add.i64 %size, 4096:i64
+  %insize: i64 = and.i64 %s4k, -4096:i64
+  %total: i64 = add.i64 %insize, %bound
+  %m: i64 = syscall 9:i64, 0:i64, %total, 3:i64, 16418:i64, -1:i64, 0:i64
+  %mbad: bool = lt.i64 %m, 0:i64
+  br %mbad, err, read
+read:
+  %buf: ptr = inttoptr.ptr %m
+  %n: i64 = call io_read_file(%path, %buf, %size)
+  %rbad: bool = lt.i64 %n, 0:i64
+  br %rbad, rerr, bin
+rerr:
+  store.i64 %r24, -1:i64
+  br unmap
+bin:
+  %big: bool = gt.i64 %n, 1024:i64
+  %chk: i64 = select.i64 %big, 1024:i64, %n
+  %z: i64 = call str_find_byte(%buf, %chk, 0:i64)
+  %isbin: bool = ge.i64 %z, 0:i64
+  br %isbin, unmap, scan
+scan:
+  %out: ptr = ptradd.ptr %buf, %insize
+  %olen: i64 = call seek_scan(%ctx, %buf, %n, %rec, %out)
+  %some: bool = gt.i64 %olen, 0:i64
+  br %some, keep, unmap
+keep:
+  %np: ptr = ptradd.ptr %ctx, 128:i64
+  %off: i64 = atomic_add.i64 %np, %olen
+  %capp: ptr = ptradd.ptr %ctx, 72:i64
+  %cap: i64 = load.i64 %capp
+  %endo: i64 = add.i64 %off, %olen
+  %over: bool = gt.i64 %endo, %cap
+  br %over, rerr, copy
+copy:
+  %bp: ptr = ptradd.ptr %ctx, 64:i64
+  %base: ptr = load.ptr %bp
+  %dst: ptr = ptradd.ptr %base, %off
+  call mem_copy(%dst, %out, %olen)
+  %r16: ptr = ptradd.ptr %rec, 16:i64
+  store.ptr %r16, %dst
+  store.i64 %r24, %olen
+  br unmap
+unmap:
+  %u: i64 = syscall 11:i64, %m, %total
+  br done
+done:
+  ret
+}
+
+fn seek_resmap(%ctx: ptr) -> bool {
+entry:
+  br try(68719476736:i64)
+try(%sz: i64):
+  %m: i64 = syscall 9:i64, 0:i64, %sz, 3:i64, 16418:i64, -1:i64, 0:i64
+  %ok: bool = ge.i64 %m, 0:i64
+  br %ok, good, shrink
+shrink:
+  %half: i64 = shr.i64 %sz, 2:i64
+  %tiny: bool = lt.i64 %half, 16777216:i64
+  br %tiny, fail, try(%half)
+good:
+  %res: ptr = inttoptr.ptr %m
+  %c64: ptr = ptradd.ptr %ctx, 64:i64
+  store.ptr %c64, %res
+  %c72: ptr = ptradd.ptr %ctx, 72:i64
+  store.i64 %c72, %sz
+  ret 1:bool
+fail:
+  ret 0:bool
+}
+
+fn main(%argc: i64, %argv: ptr, %envp: ptr) -> i64 {
+entry:
+  %lo: bool = lt.i64 %argc, 2:i64
+  %hi: bool = gt.i64 %argc, 3:i64
+  %badargs: bool = or.bool %lo, %hi
+  br %badargs, usage, setup
+usage:
+  %u: ptr = str "{\"err\":\"usage\",\"expected\":\"seek PATTERN [DIR]\"}\n\0"
+  %un: i64 = call str_len(%u)
+  %uw: i64 = call io_write_all(2:i64, %u, %un)
+  ret 2:i64
+setup:
+  %a1: ptr = ptradd.ptr %argv, 8:i64
+  %pat: ptr = load.ptr %a1
+  %pn: i64 = call str_len(%pat)
+  %names: ptr = call mem_arena_new(4294967296:i64)
+  %files: ptr = call mem_arena_new(4294967296:i64)
+  %ptrs: ptr = call mem_arena_new(4294967296:i64)
+  %path: ptr = alloca 8256:i64
+  %st: ptr = alloca 64:i64
+  store.ptr %st, %names
+  %st8: ptr = ptradd.ptr %st, 8:i64
+  store.ptr %st8, %files
+  %st16: ptr = ptradd.ptr %st, 16:i64
+  store.ptr %st16, %ptrs
+  %st24: ptr = ptradd.ptr %st, 24:i64
+  store.i64 %st24, 0:i64
+  %st32: ptr = ptradd.ptr %st, 32:i64
+  store.i64 %st32, 0:i64
+  %fbase: ptr = call mem_alloc(%files, 0:i64, 8:i64)
+  %hasdir: bool = eq.i64 %argc, 3:i64
+  br %hasdir, rootdir, walkcwd
+walkcwd:
+  store8.i64 %path, 0:i64
+  call seek_walk(%st, %path, 0:i64)
+  br search
+rootdir:
+  %a2: ptr = ptradd.ptr %argv, 16:i64
+  %dir: ptr = load.ptr %a2
+  %dn: i64 = call str_len(%dir)
+  %toolong: bool = gt.i64 %dn, 8000:i64
+  br %toolong, usage, cproot
+cproot:
+  %dn1: i64 = add.i64 %dn, 1:i64
+  call mem_copy(%path, %dir, %dn1)
+  %rt: i64 = call seek_type(%path, 0:i64)
+  %rbad: bool = lt.i64 %rt, 0:i64
+  br %rbad, rootfail, rootok
+rootfail:
+  %code: ptr = str "open\0"
+  call seek_errpath(%code, %path)
+  ret 2:i64
+rootok:
+  %rdir: bool = eq.i64 %rt, 4:i64
+  br %rdir, rwalk, rfile
+rwalk:
+  call seek_walk(%st, %path, %dn)
+  br search
+rfile:
+  %rreg: bool = eq.i64 %rt, 8:i64
+  br %rreg, radd, search
+radd:
+  call seek_addfile(%st, %path, %dn)
+  br search
+search:
+  %nf: i64 = load.i64 %st24
+  %ctx: ptr = alloca 256:i64
+  %mapped: bool = call seek_resmap(%ctx)
+  br %mapped, go, oom
+oom:
+  ret 2:i64
+go:
+  store.ptr %ctx, %pat
+  %c8: ptr = ptradd.ptr %ctx, 8:i64
+  store.i64 %c8, %pn
+  %c16: ptr = ptradd.ptr %ctx, 16:i64
+  store.ptr %c16, %fbase
+  %c24: ptr = ptradd.ptr %ctx, 24:i64
+  store.i64 %c24, %nf
+  %c128: ptr = ptradd.ptr %ctx, 128:i64
+  store.i64 %c128, 0:i64
+  %nc: i64 = call seek_ncpu()
+  %nw: i64 = sub.i64 %nc, 1:i64
+  %nlo: bool = lt.i64 %nw, 1:i64
+  %nw1: i64 = select.i64 %nlo, 1:i64, %nw
+  %nhi: bool = gt.i64 %nw1, 63:i64
+  %nw2: i64 = select.i64 %nhi, 63:i64, %nw1
+  %pool: ptr = call thr_pool_new(%nw2)
+  %jf: ptr = fnaddr seek_job
+  call thr_parallel_for(%pool, %jf, %ctx, %nf)
+  call thr_pool_join(%pool)
+  %w: ptr = call w_new(1:i64, 262144:i64)
+  %err0: i64 = load.i64 %st32
+  br out(0:i64, 0:i64, %err0)
+out(%i: i64, %any: i64, %err: i64):
+  %more: bool = lt.i64 %i, %nf
+  br %more, rec, fin
+rec:
+  %ro: i64 = shl.i64 %i, 5:i64
+  %r: ptr = ptradd.ptr %fbase, %ro
+  %lp: ptr = ptradd.ptr %r, 24:i64
+  %len: i64 = load.i64 %lp
+  %i1: i64 = add.i64 %i, 1:i64
+  %pos: bool = gt.i64 %len, 0:i64
+  br %pos, emit, nomatch
+emit:
+  %op: ptr = ptradd.ptr %r, 16:i64
+  %o: ptr = load.ptr %op
+  call w_bytes(%w, %o, %len)
+  br out(%i1, 1:i64, %err)
+nomatch:
+  %neg: bool = lt.i64 %len, 0:i64
+  br %neg, rerr, out(%i1, %any, %err)
+rerr:
+  %rp: ptr = load.ptr %r
+  %rc: ptr = str "read\0"
+  call seek_errpath(%rc, %rp)
+  br out(%i1, %any, 1:i64)
+fin:
+  %fl: i64 = call w_flush(%w)
+  %iserr: bool = ne.i64 %err, 0:i64
+  %hasany: bool = ne.i64 %any, 0:i64
+  %c01: i64 = select.i64 %hasany, 0:i64, 1:i64
+  %code2: i64 = select.i64 %iserr, 2:i64, %c01
+  ret %code2
+}
