@@ -209,7 +209,8 @@ typedef struct W {
   u64 ph[NPH];
   u64 st_ins, st_fns;
   int ctid;
-  char err[600];
+  char err[600], kerr[600];
+  u32 kerr_ci1;
   void *jb[5];
 } W;
 
@@ -283,15 +284,18 @@ static void wr(int fd, const char *p, u64 n) {
 }
 
 static void join_report(void);
-static u8 *map_anon(u64 n);
 static __attribute__((noreturn)) void err_out(Bw *b, char *base) {
   bs(b, "\n");
   u32 n = (u32)(b->p - base);
-  if (w && w->is_worker) {
-    char *m = (char *)map_anon(n);
-    memcpy(m, base, n);
-    w->ch->em = m;
-    w->ch->errlen = n;
+  if (w && w->is_worker && w->ch) {
+    u32 ci = (u32)(w->ch - g.chunks);
+    if (!w->kerr_ci1 || ci + 1 < w->kerr_ci1) {
+      if (w->kerr_ci1) g.chunks[w->kerr_ci1 - 1].errlen = 0;
+      memcpy(w->kerr, base, n);
+      w->kerr_ci1 = ci + 1;
+      w->ch->em = w->kerr;
+      w->ch->errlen = n;
+    }
     __builtin_longjmp(w->jb, 1);
   }
   wr(2, base, n);
@@ -4408,12 +4412,13 @@ static W wk[MAXT];
 enum { JOB_SCAN = 1, JOB_COMPILE = 2 };
 static void scan_help(void);
 static void spawn_child(u32 c);
-static void w_init(W *x, u8 *base);
 static void w_fresh(void) {
   u8 iw = w->is_worker;
-  memset(w, 0, __builtin_offsetof(W, ph));
+  u32 gen = w->gen;
+  memset((u8 *)w + __builtin_offsetof(W, toks), 0, __builtin_offsetof(W, ph) - __builtin_offsetof(W, toks));
   w->is_worker = iw;
-  w_init(w, map_anon(1ull << 30));
+  w->gen = gen;
+  w->tmp.p = w->tmp0;
   cp = 0;
 }
 static __attribute__((noinline)) void work_loop(void) {
@@ -4574,11 +4579,11 @@ static void w_init(W *x, u8 *base) {
   x->hpop = x->hrg.p;
 }
 static void start_workers(u32 nt) {
-  u8 *ab = map_anon((u64)nt << 30);
+  u8 *ab = map_anon((u64)(nt - 1) << 30);
   g.stk = map_anon((u64)nt << 18);
   g.ws = wk;
   for (u32 t = 1; t < nt; t++) {
-    w_init(&wk[t], ab + ((u64)t << 30));
+    w_init(&wk[t], ab + ((u64)(t - 1) << 30));
     wk[t].is_worker = 1;
     wk[t].ctid = 1;
   }

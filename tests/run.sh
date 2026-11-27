@@ -415,6 +415,10 @@ for th in 2 3 8; do
   done
   [ "$same" = 1 ] && ok "errmulti:t$th:first_error" || bad "errmulti:t$th:first_error" "$got"
 done
+for lim in 2400000 3300000; do
+  got=$(sh -c "ulimit -v $lim; $R $T/errmulti.rig -o $T/errmulti --threads 2 --chunk 1" 2>&1); code=$?
+  [ "$code" = 1 ] && echo "$got" | grep -qE '^\{"err":"(undef_value|mmap_failed)"' && ok "errmulti:vlimit$lim" || bad "errmulti:vlimit$lim" "exit $code $got"
+done
 python3 tools/gen.py 10000 5 hints > "$T/genh.rig"
 for cfg in "99 1 32768" "99 4 512" "0 2 4096" "3 3 1"; do
   set -- $cfg
