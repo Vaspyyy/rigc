@@ -167,7 +167,7 @@ enum { M_REG, M_MEM, M_RIP };
 
 typedef struct W {
   Rg tmp, code, meta, crg, srg, hrg;
-  u8 *tmp0;
+  u8 *tmp0, *hpop;
   u32 *toks;
   u32 ntok, item_s, item_e;
   Slot *ht;
@@ -225,10 +225,16 @@ typedef struct {
   u32 ntmpl, tm_mask;
   u32 *tm_ht;
   Chunk *chunks;
+  u32 *corder;
   u32 nchunks;
   volatile u32 next_chunk;
   W *ws;
   u32 nthreads;
+  u8 *stk;
+  volatile u32 seq, job, sc_done;
+  u32 sc_n, sc_gen;
+  volatile u64 sc_next;
+  u32 *scnt, *slines;
   u32 regs_gp, regs_vec, chunk_bytes, relax, shrink;
   const char *cache_path;
   const u8 *cache;
@@ -816,11 +822,17 @@ INL Slot *nslot(K16 k, const u8 *p, u32 n) {
     h = (h + 1) & m;
   }
 }
+static void hpop_to(u8 *end) {
+  if (end <= w->hpop) return;
+  u8 *e = (u8 *)(((u64)end + 4095) & ~4095ull);
+  sc(SYS_madvise, (long)w->hpop, (long)(e - w->hpop), 23, 0, 0, 0);
+  w->hpop = e;
+}
 static __attribute__((noinline)) void ht_grow(void) {
   u32 on = w->hmask + 1, nn = on * 4, gen = w->gen;
   Slot *old = w->ht, *nt;
   u8 *after = (u8 *)(old + on);
-  if ((u8 *)old >= w->hrg.p && after + (u64)nn * sizeof(Slot) <= w->hrg.end) nt = (Slot *)after;
+  if ((u8 *)old >= w->hrg.p && after + (u64)nn * sizeof(Slot) <= w->hrg.end) { nt = (Slot *)after; hpop_to((u8 *)(nt + nn)); }
   else nt = tz((u64)nn * sizeof(Slot));
   w->ht = nt;
   w->hmask = nn - 1;
@@ -3266,7 +3278,10 @@ static void finish_fn(void) {
 
 static void fn_arrays(u32 nt) {
   w->ht = (Slot *)w->hrg.p;
-  w->hmask = 127;
+  u64 hs = 128;
+  while (hs * 5 < 2ull * nt && (u8 *)(w->ht + 2 * hs) <= w->hrg.end) hs *= 2;
+  w->hmask = (u32)hs - 1;
+  hpop_to((u8 *)(w->ht + hs));
   w->hcount = 0;
   w->cvals = nt + 8;
   w->vals = TA(Val, w->cvals);
@@ -4385,17 +4400,46 @@ static void run_chunk(Chunk *C) {
   C->len = pl;
 }
 
+static W wk[MAXT];
+enum { JOB_SCAN = 1, JOB_COMPILE = 2 };
+static void scan_help(void);
+static void spawn_child(u32 c);
 static void work_loop(void) {
   for (;;) {
     u32 i = __atomic_fetch_add(&g.next_chunk, 1, __ATOMIC_RELAXED);
     if (i >= g.nchunks) break;
-    run_chunk(&g.chunks[i]);
+    run_chunk(&g.chunks[g.corder[i]]);
   }
 }
 static void worker_main(void *arg) {
   w = arg;
   cp = 0;
-  work_loop();
+  u32 t = (u32)(w - wk), seen = 0;
+  spawn_child(2 * t);
+  spawn_child(2 * t + 1);
+  for (;;) {
+    u32 s;
+    while ((s = __atomic_load_n(&g.seq, __ATOMIC_ACQUIRE)) == seen) sc(SYS_futex, (long)&g.seq, 128, s, 0, 0, 0);
+    seen = s;
+    if (__atomic_load_n(&g.job, __ATOMIC_ACQUIRE) == JOB_COMPILE) { work_loop(); return; }
+    scan_help();
+  }
+}
+static void spawn_fail(u32 c) {
+  if (c >= g.nthreads) return;
+  __atomic_store_n(&wk[c].ctid, 0, __ATOMIC_RELEASE);
+  sc(SYS_futex, (long)&wk[c].ctid, 1, 0x7fffffff, 0, 0, 0);
+  spawn_fail(2 * c);
+  spawn_fail(2 * c + 1);
+}
+static void spawn_child(u32 c) {
+  if (c >= g.nthreads) return;
+  if (thr_spawn(g.stk + ((u64)(c + 1) << 18), worker_main, &wk[c], &wk[c].ctid) < 0) spawn_fail(c);
+}
+static void publish(u32 job) {
+  __atomic_store_n(&g.job, job, __ATOMIC_RELEASE);
+  __atomic_store_n(&g.seq, g.seq + 1, __ATOMIC_RELEASE);
+  sc(SYS_futex, (long)&g.seq, 129, 0x7fffffff, 0, 0, 0);
 }
 static void join_report(void) {
   for (u32 t = 1; t < g.nthreads; t++) {
@@ -4412,13 +4456,11 @@ static void scan_add(Item *it, u32 *n, u32 q) {
   else if (!memcmp(src + q, "import ", 7)) it[(*n)++] = (Item){q, 0, 0, 2, 0};
   else if (!memcmp(src + q, "kernel fn ", 10)) it[(*n)++] = (Item){q, 0, 0, 3, 0};
 }
-static void scan(void) {
+static u32 scan_block(u32 lo, u32 hi, Item *it, u32 *lines_out) {
   u32 L = g.srclen, n = 0, lines = 0;
-  Item *it = g.items;
-  g.nitems = 0;
   const __m256i nlv = _mm256_set1_epi8('\n'), fv = _mm256_set1_epi8('f'), sv = _mm256_set1_epi8('s'), iv = _mm256_set1_epi8('i'), kv = _mm256_set1_epi8('k');
-  if (L) scan_add(it, &n, 0);
-  for (u32 i = 0; i < L; i += 32) {
+  if (!lo && L) scan_add(it, &n, 0);
+  for (u32 i = lo; i < hi; i += 32) {
     __m256i v = _mm256_loadu_si256((const __m256i *)(src + i)), v1 = _mm256_loadu_si256((const __m256i *)(src + i + 1));
     u32 nl = (u32)_mm256_movemask_epi8(_mm256_cmpeq_epi8(v, nlv));
     if (L - i < 32) nl &= (1u << (L - i)) - 1;
@@ -4426,9 +4468,14 @@ static void scan(void) {
     u32 c = nl & (u32)_mm256_movemask_epi8(_mm256_or_si256(_mm256_or_si256(_mm256_cmpeq_epi8(v1, fv), _mm256_cmpeq_epi8(v1, sv)), _mm256_or_si256(_mm256_cmpeq_epi8(v1, iv), _mm256_cmpeq_epi8(v1, kv))));
     for (; c; c &= c - 1) scan_add(it, &n, i + (u32)__builtin_ctz(c) + 1);
   }
+  *lines_out = lines;
+  return n;
+}
+static void scan_finish(Item *it, u32 n, u32 lines) {
+  u32 L = g.srclen;
   u32 first = n ? it[0].s : L;
   for (u32 i = 0; i < first; i++) if (src[i] > 0x20) fail("syntax", i, i, "fn|soa at line start");
-  const __m256i atv = _mm256_set1_epi8('@');
+  const __m256i nlv = _mm256_set1_epi8('\n'), atv = _mm256_set1_epi8('@');
   for (u32 i = 0; i < n; i++) {
     it[i].e = i + 1 < n ? it[i + 1].s : L;
     if (it[i].kind) continue;
@@ -4442,6 +4489,47 @@ static void scan(void) {
   }
   g.nitems = n;
   g.lines = lines;
+}
+#define SCAN_B 65536u
+#define SCAN_SB (SCAN_B / 4 + 2)
+static void scan_help(void) {
+  for (;;) {
+    u64 v = __atomic_load_n(&g.sc_next, __ATOMIC_ACQUIRE);
+    u32 k = (u32)v;
+    if (k >= g.sc_n) return;
+    if (!__atomic_compare_exchange_n(&g.sc_next, &v, v + 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) continue;
+    u32 lo = k * SCAN_B, hi = g.srclen - lo > SCAN_B ? lo + SCAN_B : g.srclen, ln;
+    g.scnt[k] = scan_block(lo, hi, g.items + (u64)k * SCAN_SB, &ln);
+    g.slines[k] = ln;
+    __atomic_add_fetch(&g.sc_done, 1, __ATOMIC_RELEASE);
+  }
+}
+static void scan_any(void) {
+  u32 L = g.srclen;
+  if (g.nthreads <= 1 || L < 4 * SCAN_B) {
+    g.items = (Item *)map_anon(((u64)L / 4 + 8) * sizeof(Item));
+    u32 lines, n = scan_block(0, L, g.items, &lines);
+    scan_finish(g.items, n, lines);
+    return;
+  }
+  u32 nb = (L + SCAN_B - 1) / SCAN_B;
+  g.items = (Item *)map_anon(((u64)nb * SCAN_SB + 8) * sizeof(Item));
+  g.scnt = ra(&w->meta, 4ull * nb, 4);
+  g.slines = ra(&w->meta, 4ull * nb, 4);
+  g.sc_n = nb;
+  g.sc_done = 0;
+  g.sc_gen++;
+  __atomic_store_n(&g.sc_next, (u64)g.sc_gen << 32, __ATOMIC_RELEASE);
+  publish(JOB_SCAN);
+  scan_help();
+  while (__atomic_load_n(&g.sc_done, __ATOMIC_ACQUIRE) < nb) _mm_pause();
+  u32 n = 0, lines = 0;
+  for (u32 k = 0; k < nb; k++) {
+    const Item *s = g.items + (u64)k * SCAN_SB;
+    for (u32 j = 0; j < g.scnt[k]; j++) g.items[n++] = s[j];
+    lines += g.slines[k];
+  }
+  scan_finish(g.items, n, lines);
 }
 
 static u64 now_ns(void) {
@@ -4468,6 +4556,35 @@ static void w_init(W *x, u8 *base) {
   x->crg = (Rg){base + (832ull << 20), base + (928ull << 20)};
   x->srg = (Rg){base + (928ull << 20), base + (960ull << 20)};
   x->hrg = (Rg){base + (960ull << 20), base + (1024ull << 20)};
+  x->hpop = x->hrg.p;
+}
+static void start_workers(u32 nt) {
+  u8 *ab = map_anon((u64)nt << 30);
+  g.stk = map_anon((u64)nt << 18);
+  g.ws = wk;
+  for (u32 t = 1; t < nt; t++) {
+    w_init(&wk[t], ab + ((u64)t << 30));
+    wk[t].is_worker = 1;
+    wk[t].ctid = 1;
+  }
+  g.nthreads = nt;
+  spawn_child(1);
+}
+static u32 nt_max(u32 threads) {
+  if (threads) return threads > MAXT ? MAXT : threads;
+  u8 aff[128];
+  long an = sc(SYS_sched_getaffinity, 0, 128, (long)aff, 0, 0, 0);
+  u32 n = 0;
+  for (long i = 0; i < an; i++) n += (u32)__builtin_popcount(aff[i]);
+  long fd = sc(SYS_open, (long)"/sys/devices/system/cpu/smt/active", 0, 0, 0, 0, 0);
+  if (fd >= 0) {
+    char c = 0;
+    sc(SYS_read, fd, (long)&c, 1, 0, 0, 0);
+    sc(SYS_close, fd, 0, 0, 0, 0, 0);
+    if (c == '1') n = (n + 1) / 2;
+  }
+  if (!n) n = 1;
+  return n > MAXT ? MAXT : n;
 }
 
 static void read_src(const char *path) {
@@ -4815,7 +4932,7 @@ static void profile_run(const char *path, char **envp) {
 }
 
 int rigc_main(long *sp) {
-  static W w0, wk[MAXT];
+  static W w0;
   w = &w0;
   cp = 0;
   u64 t_start = now_ns(), c0 = __rdtsc();
@@ -4853,17 +4970,18 @@ int rigc_main(long *sp) {
   g.regs_vec = regs >= 15 ? 0x7FFFu : (1u << regs) - 1;
   op_init();
   read_src(inpath);
-  w_init(&w0, map_anon_thp(1ull << 30, g.srclen >= (1u << 20)));
+  u64 est = (u64)g.srclen / (g.chunk_bytes ? g.chunk_bytes : 1) + 1;
+  u32 ntm = est > 1 ? nt_max(threads) : 0;
+  w_init(&w0, map_anon_thp(1ull << 30, g.srclen >= (1u << 20) && ntm <= 1));
   if (lits) { lits_mode(); return 0; }
   u64 c1 = __rdtsc();
-  g.items = (Item *)map_anon(((u64)g.srclen / 4 + 8) * sizeof(Item));
-  scan();
+  if (ntm > 1) start_workers(ntm < est ? ntm : (u32)est);
+  scan_any();
   u32 nsoa = 0, nimp = 0, nker = 0;
   for (u32 i = 0; i < g.nitems; i++) nimp += g.items[i].kind == 2;
   if (nimp) {
     load_multi(inpath);
-    g.items = (Item *)map_anon(((u64)g.srclen / 4 + 8) * sizeof(Item));
-    scan();
+    scan_any();
   }
   for (u32 i = 0; i < g.nitems; i++) { nsoa += g.items[i].kind == 1; nker += g.items[i].kind == 3; }
   g.soa_mask = 15;
@@ -4915,30 +5033,33 @@ int rigc_main(long *sp) {
     if (acc >= g.chunk_bytes || i + 1 == g.nitems) { g.chunks[g.nchunks++].i1 = i + 1; open = 0; }
   }
   u64 c2 = __rdtsc();
-  u8 aff[128];
-  long an = sc(SYS_sched_getaffinity, 0, 128, (long)aff, 0, 0, 0);
-  u32 ncpu = 0;
-  for (long i = 0; i < an; i++) ncpu += (u32)__builtin_popcount(aff[i]);
-  u32 nt = threads ? threads : ncpu ? ncpu : 1;
-  if (nt > MAXT) nt = MAXT;
-  if (nt > g.nchunks) nt = g.nchunks;
-  g.nthreads = nt;
-  if (nt <= 1) {
+  if (!g.nthreads && g.nchunks > 1) {
+    if (!ntm) ntm = nt_max(threads);
+    u32 nt = ntm < g.nchunks ? ntm : g.nchunks;
+    if (nt > 1) start_workers(nt);
+  }
+  if (g.nthreads <= 1) {
     for (u32 i = 0; i < g.nchunks; i++) run_chunk(&g.chunks[i]);
   } else {
-    u8 *ab = map_anon((u64)nt << 30), *stk = map_anon((u64)nt << 18);
-    g.ws = wk;
-    for (u32 t = 1; t < nt; t++) {
-      w_init(&wk[t], ab + ((u64)t << 30));
-      wk[t].is_worker = 1;
-      wk[t].ctid = 1;
-      if (thr_spawn(stk + ((u64)(t + 1) << 18), worker_main, &wk[t], &wk[t].ctid) < 0) die("clone_failed", "");
+    u64 *ka = ra(&w0.meta, 16ull * g.nchunks, 8), *kb = ka + g.nchunks;
+    for (u32 c = 0; c < g.nchunks; c++) ka[c] = ((u64)(0xFFFFFFFFu - (g.items[g.chunks[c].i1 - 1].e - g.items[g.chunks[c].i0].s)) << 32) | c;
+    for (u32 wd = 1; wd < g.nchunks; wd *= 2) {
+      for (u32 lo = 0; lo < g.nchunks; lo += 2 * wd) {
+        u32 mid = lo + wd < g.nchunks ? lo + wd : g.nchunks, hi = lo + 2 * wd < g.nchunks ? lo + 2 * wd : g.nchunks, a = lo, b = mid, o = lo;
+        while (a < mid && b < hi) kb[o++] = ka[a] <= ka[b] ? ka[a++] : ka[b++];
+        while (a < mid) kb[o++] = ka[a++];
+        while (b < hi) kb[o++] = ka[b++];
+      }
+      u64 *t = ka; ka = kb; kb = t;
     }
+    g.corder = ra(&w0.meta, 4ull * g.nchunks, 4);
+    for (u32 c = 0; c < g.nchunks; c++) g.corder[c] = (u32)ka[c];
+    publish(JOB_COMPILE);
     w0.is_worker = 2;
     work_loop();
     join_report();
     w0.is_worker = 0;
-    for (u32 t = 1; t < nt; t++) {
+    for (u32 t = 1; t < g.nthreads; t++) {
       for (int k = 0; k < NPH; k++) w0.ph[k] += wk[t].ph[k];
       w0.st_ins += wk[t].st_ins;
       w0.st_fns += wk[t].st_fns;

@@ -359,6 +359,26 @@ for seed in 2 3; do
     else bad "gen10k:seed$seed:regs$1:t$2" "$(cat "$T/gen$seed.err")"; fi
   done
 done
+python3 - "$T/gen2.rig" "$T/scanb.rig" "$T/scanbi.rig" <<'PY'
+import sys
+s = open(sys.argv[1]).read()
+for tgt in (65536, 131073, 196607, 262144):
+    i = s.find("\nfn ", tgt - 3000) + 1
+    assert 0 < i <= tgt, (i, tgt)
+    s = s[:i] + "\n" * (tgt - i) + s[i:]
+    assert s[tgt:tgt + 3] == "fn " and s[tgt - 1] == "\n"
+open(sys.argv[2], "w").write(s)
+open(sys.argv[3], "w").write('import "std/mem.rig"\n' + s)
+PY
+for f in scanb scanbi; do
+  sz=$(wc -c < "$T/$f.rig"); [ "$sz" -ge 262144 ] && ok "scan_par:$f:size" || bad "scan_par:$f:size" "$sz"
+  $R "$T/$f.rig" -o "$T/${f}1" --threads 1 --time 2>"$T/${f}1.time" && "$T/${f}1" && ok "scan_par:$f:t1" || bad "scan_par:$f:t1" "$(cat "$T/${f}1.time")"
+  for th in 2 3 8; do
+    $R "$T/$f.rig" -o "$T/$f$th" --threads $th --time 2>"$T/$f$th.time" && cmp -s "$T/${f}1" "$T/$f$th" \
+      && [ "$(grep -o '"lines":[0-9]*' "$T/${f}1.time")" = "$(grep -o '"lines":[0-9]*' "$T/$f$th.time")" ] \
+      && ok "scan_par:$f:t$th" || bad "scan_par:$f:t$th" "differs from --threads 1"
+  done
+done
 python3 tools/gen.py 10000 5 hints > "$T/genh.rig"
 for cfg in "99 1 32768" "99 4 512" "0 2 4096" "3 3 1"; do
   set -- $cfg
