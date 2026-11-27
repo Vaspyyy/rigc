@@ -1,0 +1,153 @@
+fn mem_arena_new(%bytes: i64) -> ptr {
+entry:
+  %small: bool = lt.i64 %bytes, 64:i64
+  br %small, fail, map
+map:
+  %m: i64 = syscall 9:i64, 0:i64, %bytes, 3:i64, 16418:i64, -1:i64, 0:i64
+  %bad: bool = lt.i64 %m, 0:i64
+  br %bad, fail, ok
+fail:
+  ret 0:ptr
+ok:
+  %a: ptr = inttoptr.ptr %m
+  %start: i64 = add.i64 %m, 64:i64
+  store.i64 %a, %start
+  %endv: i64 = add.i64 %m, %bytes
+  %ep: ptr = ptradd.ptr %a, 8:i64
+  store.i64 %ep, %endv
+  %bp: ptr = ptradd.ptr %a, 16:i64
+  store.i64 %bp, %bytes
+  ret %a
+}
+
+fn mem_alloc(%a: ptr, %n: i64, %align: i64) -> ptr
+  effects [no_syscall, no_alloc, leaf]
+  require {
+    %pos: bool = gt.i64 %align, 0:i64
+    check %pos
+    %ram1: i64 = sub.i64 %align, 1:i64
+    %bits: i64 = and.i64 %align, %ram1
+    %pow2: bool = eq.i64 %bits, 0:i64
+    check %pow2
+    %nn: bool = ge.i64 %n, 0:i64
+    check %nn
+  }
+{
+entry:
+  %next: i64 = load.i64 %a
+  %ep: ptr = ptradd.ptr %a, 8:i64
+  %endv: i64 = load.i64 %ep
+  %am1: i64 = sub.i64 %align, 1:i64
+  %up: i64 = add.i64 %next, %am1
+  %mask: i64 = sub.i64 0:i64, %align
+  %al: i64 = and.i64 %up, %mask
+  %room: i64 = sub.i64 %endv, %al
+  %fits: bool = le.i64 %n, %room
+  br %fits, take, full
+full:
+  ret 0:ptr
+take:
+  %nx: i64 = add.i64 %al, %n
+  store.i64 %a, %nx
+  %r: ptr = inttoptr.ptr %al
+  ret %r
+}
+
+fn mem_reset(%a: ptr) -> void
+  effects [no_syscall, no_alloc, leaf]
+{
+entry:
+  %base: i64 = ptrtoint.i64 %a
+  %start: i64 = add.i64 %base, 64:i64
+  store.i64 %a, %start
+  ret
+}
+
+fn mem_copy(%dst: ptr, %src: ptr, %n: i64) -> void
+  effects [no_syscall, no_alloc, leaf]
+{
+entry:
+  br w8(0:i64)
+w8(%i: i64):
+  %i8: i64 = add.i64 %i, 8:i64
+  %ok8: bool = le.i64 %i8, %n
+  br %ok8, c8, tail(%i)
+c8:
+  %s: ptr = ptradd.ptr %src, %i
+  %d: ptr = ptradd.ptr %dst, %i
+  %v: i64 = load.i64 %s
+  store.i64 %d, %v
+  br w8(%i8)
+tail(%j: i64):
+  %more: bool = lt.i64 %j, %n
+  br %more, c1, done
+c1:
+  %s1: ptr = ptradd.ptr %src, %j
+  %d1: ptr = ptradd.ptr %dst, %j
+  %b: i64 = load8.i64 %s1
+  store8.i64 %d1, %b
+  %j1: i64 = add.i64 %j, 1:i64
+  br tail(%j1)
+done:
+  ret
+}
+
+fn mem_set(%dst: ptr, %byte: i64, %n: i64) -> void
+  effects [no_syscall, no_alloc, leaf]
+{
+entry:
+  %b: i64 = and.i64 %byte, 255:i64
+  %pat: i64 = mul.i64 %b, 0x101010101010101:i64
+  br w8(0:i64)
+w8(%i: i64):
+  %i8: i64 = add.i64 %i, 8:i64
+  %ok8: bool = le.i64 %i8, %n
+  br %ok8, c8, tail(%i)
+c8:
+  %d: ptr = ptradd.ptr %dst, %i
+  store.i64 %d, %pat
+  br w8(%i8)
+tail(%j: i64):
+  %more: bool = lt.i64 %j, %n
+  br %more, c1, done
+c1:
+  %d1: ptr = ptradd.ptr %dst, %j
+  store8.i64 %d1, %b
+  %j1: i64 = add.i64 %j, 1:i64
+  br tail(%j1)
+done:
+  ret
+}
+
+fn mem_eq(%a: ptr, %b: ptr, %n: i64) -> bool
+  effects [pure, no_alloc, leaf]
+{
+entry:
+  br w8(0:i64)
+w8(%i: i64):
+  %i8: i64 = add.i64 %i, 8:i64
+  %ok8: bool = le.i64 %i8, %n
+  br %ok8, c8, tail(%i)
+c8:
+  %pa: ptr = ptradd.ptr %a, %i
+  %pb: ptr = ptradd.ptr %b, %i
+  %va: i64 = load.i64 %pa
+  %vb: i64 = load.i64 %pb
+  %same: bool = eq.i64 %va, %vb
+  br %same, w8(%i8), no
+tail(%j: i64):
+  %more: bool = lt.i64 %j, %n
+  br %more, c1, yes
+c1:
+  %qa: ptr = ptradd.ptr %a, %j
+  %qb: ptr = ptradd.ptr %b, %j
+  %ba: i64 = load8.i64 %qa
+  %bb: i64 = load8.i64 %qb
+  %j1: i64 = add.i64 %j, 1:i64
+  %s1: bool = eq.i64 %ba, %bb
+  br %s1, tail(%j1), no
+yes:
+  ret 1:bool
+no:
+  ret 0:bool
+}

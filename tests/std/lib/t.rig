@@ -1,0 +1,90 @@
+fn t_dec(%buf: ptr, %v: i64) -> i64 {
+entry:
+  %tmp: ptr = alloca 32:i64
+  %neg: bool = lt.i64 %v, 0:i64
+  %nv: i64 = sub.i64 0:i64, %v
+  br %neg, dig(%v, 32:i64), dig(%nv, 32:i64)
+dig(%m: i64, %pos: i64):
+  %q: i64 = div.i64 %m, 10:i64
+  %q10: i64 = mul.i64 %q, 10:i64
+  %d: i64 = sub.i64 %q10, %m
+  %ch: i64 = add.i64 %d, 48:i64
+  %p1: i64 = sub.i64 %pos, 1:i64
+  %tp: ptr = ptradd.ptr %tmp, %p1
+  store8.i64 %tp, %ch
+  %more: bool = ne.i64 %q, 0:i64
+  br %more, dig(%q, %p1), out(%p1)
+out(%st: i64):
+  br %neg, minus, cp(%st, 0:i64)
+minus:
+  store8.i64 %buf, 45:i64
+  br cp(%st, 1:i64)
+cp(%s: i64, %o: i64):
+  %done: bool = ge.i64 %s, 32:i64
+  br %done, fin(%o), mv
+mv:
+  %sp: ptr = ptradd.ptr %tmp, %s
+  %c: i64 = load8.i64 %sp
+  %dp: ptr = ptradd.ptr %buf, %o
+  store8.i64 %dp, %c
+  %s1: i64 = add.i64 %s, 1:i64
+  %o1: i64 = add.i64 %o, 1:i64
+  br cp(%s1, %o1)
+fin(%len: i64):
+  ret %len
+}
+
+fn t_fail(%st: ptr, %code: i64, %got: i64) -> void {
+entry:
+  %buf: ptr = alloca 128:i64
+  %h: ptr = str "{\"fail\":"
+  %h0: i64 = load.i64 %h
+  store.i64 %buf, %h0
+  %b8: ptr = ptradd.ptr %buf, 8:i64
+  %n1: i64 = call t_dec(%b8, %code)
+  %o1: i64 = add.i64 %n1, 8:i64
+  %p1: ptr = ptradd.ptr %buf, %o1
+  %g: ptr = str ",\"got\": "
+  %g0: i64 = load.i64 %g
+  store.i64 %p1, %g0
+  %o2: i64 = add.i64 %o1, 8:i64
+  %p2: ptr = ptradd.ptr %buf, %o2
+  %n2: i64 = call t_dec(%p2, %got)
+  %o3: i64 = add.i64 %o2, %n2
+  %p3: ptr = ptradd.ptr %buf, %o3
+  store8.i64 %p3, 125:i64
+  %o4: i64 = add.i64 %o3, 1:i64
+  %p4: ptr = ptradd.ptr %buf, %o4
+  store8.i64 %p4, 10:i64
+  %o5: i64 = add.i64 %o4, 1:i64
+  %w: i64 = syscall 1:i64, 2:i64, %buf, %o5
+  %cur: i64 = load.i64 %st
+  %first: bool = eq.i64 %cur, 0:i64
+  br %first, set, done
+set:
+  store.i64 %st, %code
+  ret
+done:
+  ret
+}
+
+fn t_true(%st: ptr, %c: bool, %code: i64) -> void {
+entry:
+  br %c, done, bad
+bad:
+  call t_fail(%st, %code, 0:i64)
+  ret
+done:
+  ret
+}
+
+fn t_eq(%st: ptr, %got: i64, %want: i64, %code: i64) -> void {
+entry:
+  %c: bool = eq.i64 %got, %want
+  br %c, done, bad
+bad:
+  call t_fail(%st, %code, %got)
+  ret
+done:
+  ret
+}

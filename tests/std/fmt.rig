@@ -1,0 +1,124 @@
+import "std/fmt.rig"
+import "lib/t.rig"
+
+fn fi(%st: ptr, %v: i64, %want: ptr, %wn: i64, %code: i64) -> void {
+entry:
+  %buf: ptr = alloca 32:i64
+  %n: i64 = call fmt_i64(%buf, %v)
+  call t_eq(%st, %n, %wn, %code)
+  %e: bool = call mem_eq(%buf, %want, %wn)
+  %c2: i64 = add.i64 %code, 100:i64
+  call t_true(%st, %e, %c2)
+  ret
+}
+
+fn line_f(%w: ptr, %v: f64, %d: i64) -> void {
+entry:
+  call w_f64(%w, %v, %d)
+  call w_char(%w, 10:i64)
+  ret
+}
+
+fn main() -> i64 {
+entry:
+  %st: ptr = alloca 8:i64
+  store.i64 %st, 0:i64
+  %s0: ptr = str "0"
+  call fi(%st, 0:i64, %s0, 1:i64, 1:i64)
+  %s1: ptr = str "-1"
+  call fi(%st, -1:i64, %s1, 2:i64, 2:i64)
+  %s2: ptr = str "9223372036854775807"
+  call fi(%st, 9223372036854775807:i64, %s2, 19:i64, 3:i64)
+  %s3: ptr = str "-9223372036854775808"
+  call fi(%st, -9223372036854775808:i64, %s3, 20:i64, 4:i64)
+  %s4: ptr = str "1000000"
+  call fi(%st, 1000000:i64, %s4, 7:i64, 5:i64)
+  %w: ptr = call w_new(1:i64, 16:i64)
+  %wn: bool = eq.ptr %w, 0:ptr
+  %wok: bool = xor.bool %wn, 1:bool
+  call t_true(%st, %wok, 6:i64)
+  %f0: i64 = call w_flush(%w)
+  call t_eq(%st, %f0, 0:i64, 7:i64)
+  %abc: ptr = str "abc\n"
+  call w_bytes(%w, %abc, 4:i64)
+  %f1: i64 = call w_flush(%w)
+  call t_eq(%st, %f1, 4:i64, 8:i64)
+  %f2: i64 = call w_flush(%w)
+  call t_eq(%st, %f2, 0:i64, 9:i64)
+  %hi: ptr = str "cstr:\0"
+  call w_cstr(%w, %hi)
+  call w_char(%w, 32:i64)
+  %long: ptr = str "a long string that is longer than the cap\n"
+  call w_bytes(%w, %long, 42:i64)
+  %mid: ptr = str "0123456789"
+  call w_bytes(%w, %mid, 10:i64)
+  call w_bytes(%w, %mid, 10:i64)
+  call w_bytes(%w, %mid, 0:i64)
+  call w_char(%w, 10:i64)
+  call w_i64(%w, 0:i64)
+  call w_char(%w, 32:i64)
+  call w_i64(%w, -42:i64)
+  call w_char(%w, 32:i64)
+  call w_i64(%w, 9223372036854775807:i64)
+  call w_char(%w, 32:i64)
+  call w_i64(%w, -9223372036854775808:i64)
+  call w_char(%w, 10:i64)
+  call w_u64_hex(%w, 0:i64)
+  call w_char(%w, 32:i64)
+  call w_u64_hex(%w, 255:i64)
+  call w_char(%w, 32:i64)
+  call w_u64_hex(%w, 0xdeadbeef:i64)
+  call w_char(%w, 32:i64)
+  call w_u64_hex(%w, -1:i64)
+  call w_char(%w, 32:i64)
+  call w_u64_hex(%w, -9223372036854775808:i64)
+  call w_char(%w, 10:i64)
+  call w_char(%w, 91:i64)
+  call w_i64_pad(%w, 5:i64, 4:i64)
+  call w_char(%w, 124:i64)
+  call w_i64_pad(%w, -12:i64, 5:i64)
+  call w_char(%w, 124:i64)
+  call w_i64_pad(%w, 123456:i64, 3:i64)
+  call w_char(%w, 124:i64)
+  call w_i64_pad(%w, 7:i64, 0:i64)
+  call w_char(%w, 124:i64)
+  call w_i64_pad(%w, -9223372036854775808:i64, 22:i64)
+  call w_char(%w, 93:i64)
+  call w_char(%w, 10:i64)
+  call line_f(%w, 3.14159:f64, 2:i64)
+  call line_f(%w, -2.5:f64, 0:i64)
+  call line_f(%w, 2.5:f64, 0:i64)
+  call line_f(%w, 0.125:f64, 2:i64)
+  call line_f(%w, -0.001:f64, 2:i64)
+  call line_f(%w, 1.0:f64, 0:i64)
+  call line_f(%w, 0.05:f64, 1:i64)
+  call line_f(%w, 1.999:f64, 2:i64)
+  call line_f(%w, -1.999:f64, 2:i64)
+  call line_f(%w, 123.456:f64, 9:i64)
+  call line_f(%w, -0.0:f64, 1:i64)
+  call line_f(%w, 0.0:f64, 3:i64)
+  call line_f(%w, 1.5:f64, 12:i64)
+  call line_f(%w, 7.7:f64, -3:i64)
+  call line_f(%w, 1.0e20:f64, 2:i64)
+  call line_f(%w, -1.0e19:f64, 0:i64)
+  call line_f(%w, 8.9e18:f64, 1:i64)
+  call line_f(%w, 0.000001:f64, 6:i64)
+  call line_f(%w, 0.0000005:f64, 6:i64)
+  call line_f(%w, 99.95:f64, 1:i64)
+  call line_f(%w, nan:f64, 2:i64)
+  call line_f(%w, inf:f64, 2:i64)
+  %ninf: f64 = sub.f64 0.0:f64, inf:f64
+  call line_f(%w, %ninf, 2:i64)
+  %fz: f64 = sub.f64 inf:f64, inf:f64
+  call line_f(%w, %fz, 0:i64)
+  call line_f(%w, 1.7976931348623157e308:f64, 0:i64)
+  %fl: i64 = call w_flush(%w)
+  %flok: bool = gt.i64 %fl, 0:i64
+  call t_true(%st, %flok, 10:i64)
+  %bw: ptr = call w_new(-1:i64, 8:i64)
+  call w_bytes(%bw, %abc, 4:i64)
+  %fb: i64 = call w_flush(%bw)
+  call t_eq(%st, %fb, -9:i64, 11:i64)
+  %r: i64 = load.i64 %st
+  ret %r
+}

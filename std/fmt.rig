@@ -1,0 +1,281 @@
+import "std/mem.rig"
+import "std/str.rig"
+import "std/io.rig"
+
+fn w_new(%fd: i64, %cap: i64) -> ptr
+  require {
+    %pos: bool = gt.i64 %cap, 0:i64
+    check %pos
+  }
+{
+entry:
+  %sz: i64 = add.i64 %cap, 64:i64
+  %m: i64 = syscall 9:i64, 0:i64, %sz, 3:i64, 34:i64, -1:i64, 0:i64
+  %bad: bool = lt.i64 %m, 0:i64
+  br %bad, fail, ok
+fail:
+  ret 0:ptr
+ok:
+  %w: ptr = inttoptr.ptr %m
+  store.i64 %w, %fd
+  %lp: ptr = ptradd.ptr %w, 8:i64
+  store.i64 %lp, 0:i64
+  %cp: ptr = ptradd.ptr %w, 16:i64
+  store.i64 %cp, %cap
+  ret %w
+}
+
+fn w_flush(%w: ptr) -> i64 {
+entry:
+  %lp: ptr = ptradd.ptr %w, 8:i64
+  %len: i64 = load.i64 %lp
+  %some: bool = gt.i64 %len, 0:i64
+  br %some, go, none
+none:
+  ret 0:i64
+go:
+  %fd: i64 = load.i64 %w
+  %buf: ptr = ptradd.ptr %w, 64:i64
+  store.i64 %lp, 0:i64
+  %r: i64 = call io_write_all(%fd, %buf, %len)
+  ret %r
+}
+
+fn w_bytes(%w: ptr, %p: ptr, %n: i64) -> void {
+entry:
+  %lp: ptr = ptradd.ptr %w, 8:i64
+  %cp: ptr = ptradd.ptr %w, 16:i64
+  %len: i64 = load.i64 %lp
+  %cap: i64 = load.i64 %cp
+  %end: i64 = add.i64 %len, %n
+  %fits: bool = le.i64 %end, %cap
+  br %fits, copy(%len), spill
+spill:
+  %f: i64 = call w_flush(%w)
+  %big: bool = ge.i64 %n, %cap
+  br %big, direct, copy(0:i64)
+direct:
+  %fd: i64 = load.i64 %w
+  %r: i64 = call io_write_all(%fd, %p, %n)
+  ret
+copy(%at: i64):
+  %buf: ptr = ptradd.ptr %w, 64:i64
+  %dst: ptr = ptradd.ptr %buf, %at
+  call mem_copy(%dst, %p, %n)
+  %nl: i64 = add.i64 %at, %n
+  store.i64 %lp, %nl
+  ret
+}
+
+fn w_cstr(%w: ptr, %s: ptr) -> void {
+entry:
+  %n: i64 = call str_len(%s)
+  call w_bytes(%w, %s, %n)
+  ret
+}
+
+fn w_char(%w: ptr, %c: i64) -> void {
+entry:
+  %lp: ptr = ptradd.ptr %w, 8:i64
+  %cp: ptr = ptradd.ptr %w, 16:i64
+  %len: i64 = load.i64 %lp
+  %cap: i64 = load.i64 %cp
+  %full: bool = ge.i64 %len, %cap
+  br %full, spill, put(%len)
+spill:
+  %f: i64 = call w_flush(%w)
+  br put(0:i64)
+put(%at: i64):
+  %buf: ptr = ptradd.ptr %w, 64:i64
+  %dst: ptr = ptradd.ptr %buf, %at
+  store8.i64 %dst, %c
+  %nl: i64 = add.i64 %at, 1:i64
+  store.i64 %lp, %nl
+  ret
+}
+
+fn fmt_i64(%buf: ptr, %v: i64) -> i64
+  effects [no_syscall]
+{
+entry:
+  %tmp: ptr = alloca 32:i64
+  %neg: bool = lt.i64 %v, 0:i64
+  %nv: i64 = sub.i64 0:i64, %v
+  br %neg, dig(%v, 32:i64), dig(%nv, 32:i64)
+dig(%m: i64, %pos: i64):
+  %q: i64 = div.i64 %m, 10:i64
+  %q10: i64 = mul.i64 %q, 10:i64
+  %d: i64 = sub.i64 %q10, %m
+  %ch: i64 = add.i64 %d, 48:i64
+  %p1: i64 = sub.i64 %pos, 1:i64
+  %tp: ptr = ptradd.ptr %tmp, %p1
+  store8.i64 %tp, %ch
+  %more: bool = ne.i64 %q, 0:i64
+  br %more, dig(%q, %p1), out(%p1)
+out(%st: i64):
+  %nd: i64 = sub.i64 32:i64, %st
+  %src: ptr = ptradd.ptr %tmp, %st
+  br %neg, minus, plain
+minus:
+  store8.i64 %buf, 45:i64
+  %b1: ptr = ptradd.ptr %buf, 1:i64
+  call mem_copy(%b1, %src, %nd)
+  %n1: i64 = add.i64 %nd, 1:i64
+  ret %n1
+plain:
+  call mem_copy(%buf, %src, %nd)
+  ret %nd
+}
+
+fn w_i64(%w: ptr, %v: i64) -> void {
+entry:
+  %tmp: ptr = alloca 32:i64
+  %n: i64 = call fmt_i64(%tmp, %v)
+  call w_bytes(%w, %tmp, %n)
+  ret
+}
+
+fn w_i64_pad(%w: ptr, %v: i64, %width: i64) -> void {
+entry:
+  %tmp: ptr = alloca 32:i64
+  %n: i64 = call fmt_i64(%tmp, %v)
+  %pad: i64 = sub.i64 %width, %n
+  br loop(%pad)
+loop(%k: i64):
+  %more: bool = gt.i64 %k, 0:i64
+  br %more, sp, out
+sp:
+  call w_char(%w, 32:i64)
+  %k1: i64 = sub.i64 %k, 1:i64
+  br loop(%k1)
+out:
+  call w_bytes(%w, %tmp, %n)
+  ret
+}
+
+fn w_u64_hex(%w: ptr, %v: i64) -> void {
+entry:
+  %tmp: ptr = alloca 16:i64
+  %digs: ptr = str "0123456789abcdef"
+  br dig(%v, 16:i64)
+dig(%m: i64, %pos: i64):
+  %d: i64 = and.i64 %m, 15:i64
+  %dp: ptr = ptradd.ptr %digs, %d
+  %ch: i64 = load8.i64 %dp
+  %p1: i64 = sub.i64 %pos, 1:i64
+  %tp: ptr = ptradd.ptr %tmp, %p1
+  store8.i64 %tp, %ch
+  %q: i64 = shr.i64 %m, 4:i64
+  %more: bool = ne.i64 %q, 0:i64
+  br %more, dig(%q, %p1), out(%p1)
+out(%st: i64):
+  %nd: i64 = sub.i64 16:i64, %st
+  %src: ptr = ptradd.ptr %tmp, %st
+  call w_bytes(%w, %src, %nd)
+  ret
+}
+
+fn w_zeros(%w: ptr, %k: i64) -> void {
+entry:
+  br loop(%k)
+loop(%i: i64):
+  %more: bool = gt.i64 %i, 0:i64
+  br %more, z, out
+z:
+  call w_char(%w, 48:i64)
+  %i1: i64 = sub.i64 %i, 1:i64
+  br loop(%i1)
+out:
+  ret
+}
+
+fn w_f64(%w: ptr, %v: f64, %decimals: i64) -> void {
+entry:
+  %isnan: bool = ne.f64 %v, %v
+  br %isnan, nan, n1
+nan:
+  %sn: ptr = str "nan"
+  call w_bytes(%w, %sn, 3:i64)
+  ret
+n1:
+  %pinf: bool = gt.f64 %v, 1.7976931348623157e308:f64
+  br %pinf, inf, n2
+inf:
+  %si: ptr = str "inf"
+  call w_bytes(%w, %si, 3:i64)
+  ret
+n2:
+  %ninf: bool = lt.f64 %v, -1.7976931348623157e308:f64
+  br %ninf, minf, n3
+minf:
+  %smi: ptr = str "-inf"
+  call w_bytes(%w, %smi, 4:i64)
+  ret
+n3:
+  %dlo: bool = lt.i64 %decimals, 0:i64
+  br %dlo, clamp(0:i64), n4
+n4:
+  %dhi: bool = gt.i64 %decimals, 9:i64
+  br %dhi, clamp(9:i64), clamp(%decimals)
+clamp(%dec: i64):
+  br pw(0:i64, 1:i64)
+pw(%k: i64, %sc: i64):
+  %pmore: bool = lt.i64 %k, %dec
+  %k1: i64 = add.i64 %k, 1:i64
+  %sc10: i64 = mul.i64 %sc, 10:i64
+  br %pmore, pw(%k1, %sc10), sign(%sc)
+sign(%scale: i64):
+  %neg: bool = lt.f64 %v, 0.0:f64
+  br %neg, minus, abs(%v)
+minus:
+  call w_char(%w, 45:i64)
+  %nv: f64 = sub.f64 0.0:f64, %v
+  br abs(%nv)
+abs(%a: f64):
+  %huge: bool = ge.f64 %a, 9.0e18:f64
+  br %huge, shrink(%a, 0:i64), small
+shrink(%h: f64, %z: i64):
+  %hbig: bool = ge.f64 %h, 1.0e18:f64
+  %h10: f64 = div.f64 %h, 10.0:f64
+  %z1: i64 = add.i64 %z, 1:i64
+  br %hbig, shrink(%h10, %z1), hugeout(%h, %z)
+hugeout(%hh: f64, %zz: i64):
+  %hi: i64 = fptosi.i64 %hh
+  call w_i64(%w, %hi)
+  call w_zeros(%w, %zz)
+  br frac(0:i64)
+small:
+  %ip: i64 = fptosi.i64 %a
+  %ipf: f64 = sitofp.f64 %ip
+  %f: f64 = sub.f64 %a, %ipf
+  %scf: f64 = sitofp.f64 %scale
+  %r: f64 = mul.f64 %f, %scf
+  %rt: i64 = fptosi.i64 %r
+  %rtf: f64 = sitofp.f64 %rt
+  %rest: f64 = sub.f64 %r, %rtf
+  %up: bool = ge.f64 %rest, 0.5:f64
+  %upi: i64 = zext.i64 %up
+  %fr: i64 = add.i64 %rt, %upi
+  %carry: bool = ge.i64 %fr, %scale
+  br %carry, wrap, emit(%ip, %fr)
+wrap:
+  %ip1: i64 = add.i64 %ip, 1:i64
+  %fr1: i64 = sub.i64 %fr, %scale
+  br emit(%ip1, %fr1)
+emit(%iv: i64, %fv: i64):
+  call w_i64(%w, %iv)
+  br frac(%fv)
+frac(%fx: i64):
+  %nod: bool = eq.i64 %dec, 0:i64
+  br %nod, done, dot
+dot:
+  call w_char(%w, 46:i64)
+  %tmp: ptr = alloca 32:i64
+  %n: i64 = call fmt_i64(%tmp, %fx)
+  %lead: i64 = sub.i64 %dec, %n
+  call w_zeros(%w, %lead)
+  call w_bytes(%w, %tmp, %n)
+  ret
+done:
+  ret
+}

@@ -1,0 +1,79 @@
+#!/bin/sh
+set -u
+cd "$(dirname "$0")/.."
+R=${RIGC:-build/rigc}
+T=build/t
+mkdir -p "$T"
+fail=0
+ok() { echo "{\"test\":\"$1\",\"ok\":true}"; }
+bad() { echo "{\"test\":\"$1\",\"ok\":false,\"got\":\"$(printf '%s' "$2" | tr '\n"\\' ' __')\"}"; fail=1; }
+
+rm -rf "$T/stddir" "$T/stdbig"
+mkdir -p "$T/stddir/sub" "$T/stdbig" "$T/std_r0" "$T/std_t3"
+: > "$T/stddir/alpha"; : > "$T/stddir/beta"; ln -s alpha "$T/stddir/link"
+i=0; while [ $i -lt 1000 ]; do : > "$T/stdbig/file_with_a_long_name_for_refill_$(printf %04d $i)"; i=$((i+1)); done
+
+dis() { objdump -D -b binary -m i386:x86-64 -M intel --start-address=128 "$1"; }
+
+std() {
+  name=$1 want=$2
+  for cfg in base r0 t3; do
+    case $cfg in
+      base) out="$T/std_$name"; flags="" ;;
+      r0) out="$T/std_r0/std_$name"; flags="--regs 0" ;;
+      t3) out="$T/std_t3/std_$name"; flags="--threads 3 --chunk 1" ;;
+    esac
+    if ! $R "tests/std/$name.rig" -o "$out" $flags 2>"$out.err"; then bad "std:$name:$cfg:compile" "$(cat "$out.err")"; continue; fi
+    got=$("$out" 2>"$out.err"); code=$?
+    [ "$code" = 0 ] && ok "std:$name:$cfg:exit" || bad "std:$name:$cfg:exit" "$code $(cat "$out.err")"
+    [ "$got" = "$want" ] && ok "std:$name:$cfg:stdout" || bad "std:$name:$cfg:stdout" "$got"
+  done
+  dis "$T/std_$name" | grep -qE '\s((add|sub|mul|div)(sd|ss|ps)|movsd|movss|movaps|movups|ucomisd|cvtsi2sd|cvttsd2si|cvtss2sd|cvtsd2ss|movq|movd|broadcastss)\s' \
+    && bad "std:$name:no_legacy_sse" "legacy SSE found" || ok "std:$name:no_legacy_sse"
+}
+
+std mem ""
+std str ""
+std fmt "$(cat <<'EOF'
+abc
+cstr: a long string that is longer than the cap
+01234567890123456789
+0 -42 9223372036854775807 -9223372036854775808
+0 ff deadbeef ffffffffffffffff 8000000000000000
+[   5|  -12|123456|7|  -9223372036854775808]
+3.14
+-3
+3
+0.13
+-0.00
+1
+0.1
+2.00
+-2.00
+123.456000000
+0.0
+0.000
+1.500000000
+8
+100000000000000000000.00
+-10000000000000000000
+8900000000000000000.0
+0.000001
+0.000001
+100.0
+nan
+inf
+-inf
+nan
+179769313486231680000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+EOF
+)"
+std io "io ok"
+[ "$(cat "$T/std_io.txt")" = "hello io" ] && ok std:io:file || bad std:io:file "$(cat "$T/std_io.txt")"
+std time ""
+std term "$(printf '\033[2J\033[H\033[3;12H\033[?25l\033[?25h\033[38;5;196m\033[0m')"
+[ "$(cat "$T/std_term.out")" = "$(printf '\033[2J\033[H\033[3;12H\033[?25l\033[?25h\033[38;5;196m\033[0m')" ] && ok std:term:file || bad std:term:file "$(od -c "$T/std_term.out")"
+std env ""
+std shm ""
+
+exit $fail

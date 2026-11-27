@@ -1,0 +1,114 @@
+import "std/fmt.rig"
+
+fn term_size(%fd: i64, %out: ptr) -> i64 {
+entry:
+  %ws: ptr = alloca 8:i64
+  store.i64 %ws, 0:i64
+  %r: i64 = syscall 16:i64, %fd, 21523:i64, %ws
+  %bad: bool = lt.i64 %r, 0:i64
+  br %bad, fail, ok
+fail:
+  ret %r
+ok:
+  %v: i64 = load32.i64 %ws
+  %rows: i64 = and.i64 %v, 0xffff:i64
+  %cols: i64 = shr.i64 %v, 16:i64
+  store.i64 %out, %cols
+  %o8: ptr = ptradd.ptr %out, 8:i64
+  store.i64 %o8, %rows
+  ret 0:i64
+}
+
+fn term_raw(%fd: i64, %save: ptr) -> i64 {
+entry:
+  %t: ptr = alloca 64:i64
+  %r: i64 = syscall 16:i64, %fd, 21505:i64, %save
+  %bad: bool = lt.i64 %r, 0:i64
+  br %bad, fail(%r), ok
+fail(%e: i64):
+  ret %e
+ok:
+  call mem_copy(%t, %save, 64:i64)
+  %lp: ptr = ptradd.ptr %t, 12:i64
+  %lf: i64 = load32.i64 %lp
+  %lf2: i64 = and.i64 %lf, -11:i64
+  store32.i64 %lp, %lf2
+  %vt: ptr = ptradd.ptr %t, 22:i64
+  store8.i64 %vt, 1:i64
+  %vm: ptr = ptradd.ptr %t, 23:i64
+  store8.i64 %vm, 0:i64
+  %r2: i64 = syscall 16:i64, %fd, 21506:i64, %t
+  ret %r2
+}
+
+fn term_restore(%fd: i64, %save: ptr) -> i64 {
+entry:
+  %r: i64 = syscall 16:i64, %fd, 21506:i64, %save
+  ret %r
+}
+
+fn w_term_csi(%w: ptr) -> void {
+entry:
+  call w_char(%w, 27:i64)
+  call w_char(%w, 91:i64)
+  ret
+}
+
+fn w_term_clear(%w: ptr) -> void {
+entry:
+  call w_term_csi(%w)
+  %s: ptr = str "2J"
+  call w_bytes(%w, %s, 2:i64)
+  ret
+}
+
+fn w_term_home(%w: ptr) -> void {
+entry:
+  call w_term_csi(%w)
+  call w_char(%w, 72:i64)
+  ret
+}
+
+fn w_term_move(%w: ptr, %row: i64, %col: i64) -> void {
+entry:
+  call w_term_csi(%w)
+  call w_i64(%w, %row)
+  call w_char(%w, 59:i64)
+  call w_i64(%w, %col)
+  call w_char(%w, 72:i64)
+  ret
+}
+
+fn w_term_hide_cursor(%w: ptr) -> void {
+entry:
+  call w_term_csi(%w)
+  %s: ptr = str "?25l"
+  call w_bytes(%w, %s, 4:i64)
+  ret
+}
+
+fn w_term_show_cursor(%w: ptr) -> void {
+entry:
+  call w_term_csi(%w)
+  %s: ptr = str "?25h"
+  call w_bytes(%w, %s, 4:i64)
+  ret
+}
+
+fn w_term_fg(%w: ptr, %n: i64) -> void {
+entry:
+  call w_term_csi(%w)
+  %s: ptr = str "38;5;"
+  call w_bytes(%w, %s, 5:i64)
+  call w_i64(%w, %n)
+  call w_char(%w, 109:i64)
+  ret
+}
+
+fn w_term_reset(%w: ptr) -> void {
+entry:
+  call w_term_csi(%w)
+  %s: ptr = str "0m"
+  call w_bytes(%w, %s, 2:i64)
+  ret
+}

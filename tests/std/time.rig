@@ -1,0 +1,38 @@
+import "std/time.rig"
+import "lib/t.rig"
+
+fn main() -> i64 {
+entry:
+  %st: ptr = alloca 8:i64
+  store.i64 %st, 0:i64
+  %t0: i64 = call time_now_ns()
+  %pos: bool = gt.i64 %t0, 0:i64
+  call t_true(%st, %pos, 1:i64)
+  call time_sleep_ns(20000000:i64)
+  %t1: i64 = call time_now_ns()
+  %d: i64 = sub.i64 %t1, %t0
+  %lo: bool = ge.i64 %d, 20000000:i64
+  call t_true(%st, %lo, 2:i64)
+  %hi: bool = lt.i64 %d, 2000000000:i64
+  call t_true(%st, %hi, 3:i64)
+  call time_sleep_ns(0:i64)
+  call time_sleep_ns(-5:i64)
+  %t2: i64 = call time_now_ns()
+  %d2: i64 = sub.i64 %t2, %t1
+  %ge: bool = ge.i64 %d2, 0:i64
+  call t_true(%st, %ge, 4:i64)
+  %fast: bool = lt.i64 %d2, 10000000:i64
+  call t_true(%st, %fast, 5:i64)
+  %w: i64 = call time_wall_ns()
+  %w2020: bool = gt.i64 %w, 1577836800000000000:i64
+  call t_true(%st, %w2020, 6:i64)
+  %w2100: bool = lt.i64 %w, 4102444800000000000:i64
+  call t_true(%st, %w2100, 7:i64)
+  call time_sleep_ns(1000001000:i64)
+  %t3: i64 = call time_now_ns()
+  %d3: i64 = sub.i64 %t3, %t2
+  %long: bool = ge.i64 %d3, 1000001000:i64
+  call t_true(%st, %long, 8:i64)
+  %r: i64 = load.i64 %st
+  ret %r
+}

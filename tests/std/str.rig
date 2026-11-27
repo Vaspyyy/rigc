@@ -1,0 +1,167 @@
+import "std/str.rig"
+import "lib/t.rig"
+
+fn pi(%st: ptr, %s: ptr, %n: i64, %want: i64, %wantpos: i64, %code: i64) -> void {
+entry:
+  %pos: ptr = alloca 8:i64
+  store.i64 %pos, 12345:i64
+  %v: i64 = call parse_i64(%s, %n, %pos)
+  call t_eq(%st, %v, %want, %code)
+  %p: i64 = load.i64 %pos
+  %c2: i64 = add.i64 %code, 100:i64
+  call t_eq(%st, %p, %wantpos, %c2)
+  ret
+}
+
+fn ph(%st: ptr, %s: ptr, %n: i64, %want: i64, %wantpos: i64, %code: i64) -> void {
+entry:
+  %pos: ptr = alloca 8:i64
+  store.i64 %pos, 12345:i64
+  %v: i64 = call parse_u64_hex(%s, %n, %pos)
+  call t_eq(%st, %v, %want, %code)
+  %p: i64 = load.i64 %pos
+  %c2: i64 = add.i64 %code, 100:i64
+  call t_eq(%st, %p, %wantpos, %c2)
+  ret
+}
+
+fn bt(%st: ptr, %c: bool, %want: bool, %code: i64) -> void {
+entry:
+  %ci: i64 = zext.i64 %c
+  %wi: i64 = zext.i64 %want
+  call t_eq(%st, %ci, %wi, %code)
+  ret
+}
+
+fn main() -> i64 {
+entry:
+  %st: ptr = alloca 8:i64
+  store.i64 %st, 0:i64
+  %hello: ptr = str "hello\0"
+  %empty: ptr = str "\0"
+  %l1: i64 = call str_len(%hello)
+  call t_eq(%st, %l1, 5:i64, 1:i64)
+  %l2: i64 = call str_len(%empty)
+  call t_eq(%st, %l2, 0:i64, 2:i64)
+  %hw: ptr = str "hello world"
+  %e1: bool = call str_eq(%hello, 5:i64, %hw, 5:i64)
+  call bt(%st, %e1, 1:bool, 3:i64)
+  %e2: bool = call str_eq(%hello, 5:i64, %hw, 6:i64)
+  call bt(%st, %e2, 0:bool, 4:i64)
+  %hx: ptr = str "hellx"
+  %e3: bool = call str_eq(%hello, 5:i64, %hx, 5:i64)
+  call bt(%st, %e3, 0:bool, 5:i64)
+  %e4: bool = call str_eq(%hello, 0:i64, %hx, 0:i64)
+  call bt(%st, %e4, 1:bool, 6:i64)
+  %abc: ptr = str "abc\0"
+  %abc2: ptr = str "abc\0x"
+  %abd: ptr = str "abd\0"
+  %ab: ptr = str "ab\0"
+  %c1: bool = call cstr_eq(%abc, %abc2)
+  call bt(%st, %c1, 1:bool, 7:i64)
+  %c2: bool = call cstr_eq(%abc, %abd)
+  call bt(%st, %c2, 0:bool, 8:i64)
+  %c3: bool = call cstr_eq(%ab, %abc)
+  call bt(%st, %c3, 0:bool, 9:i64)
+  %c4: bool = call cstr_eq(%abc, %ab)
+  call bt(%st, %c4, 0:bool, 10:i64)
+  %c5: bool = call cstr_eq(%empty, %empty)
+  call bt(%st, %c5, 1:bool, 11:i64)
+  %he: ptr = str "he"
+  %s1: bool = call str_starts_with(%hw, 11:i64, %he, 2:i64)
+  call bt(%st, %s1, 1:bool, 12:i64)
+  %s2: bool = call str_starts_with(%he, 2:i64, %hw, 11:i64)
+  call bt(%st, %s2, 0:bool, 13:i64)
+  %s3: bool = call str_starts_with(%hw, 11:i64, %he, 0:i64)
+  call bt(%st, %s3, 1:bool, 14:i64)
+  %s4: bool = call str_starts_with(%hw, 11:i64, %abc, 2:i64)
+  call bt(%st, %s4, 0:bool, 15:i64)
+  %s5: bool = call str_starts_with(%he, 0:i64, %he, 0:i64)
+  call bt(%st, %s5, 1:bool, 16:i64)
+  %f1: i64 = call str_find_byte(%hw, 11:i64, 111:i64)
+  call t_eq(%st, %f1, 4:i64, 17:i64)
+  %f2: i64 = call str_find_byte(%hw, 11:i64, 122:i64)
+  call t_eq(%st, %f2, -1:i64, 18:i64)
+  %f3: i64 = call str_find_byte(%hw, 0:i64, 104:i64)
+  call t_eq(%st, %f3, -1:i64, 19:i64)
+  %f4: i64 = call str_find_byte(%hw, 11:i64, 100:i64)
+  call t_eq(%st, %f4, 10:i64, 20:i64)
+  %f5: i64 = call str_find_byte(%hw, 11:i64, 0x164:i64)
+  call t_eq(%st, %f5, 10:i64, 21:i64)
+  %f6: i64 = call str_find_byte(%hw, 10:i64, 100:i64)
+  call t_eq(%st, %f6, -1:i64, 22:i64)
+  %world: ptr = str "world"
+  %g1: i64 = call str_find(%hw, 11:i64, %world, 5:i64)
+  call t_eq(%st, %g1, 6:i64, 23:i64)
+  %ow: ptr = str "o w"
+  %g2: i64 = call str_find(%hw, 11:i64, %ow, 3:i64)
+  call t_eq(%st, %g2, 4:i64, 24:i64)
+  %xyz: ptr = str "xyz"
+  %g3: i64 = call str_find(%hw, 11:i64, %xyz, 3:i64)
+  call t_eq(%st, %g3, -1:i64, 25:i64)
+  %g4: i64 = call str_find(%hw, 11:i64, %xyz, 0:i64)
+  call t_eq(%st, %g4, 0:i64, 26:i64)
+  %g5: i64 = call str_find(%he, 2:i64, %hw, 11:i64)
+  call t_eq(%st, %g5, -1:i64, 27:i64)
+  %ld: ptr = str "ld"
+  %g6: i64 = call str_find(%hw, 11:i64, %ld, 2:i64)
+  call t_eq(%st, %g6, 9:i64, 28:i64)
+  %aaab: ptr = str "aaab"
+  %aab: ptr = str "aab"
+  %g7: i64 = call str_find(%aaab, 4:i64, %aab, 3:i64)
+  call t_eq(%st, %g7, 1:i64, 29:i64)
+  %g8: i64 = call str_find(%aaab, 0:i64, %aab, 0:i64)
+  call t_eq(%st, %g8, 0:i64, 30:i64)
+  %g9: i64 = call str_find(%aaab, 3:i64, %aab, 3:i64)
+  call t_eq(%st, %g9, -1:i64, 31:i64)
+  %g10: i64 = call str_find(%hw, 11:i64, %hw, 11:i64)
+  call t_eq(%st, %g10, 0:i64, 32:i64)
+  %g11: i64 = call str_find(%hw, 10:i64, %ld, 2:i64)
+  call t_eq(%st, %g11, -1:i64, 33:i64)
+  %n1: ptr = str "  42abc"
+  call pi(%st, %n1, 7:i64, 42:i64, 4:i64, 34:i64)
+  %n2: ptr = str "\t-17"
+  call pi(%st, %n2, 4:i64, -17:i64, 4:i64, 35:i64)
+  %n3: ptr = str "-9223372036854775808"
+  call pi(%st, %n3, 20:i64, -9223372036854775808:i64, 20:i64, 36:i64)
+  %n4: ptr = str "9223372036854775807 "
+  call pi(%st, %n4, 20:i64, 9223372036854775807:i64, 19:i64, 37:i64)
+  %n5: ptr = str "abc"
+  call pi(%st, %n5, 3:i64, 0:i64, -1:i64, 38:i64)
+  call pi(%st, %n5, 0:i64, 0:i64, -1:i64, 39:i64)
+  %n6: ptr = str "-x"
+  call pi(%st, %n6, 2:i64, 0:i64, -1:i64, 40:i64)
+  %n7: ptr = str " \t "
+  call pi(%st, %n7, 3:i64, 0:i64, -1:i64, 41:i64)
+  %n8: ptr = str "0"
+  call pi(%st, %n8, 1:i64, 0:i64, 1:i64, 42:i64)
+  %n9: ptr = str "12345"
+  call pi(%st, %n9, 3:i64, 123:i64, 3:i64, 43:i64)
+  %n10: ptr = str "-"
+  call pi(%st, %n10, 1:i64, 0:i64, -1:i64, 44:i64)
+  %n11: ptr = str "007 8"
+  call pi(%st, %n11, 5:i64, 7:i64, 3:i64, 45:i64)
+  %h1: ptr = str "ff"
+  call ph(%st, %h1, 2:i64, 255:i64, 2:i64, 46:i64)
+  %h2: ptr = str "  7fffABCD x"
+  call ph(%st, %h2, 12:i64, 0x7fffabcd:i64, 10:i64, 47:i64)
+  %h3: ptr = str "0x1F"
+  call ph(%st, %h3, 4:i64, 31:i64, 4:i64, 48:i64)
+  %h4: ptr = str "0xz"
+  call ph(%st, %h4, 3:i64, 0:i64, 1:i64, 49:i64)
+  %h5: ptr = str "ffffffffffffffff"
+  call ph(%st, %h5, 16:i64, -1:i64, 16:i64, 50:i64)
+  %h6: ptr = str "g"
+  call ph(%st, %h6, 1:i64, 0:i64, -1:i64, 51:i64)
+  call ph(%st, %h6, 0:i64, 0:i64, -1:i64, 52:i64)
+  %h7: ptr = str "00400000-00452000 r-xp"
+  call ph(%st, %h7, 22:i64, 0x400000:i64, 8:i64, 53:i64)
+  %h8: ptr = str "0x"
+  call ph(%st, %h8, 2:i64, 0:i64, 1:i64, 54:i64)
+  %h9: ptr = str "\t0X10"
+  call ph(%st, %h9, 5:i64, 16:i64, 5:i64, 55:i64)
+  %h10: ptr = str "0x10"
+  call ph(%st, %h10, 3:i64, 1:i64, 3:i64, 56:i64)
+  %r: i64 = load.i64 %st
+  ret %r
+}

@@ -1,0 +1,254 @@
+import "std/mem.rig"
+
+fn str_len(%s: ptr) -> i64
+  effects [pure, no_alloc, leaf]
+{
+entry:
+  br loop(0:i64)
+loop(%i: i64):
+  %p: ptr = ptradd.ptr %s, %i
+  %c: i64 = load8.i64 %p
+  %end: bool = eq.i64 %c, 0:i64
+  %i1: i64 = add.i64 %i, 1:i64
+  br %end, done, loop(%i1)
+done:
+  ret %i
+}
+
+fn str_eq(%a: ptr, %an: i64, %b: ptr, %bn: i64) -> bool
+  effects [pure, no_alloc]
+{
+entry:
+  %same: bool = eq.i64 %an, %bn
+  br %same, cmp, no
+cmp:
+  %r: bool = call mem_eq(%a, %b, %an)
+  ret %r
+no:
+  ret 0:bool
+}
+
+fn cstr_eq(%a: ptr, %b: ptr) -> bool
+  effects [pure, no_alloc, leaf]
+{
+entry:
+  br loop(0:i64)
+loop(%i: i64):
+  %pa: ptr = ptradd.ptr %a, %i
+  %pb: ptr = ptradd.ptr %b, %i
+  %ca: i64 = load8.i64 %pa
+  %cb: i64 = load8.i64 %pb
+  %same: bool = eq.i64 %ca, %cb
+  br %same, chk, no
+chk:
+  %end: bool = eq.i64 %ca, 0:i64
+  %i1: i64 = add.i64 %i, 1:i64
+  br %end, yes, loop(%i1)
+yes:
+  ret 1:bool
+no:
+  ret 0:bool
+}
+
+fn str_starts_with(%p: ptr, %n: i64, %pre: ptr, %pn: i64) -> bool
+  effects [pure, no_alloc]
+{
+entry:
+  %fits: bool = le.i64 %pn, %n
+  br %fits, cmp, no
+cmp:
+  %r: bool = call mem_eq(%p, %pre, %pn)
+  ret %r
+no:
+  ret 0:bool
+}
+
+fn str_find_byte(%p: ptr, %n: i64, %byte: i64) -> i64
+  effects [pure, no_alloc, leaf]
+{
+entry:
+  %b: i64 = and.i64 %byte, 255:i64
+  br loop(0:i64)
+loop(%i: i64):
+  %more: bool = lt.i64 %i, %n
+  br %more, chk, none
+chk:
+  %q: ptr = ptradd.ptr %p, %i
+  %c: i64 = load8.i64 %q
+  %hit: bool = eq.i64 %c, %b
+  %i1: i64 = add.i64 %i, 1:i64
+  br %hit, found, loop(%i1)
+found:
+  ret %i
+none:
+  ret -1:i64
+}
+
+fn str_find(%hay: ptr, %hn: i64, %needle: ptr, %nn: i64) -> i64
+  effects [pure, no_alloc]
+{
+entry:
+  %empty: bool = le.i64 %nn, 0:i64
+  br %empty, zero, start
+zero:
+  ret 0:i64
+start:
+  %last: i64 = sub.i64 %hn, %nn
+  %first: i64 = load8.i64 %needle
+  br loop(0:i64)
+loop(%i: i64):
+  %more: bool = le.i64 %i, %last
+  br %more, scan, none
+scan:
+  %q: ptr = ptradd.ptr %hay, %i
+  %room: i64 = sub.i64 %last, %i
+  %span: i64 = add.i64 %room, 1:i64
+  %k: i64 = call str_find_byte(%q, %span, %first)
+  %miss: bool = lt.i64 %k, 0:i64
+  br %miss, none, cand
+cand:
+  %at: i64 = add.i64 %i, %k
+  %h: ptr = ptradd.ptr %hay, %at
+  %eq: bool = call mem_eq(%h, %needle, %nn)
+  %nx: i64 = add.i64 %at, 1:i64
+  br %eq, found, loop(%nx)
+found:
+  ret %at
+none:
+  ret -1:i64
+}
+
+fn parse_i64(%p: ptr, %n: i64, %outpos: ptr) -> i64
+  effects [no_syscall, no_alloc, leaf]
+{
+entry:
+  br skip(0:i64)
+skip(%i: i64):
+  %in: bool = lt.i64 %i, %n
+  br %in, ws, nodig
+ws:
+  %q: ptr = ptradd.ptr %p, %i
+  %c: i64 = load8.i64 %q
+  %sp: bool = eq.i64 %c, 32:i64
+  %tb: bool = eq.i64 %c, 9:i64
+  %w: bool = or.bool %sp, %tb
+  %i1: i64 = add.i64 %i, 1:i64
+  br %w, skip(%i1), sign
+sign:
+  %neg: bool = eq.i64 %c, 45:i64
+  br %neg, digits(%i1, %i1, 0:i64, 1:bool), digits(%i, %i, 0:i64, 0:bool)
+digits(%j: i64, %d0: i64, %v: i64, %ng: bool):
+  %jin: bool = lt.i64 %j, %n
+  br %jin, dg, end(%j, %d0, %v, %ng)
+dg:
+  %r: ptr = ptradd.ptr %p, %j
+  %ch: i64 = load8.i64 %r
+  %d: i64 = sub.i64 %ch, 48:i64
+  %lo: bool = ge.i64 %d, 0:i64
+  %hi: bool = le.i64 %d, 9:i64
+  %isd: bool = and.bool %lo, %hi
+  br %isd, acc, end(%j, %d0, %v, %ng)
+acc:
+  %v10: i64 = mul.i64 %v, 10:i64
+  %v2: i64 = add.i64 %v10, %d
+  %j1: i64 = add.i64 %j, 1:i64
+  br digits(%j1, %d0, %v2, %ng)
+end(%e: i64, %e0: i64, %ev: i64, %eng: bool):
+  %none: bool = eq.i64 %e, %e0
+  br %none, nodig, good
+good:
+  store.i64 %outpos, %e
+  br %eng, negate, pos
+negate:
+  %nv: i64 = sub.i64 0:i64, %ev
+  ret %nv
+pos:
+  ret %ev
+nodig:
+  store.i64 %outpos, -1:i64
+  ret 0:i64
+}
+
+fn str_hex_digit(%c: i64) -> i64
+  effects [pure, no_alloc, leaf]
+{
+entry:
+  %d: i64 = sub.i64 %c, 48:i64
+  %dlo: bool = ge.i64 %d, 0:i64
+  %dhi: bool = le.i64 %d, 9:i64
+  %isd: bool = and.bool %dlo, %dhi
+  br %isd, dec, alpha
+dec:
+  ret %d
+alpha:
+  %l: i64 = or.i64 %c, 32:i64
+  %a: i64 = sub.i64 %l, 97:i64
+  %alo: bool = ge.i64 %a, 0:i64
+  %ahi: bool = le.i64 %a, 5:i64
+  %isa: bool = and.bool %alo, %ahi
+  br %isa, hx, bad
+hx:
+  %h: i64 = add.i64 %a, 10:i64
+  ret %h
+bad:
+  ret -1:i64
+}
+
+fn parse_u64_hex(%p: ptr, %n: i64, %outpos: ptr) -> i64
+  effects [no_syscall, no_alloc]
+{
+entry:
+  br skip(0:i64)
+skip(%i: i64):
+  %in: bool = lt.i64 %i, %n
+  br %in, ws, nodig
+ws:
+  %q: ptr = ptradd.ptr %p, %i
+  %c: i64 = load8.i64 %q
+  %sp: bool = eq.i64 %c, 32:i64
+  %tb: bool = eq.i64 %c, 9:i64
+  %w: bool = or.bool %sp, %tb
+  %i1: i64 = add.i64 %i, 1:i64
+  br %w, skip(%i1), pre0
+pre0:
+  %z: bool = eq.i64 %c, 48:i64
+  %i2: i64 = add.i64 %i, 2:i64
+  %room: bool = lt.i64 %i2, %n
+  %both: bool = and.bool %z, %room
+  br %both, pre1, digits(%i, %i, 0:i64)
+pre1:
+  %qx: ptr = ptradd.ptr %p, %i1
+  %cx: i64 = load8.i64 %qx
+  %cl: i64 = or.i64 %cx, 32:i64
+  %isx: bool = eq.i64 %cl, 120:i64
+  br %isx, pre2, digits(%i, %i, 0:i64)
+pre2:
+  %qh: ptr = ptradd.ptr %p, %i2
+  %ch: i64 = load8.i64 %qh
+  %hd: i64 = call str_hex_digit(%ch)
+  %okh: bool = ge.i64 %hd, 0:i64
+  br %okh, digits(%i2, %i2, 0:i64), digits(%i, %i, 0:i64)
+digits(%j: i64, %d0: i64, %v: i64):
+  %jin: bool = lt.i64 %j, %n
+  br %jin, dg, end(%j, %d0, %v)
+dg:
+  %r: ptr = ptradd.ptr %p, %j
+  %cc: i64 = load8.i64 %r
+  %d: i64 = call str_hex_digit(%cc)
+  %isd: bool = ge.i64 %d, 0:i64
+  br %isd, acc, end(%j, %d0, %v)
+acc:
+  %v16: i64 = shl.i64 %v, 4:i64
+  %v2: i64 = or.i64 %v16, %d
+  %j1: i64 = add.i64 %j, 1:i64
+  br digits(%j1, %d0, %v2)
+end(%e: i64, %e0: i64, %ev: i64):
+  %none: bool = eq.i64 %e, %e0
+  br %none, nodig, good
+good:
+  store.i64 %outpos, %e
+  ret %ev
+nodig:
+  store.i64 %outpos, -1:i64
+  ret 0:i64
+}

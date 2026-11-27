@@ -1,0 +1,209 @@
+import "std/io.rig"
+import "std/str.rig"
+import "lib/t.rig"
+
+fn name_bit(%n: ptr) -> i64 {
+entry:
+  %a: ptr = str "alpha\0"
+  %b: ptr = str "beta\0"
+  %s: ptr = str "sub\0"
+  %l: ptr = str "link\0"
+  %ia: bool = call cstr_eq(%n, %a)
+  br %ia, ra, nb
+ra:
+  ret 1:i64
+nb:
+  %ib: bool = call cstr_eq(%n, %b)
+  br %ib, rb, ns
+rb:
+  ret 2:i64
+ns:
+  %is: bool = call cstr_eq(%n, %s)
+  br %is, rs, nl
+rs:
+  ret 4:i64
+nl:
+  %il: bool = call cstr_eq(%n, %l)
+  br %il, rl, other
+rl:
+  ret 8:i64
+other:
+  ret 256:i64
+}
+
+fn want_type(%bit: i64) -> i64 {
+entry:
+  %f: bool = le.i64 %bit, 2:i64
+  br %f, file, n1
+file:
+  ret 8:i64
+n1:
+  %d: bool = eq.i64 %bit, 4:i64
+  br %d, dir, n2
+dir:
+  ret 4:i64
+n2:
+  %l: bool = eq.i64 %bit, 8:i64
+  br %l, lnk, unk
+lnk:
+  ret 10:i64
+unk:
+  ret -1:i64
+}
+
+fn scan_small(%st: ptr) -> i64 {
+entry:
+  %path: ptr = str "build/t/stddir\0"
+  %it: ptr = call dir_open(%path)
+  %nul: bool = eq.ptr %it, 0:ptr
+  br %nul, fail, loop(0:i64, 0:i64)
+fail:
+  ret -1:i64
+loop(%mask: i64, %n: i64):
+  %e: ptr = call dir_next(%it)
+  %end: bool = eq.ptr %e, 0:ptr
+  br %end, done(%mask, %n), one
+one:
+  %nm: ptr = call ent_name(%e)
+  %bit: i64 = call name_bit(%nm)
+  %ty: i64 = call ent_type(%e)
+  %wt: i64 = call want_type(%bit)
+  %tc: i64 = add.i64 40:i64, %bit
+  call t_eq(%st, %ty, %wt, %tc)
+  %m2: i64 = or.i64 %mask, %bit
+  %n2: i64 = add.i64 %n, 1:i64
+  br loop(%m2, %n2)
+done(%fm: i64, %fn: i64):
+  %again: ptr = call dir_next(%it)
+  %ai: i64 = ptrtoint.i64 %again
+  call t_eq(%st, %ai, 0:i64, 30:i64)
+  %c: i64 = call dir_close(%it)
+  call t_eq(%st, %c, 0:i64, 31:i64)
+  call t_eq(%st, %fn, 4:i64, 32:i64)
+  ret %fm
+}
+
+fn scan_big(%st: ptr) -> i64 {
+entry:
+  %path: ptr = str "build/t/stdbig/\0"
+  %it: ptr = call dir_open(%path)
+  %nul: bool = eq.ptr %it, 0:ptr
+  br %nul, fail, loop(0:i64, 0:i64)
+fail:
+  ret -1:i64
+loop(%n: i64, %sum: i64):
+  %e: ptr = call dir_next(%it)
+  %end: bool = eq.ptr %e, 0:ptr
+  br %end, done(%n, %sum), one
+one:
+  %nm: ptr = call ent_name(%e)
+  %len: i64 = call str_len(%nm)
+  %pos: ptr = alloca 8:i64
+  %pre: i64 = sub.i64 %len, 4:i64
+  %tailp: ptr = ptradd.ptr %nm, %pre
+  %v: i64 = call parse_i64(%tailp, 4:i64, %pos)
+  %s2: i64 = add.i64 %sum, %v
+  %n2: i64 = add.i64 %n, 1:i64
+  br loop(%n2, %s2)
+done(%fn: i64, %fs: i64):
+  %c: i64 = call dir_close(%it)
+  call t_eq(%st, %fs, 499500:i64, 33:i64)
+  ret %fn
+}
+
+fn main() -> i64 {
+entry:
+  %st: ptr = alloca 8:i64
+  store.i64 %st, 0:i64
+  %buf: ptr = alloca 8192:i64
+  %nope: ptr = str "build/t/does/not/exist\0"
+  %o1: i64 = call io_open(%nope, 0:i64, 0:i64)
+  call t_eq(%st, %o1, -2:i64, 1:i64)
+  %r1: i64 = call io_read_file(%nope, %buf, 64:i64)
+  call t_eq(%st, %r1, -2:i64, 2:i64)
+  %d1: ptr = call dir_open(%nope)
+  %d1i: i64 = ptrtoint.i64 %d1
+  call t_eq(%st, %d1i, 0:i64, 3:i64)
+  %fpath: ptr = str "build/t/std_io.txt\0"
+  %fd: i64 = call io_open(%fpath, 577:i64, 420:i64)
+  %fdok: bool = ge.i64 %fd, 0:i64
+  call t_true(%st, %fdok, 4:i64)
+  %msg: ptr = str "hello io\n"
+  %w1: i64 = call io_write_all(%fd, %msg, 9:i64)
+  call t_eq(%st, %w1, 9:i64, 5:i64)
+  %w0: i64 = call io_write_all(%fd, %msg, 0:i64)
+  call t_eq(%st, %w0, 0:i64, 6:i64)
+  %c1: i64 = call io_close(%fd)
+  call t_eq(%st, %c1, 0:i64, 7:i64)
+  %c2: i64 = call io_close(%fd)
+  call t_eq(%st, %c2, -9:i64, 8:i64)
+  %r2: i64 = call io_read_file(%fpath, %buf, 64:i64)
+  call t_eq(%st, %r2, 9:i64, 9:i64)
+  %e2: bool = call mem_eq(%buf, %msg, 9:i64)
+  call t_true(%st, %e2, 10:i64)
+  %r3: i64 = call io_read_file(%fpath, %buf, 4:i64)
+  call t_eq(%st, %r3, 4:i64, 11:i64)
+  %r4: i64 = call io_read_file(%fpath, %buf, 0:i64)
+  call t_eq(%st, %r4, 0:i64, 12:i64)
+  %fd2: i64 = call io_open(%fpath, 0:i64, 0:i64)
+  %r5: i64 = call io_read(%fd2, %buf, 3:i64)
+  call t_eq(%st, %r5, 3:i64, 13:i64)
+  %r6: i64 = call io_read(%fd2, %buf, 100:i64)
+  call t_eq(%st, %r6, 6:i64, 14:i64)
+  %sio: ptr = str " io\n"
+  %b2: ptr = ptradd.ptr %buf, 2:i64
+  %e6: bool = call mem_eq(%b2, %sio, 4:i64)
+  call t_true(%st, %e6, 15:i64)
+  %r7: i64 = call io_read(%fd2, %buf, 100:i64)
+  call t_eq(%st, %r7, 0:i64, 16:i64)
+  %c3: i64 = call io_close(%fd2)
+  %wb: i64 = call io_write_all(-1:i64, %msg, 9:i64)
+  call t_eq(%st, %wb, -9:i64, 17:i64)
+  %proc: ptr = str "/proc/self/stat\0"
+  %ps: i64 = call io_read_file(%proc, %buf, 8192:i64)
+  %psok: bool = gt.i64 %ps, 20:i64
+  call t_true(%st, %psok, 18:i64)
+  %pos: ptr = alloca 8:i64
+  %pid: i64 = call parse_i64(%buf, %ps, %pos)
+  %mypid: i64 = syscall 39:i64
+  call t_eq(%st, %pid, %mypid, 19:i64)
+  %comm: ptr = str " (std_io) R "
+  %cf: i64 = call str_find(%buf, %ps, %comm, 12:i64)
+  %pe: i64 = load.i64 %pos
+  call t_eq(%st, %cf, %pe, 20:i64)
+  %pj: ptr = alloca 64:i64
+  %a: ptr = str "a\0"
+  %b: ptr = str "b\0"
+  %as: ptr = str "a/\0"
+  %em: ptr = str "\0"
+  %sl: ptr = str "/\0"
+  %ab: ptr = str "a/b\0"
+  %sb: ptr = str "/b\0"
+  %j1: i64 = call path_join(%pj, %a, %b)
+  call t_eq(%st, %j1, 3:i64, 21:i64)
+  %q1: bool = call cstr_eq(%pj, %ab)
+  call t_true(%st, %q1, 22:i64)
+  %j2: i64 = call path_join(%pj, %as, %b)
+  call t_eq(%st, %j2, 3:i64, 23:i64)
+  %q2: bool = call cstr_eq(%pj, %ab)
+  call t_true(%st, %q2, 24:i64)
+  %j3: i64 = call path_join(%pj, %em, %b)
+  call t_eq(%st, %j3, 1:i64, 25:i64)
+  %q3: bool = call cstr_eq(%pj, %b)
+  call t_true(%st, %q3, 26:i64)
+  %j4: i64 = call path_join(%pj, %sl, %b)
+  call t_eq(%st, %j4, 2:i64, 27:i64)
+  %q4: bool = call cstr_eq(%pj, %sb)
+  call t_true(%st, %q4, 28:i64)
+  %j5: i64 = call path_join(%pj, %a, %em)
+  call t_eq(%st, %j5, 2:i64, 29:i64)
+  %mask: i64 = call scan_small(%st)
+  call t_eq(%st, %mask, 15:i64, 34:i64)
+  %nbig: i64 = call scan_big(%st)
+  call t_eq(%st, %nbig, 1000:i64, 35:i64)
+  %ok: ptr = str "io ok\n"
+  %wo: i64 = call io_write_all(1:i64, %ok, 6:i64)
+  call t_eq(%st, %wo, 6:i64, 36:i64)
+  %r: i64 = load.i64 %st
+  ret %r
+}

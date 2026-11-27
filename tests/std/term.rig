@@ -1,0 +1,151 @@
+import "std/term.rig"
+import "lib/t.rig"
+
+fn seqs(%w: ptr) -> void {
+entry:
+  call w_term_clear(%w)
+  call w_term_home(%w)
+  call w_term_move(%w, 3:i64, 12:i64)
+  call w_term_hide_cursor(%w)
+  call w_term_show_cursor(%w)
+  call w_term_fg(%w, 196:i64)
+  call w_term_reset(%w)
+  call w_char(%w, 10:i64)
+  ret
+}
+
+fn esc_eq(%got: ptr, %want: ptr, %n: i64) -> bool {
+entry:
+  br loop(0:i64)
+loop(%i: i64):
+  %more: bool = lt.i64 %i, %n
+  br %more, body, yes
+body:
+  %gp: ptr = ptradd.ptr %got, %i
+  %wp: ptr = ptradd.ptr %want, %i
+  %g: i64 = load8.i64 %gp
+  %wv: i64 = load8.i64 %wp
+  %tilde: bool = eq.i64 %wv, 126:i64
+  br %tilde, esc(%g), plain(%g, %wv)
+esc(%ge: i64):
+  %ise: bool = eq.i64 %ge, 27:i64
+  %i1: i64 = add.i64 %i, 1:i64
+  br %ise, loop(%i1), no
+plain(%gp2: i64, %wp2: i64):
+  %same: bool = eq.i64 %gp2, %wp2
+  %i2: i64 = add.i64 %i, 1:i64
+  br %same, loop(%i2), no
+yes:
+  ret 1:bool
+no:
+  ret 0:bool
+}
+
+fn pty(%st: ptr) -> void {
+entry:
+  %ptmx: ptr = str "/dev/ptmx\0"
+  %m: i64 = call io_open(%ptmx, 258:i64, 0:i64)
+  %bad: bool = lt.i64 %m, 0:i64
+  br %bad, skip, go
+skip:
+  %sk: ptr = str "pty skipped\n"
+  %x: i64 = call io_write_all(2:i64, %sk, 12:i64)
+  ret
+go:
+  %u: ptr = alloca 8:i64
+  store.i64 %u, 0:i64
+  %ul: i64 = syscall 16:i64, %m, 0x40045431:i64, %u
+  call t_eq(%st, %ul, 0:i64, 50:i64)
+  %gn: i64 = syscall 16:i64, %m, 0x80045430:i64, %u
+  call t_eq(%st, %gn, 0:i64, 51:i64)
+  %n: i64 = load32.i64 %u
+  %path: ptr = alloca 64:i64
+  %pre: ptr = str "/dev/pts/"
+  call mem_copy(%path, %pre, 9:i64)
+  %p9: ptr = ptradd.ptr %path, 9:i64
+  %nl: i64 = call fmt_i64(%p9, %n)
+  %pz: ptr = ptradd.ptr %p9, %nl
+  store8.i64 %pz, 0:i64
+  %s: i64 = call io_open(%path, 258:i64, 0:i64)
+  %sok: bool = ge.i64 %s, 0:i64
+  call t_true(%st, %sok, 52:i64)
+  %ws: ptr = alloca 8:i64
+  store.i64 %ws, 0x00640028:i64
+  %sw: i64 = syscall 16:i64, %s, 21524:i64, %ws
+  call t_eq(%st, %sw, 0:i64, 53:i64)
+  %out: ptr = alloca 16:i64
+  %ts: i64 = call term_size(%s, %out)
+  call t_eq(%st, %ts, 0:i64, 54:i64)
+  %cols: i64 = load.i64 %out
+  call t_eq(%st, %cols, 100:i64, 55:i64)
+  %o8: ptr = ptradd.ptr %out, 8:i64
+  %rows: i64 = load.i64 %o8
+  call t_eq(%st, %rows, 40:i64, 56:i64)
+  %save: ptr = alloca 64:i64
+  %rr: i64 = call term_raw(%s, %save)
+  call t_eq(%st, %rr, 0:i64, 57:i64)
+  %sl: ptr = ptradd.ptr %save, 12:i64
+  %slf: i64 = load32.i64 %sl
+  %canon: i64 = and.i64 %slf, 10:i64
+  call t_eq(%st, %canon, 10:i64, 58:i64)
+  %now: ptr = alloca 64:i64
+  %g1: i64 = syscall 16:i64, %s, 21505:i64, %now
+  %nlp: ptr = ptradd.ptr %now, 12:i64
+  %nlf: i64 = load32.i64 %nlp
+  %ncanon: i64 = and.i64 %nlf, 10:i64
+  call t_eq(%st, %ncanon, 0:i64, 59:i64)
+  %rest: i64 = and.i64 %nlf, -11:i64
+  %srest: i64 = and.i64 %slf, -11:i64
+  call t_eq(%st, %rest, %srest, 60:i64)
+  %vtp: ptr = ptradd.ptr %now, 22:i64
+  %vt: i64 = load8.i64 %vtp
+  call t_eq(%st, %vt, 1:i64, 61:i64)
+  %vmp: ptr = ptradd.ptr %now, 23:i64
+  %vm: i64 = load8.i64 %vmp
+  call t_eq(%st, %vm, 0:i64, 62:i64)
+  %rs: i64 = call term_restore(%s, %save)
+  call t_eq(%st, %rs, 0:i64, 63:i64)
+  %g2: i64 = syscall 16:i64, %s, 21505:i64, %now
+  %blf: i64 = load32.i64 %nlp
+  call t_eq(%st, %blf, %slf, 64:i64)
+  %c1: i64 = call io_close(%s)
+  %c2: i64 = call io_close(%m)
+  ret
+}
+
+fn main() -> i64 {
+entry:
+  %st: ptr = alloca 8:i64
+  store.i64 %st, 0:i64
+  %fpath: ptr = str "build/t/std_term.out\0"
+  %fd: i64 = call io_open(%fpath, 577:i64, 420:i64)
+  %fdok: bool = ge.i64 %fd, 0:i64
+  call t_true(%st, %fdok, 1:i64)
+  %out: ptr = alloca 16:i64
+  %sz: i64 = call term_size(%fd, %out)
+  call t_eq(%st, %sz, -25:i64, 2:i64)
+  %szb: i64 = call term_size(-1:i64, %out)
+  call t_eq(%st, %szb, -9:i64, 3:i64)
+  %save: ptr = alloca 64:i64
+  %rw: i64 = call term_raw(%fd, %save)
+  call t_eq(%st, %rw, -25:i64, 4:i64)
+  %rs: i64 = call term_restore(%fd, %save)
+  call t_eq(%st, %rs, -25:i64, 5:i64)
+  %w: ptr = call w_new(%fd, 4096:i64)
+  call seqs(%w)
+  %fl: i64 = call w_flush(%w)
+  call t_eq(%st, %fl, 42:i64, 6:i64)
+  %c: i64 = call io_close(%fd)
+  %buf: ptr = alloca 256:i64
+  %n: i64 = call io_read_file(%fpath, %buf, 256:i64)
+  call t_eq(%st, %n, 42:i64, 7:i64)
+  %want: ptr = str "~[2J~[H~[3;12H~[?25l~[?25h~[38;5;196m~[0m\n"
+  %eq: bool = call esc_eq(%buf, %want, 42:i64)
+  call t_true(%st, %eq, 8:i64)
+  %sw: ptr = call w_new(1:i64, 8:i64)
+  call seqs(%sw)
+  %f2: i64 = call w_flush(%sw)
+  call pty(%st)
+  %r: i64 = load.i64 %st
+  ret %r
+}

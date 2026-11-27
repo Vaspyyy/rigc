@@ -1,0 +1,52 @@
+fn time_clock_ns(%clk: i64) -> i64 {
+entry:
+  %ts: ptr = alloca 16:i64
+  %r: i64 = syscall 228:i64, %clk, %ts
+  %s: i64 = load.i64 %ts
+  %np: ptr = ptradd.ptr %ts, 8:i64
+  %ns: i64 = load.i64 %np
+  %sn: i64 = mul.i64 %s, 1000000000:i64
+  %t: i64 = add.i64 %sn, %ns
+  ret %t
+}
+
+fn time_now_ns() -> i64 {
+entry:
+  %t: i64 = call time_clock_ns(1:i64)
+  ret %t
+}
+
+fn time_wall_ns() -> i64 {
+entry:
+  %t: i64 = call time_clock_ns(0:i64)
+  ret %t
+}
+
+fn time_sleep_ns(%ns: i64) -> void {
+entry:
+  %req: ptr = alloca 16:i64
+  %rem: ptr = alloca 16:i64
+  %pos: bool = gt.i64 %ns, 0:i64
+  br %pos, set, done
+set:
+  %s: i64 = div.i64 %ns, 1000000000:i64
+  %f: i64 = rem.i64 %ns, 1000000000:i64
+  store.i64 %req, %s
+  %rp: ptr = ptradd.ptr %req, 8:i64
+  store.i64 %rp, %f
+  br loop
+loop:
+  %r: i64 = syscall 35:i64, %req, %rem
+  %intr: bool = eq.i64 %r, -4:i64
+  br %intr, again, done
+again:
+  %rs: i64 = load.i64 %rem
+  store.i64 %req, %rs
+  %rn: ptr = ptradd.ptr %rem, 8:i64
+  %rf: i64 = load.i64 %rn
+  %rq: ptr = ptradd.ptr %req, 8:i64
+  store.i64 %rq, %rf
+  br loop
+done:
+  ret
+}

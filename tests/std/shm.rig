@@ -1,0 +1,99 @@
+import "std/shm.rig"
+import "lib/t.rig"
+
+fn waiter(%p: ptr) -> void {
+entry:
+  %w: ptr = ptradd.ptr %p, 64:i64
+  %r: i64 = call futex_wait_shared(%w, 0:i64, 0:i64)
+  %rp: ptr = ptradd.ptr %p, 136:i64
+  store.i64 %rp, %r
+  %dp: ptr = ptradd.ptr %p, 128:i64
+  atomic_store.i64 %dp, 1:i64
+  ret
+}
+
+fn wake_thread(%st: ptr, %p: ptr) -> void {
+entry:
+  %m: i64 = syscall 9:i64, 0:i64, 65536:i64, 3:i64, 34:i64, -1:i64, 0:i64
+  %stk: ptr = inttoptr.ptr %m
+  %top: ptr = ptradd.ptr %stk, 65536:i64
+  %tidp: ptr = ptradd.ptr %p, 192:i64
+  %tid: i64 = spawn waiter, %top, %p, %tidp
+  %tok: bool = gt.i64 %tid, 0:i64
+  call t_true(%st, %tok, 20:i64)
+  %w: ptr = ptradd.ptr %p, 64:i64
+  br wake
+wake:
+  %n: i64 = call futex_wake_shared(%w, 1:i64)
+  %none: bool = eq.i64 %n, 0:i64
+  br %none, wake, woke(%n)
+woke(%nw: i64):
+  call t_eq(%st, %nw, 1:i64, 21:i64)
+  br join
+join:
+  %t: i64 = atomic_load.i64 %tidp
+  %gone: bool = eq.i64 %t, 0:i64
+  br %gone, done, jw
+jw:
+  %x: i64 = call futex_wait_shared(%tidp, %t, 1000000:i64)
+  br join
+done:
+  %dp: ptr = ptradd.ptr %p, 128:i64
+  %d: i64 = atomic_load.i64 %dp
+  call t_eq(%st, %d, 1:i64, 22:i64)
+  %rp: ptr = ptradd.ptr %p, 136:i64
+  %r: i64 = load.i64 %rp
+  call t_eq(%st, %r, 0:i64, 23:i64)
+  ret
+}
+
+fn main() -> i64 {
+entry:
+  %st: ptr = alloca 8:i64
+  store.i64 %st, 0:i64
+  %name: ptr = str "rigtest\0"
+  %fd: i64 = call shm_create(%name, 8192:i64)
+  %fdok: bool = ge.i64 %fd, 0:i64
+  call t_true(%st, %fdok, 1:i64)
+  %p: ptr = call shm_map(%fd, 8192:i64)
+  %pn: bool = eq.ptr %p, 0:ptr
+  %pok: bool = xor.bool %pn, 1:bool
+  call t_true(%st, %pok, 2:i64)
+  %q: ptr = call shm_map(%fd, 8192:i64)
+  %qn: bool = eq.ptr %q, 0:ptr
+  %qok: bool = xor.bool %qn, 1:bool
+  call t_true(%st, %qok, 3:i64)
+  %same: bool = eq.ptr %p, %q
+  %diff: bool = xor.bool %same, 1:bool
+  call t_true(%st, %diff, 4:i64)
+  %z: i64 = load.i64 %p
+  call t_eq(%st, %z, 0:i64, 5:i64)
+  %p4k: ptr = ptradd.ptr %p, 4096:i64
+  store.i64 %p4k, 0x1122334455667788:i64
+  %q4k: ptr = ptradd.ptr %q, 4096:i64
+  %v: i64 = load.i64 %q4k
+  call t_eq(%st, %v, 0x1122334455667788:i64, 6:i64)
+  %pend: ptr = ptradd.ptr %p, 8184:i64
+  store.i64 %pend, -7:i64
+  %qend: ptr = ptradd.ptr %q, 8184:i64
+  %ve: i64 = load.i64 %qend
+  call t_eq(%st, %ve, -7:i64, 7:i64)
+  %wk: i64 = call futex_wake_shared(%p, 1:i64)
+  call t_eq(%st, %wk, 0:i64, 8:i64)
+  %wa: i64 = call futex_wait_shared(%p, 5:i64, 1000000:i64)
+  call t_eq(%st, %wa, -11:i64, 9:i64)
+  %wt: i64 = call futex_wait_shared(%p, 0:i64, 2000000:i64)
+  call t_eq(%st, %wt, -110:i64, 10:i64)
+  %wa2: i64 = call futex_wait_shared(%q, 5:i64, 0:i64)
+  call t_eq(%st, %wa2, -11:i64, 11:i64)
+  %bad: i64 = call shm_create(%name, -1:i64)
+  call t_eq(%st, %bad, -22:i64, 12:i64)
+  %bm: ptr = call shm_map(-1:i64, 4096:i64)
+  %bmi: i64 = ptrtoint.i64 %bm
+  call t_eq(%st, %bmi, 0:i64, 13:i64)
+  %wt2: i64 = call futex_wait_shared(%p, 0:i64, 1000000001:i64)
+  call t_eq(%st, %wt2, -110:i64, 14:i64)
+  call wake_thread(%st, %q)
+  %r: i64 = load.i64 %st
+  ret %r
+}

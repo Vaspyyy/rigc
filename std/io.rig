@@ -1,0 +1,219 @@
+fn io_open(%path: ptr, %flags: i64, %mode: i64) -> i64 {
+entry:
+  %fd: i64 = syscall 257:i64, -100:i64, %path, %flags, %mode
+  ret %fd
+}
+
+fn io_close(%fd: i64) -> i64 {
+entry:
+  %r: i64 = syscall 3:i64, %fd
+  ret %r
+}
+
+fn io_read(%fd: i64, %buf: ptr, %n: i64) -> i64 {
+entry:
+  %r: i64 = syscall 0:i64, %fd, %buf, %n
+  ret %r
+}
+
+fn io_write_all(%fd: i64, %p: ptr, %n: i64) -> i64 {
+entry:
+  br loop(0:i64)
+loop(%done: i64):
+  %more: bool = lt.i64 %done, %n
+  br %more, wr, fin
+wr:
+  %q: ptr = ptradd.ptr %p, %done
+  %left: i64 = sub.i64 %n, %done
+  %r: i64 = syscall 1:i64, %fd, %q, %left
+  %pos: bool = gt.i64 %r, 0:i64
+  br %pos, adv, err
+adv:
+  %d2: i64 = add.i64 %done, %r
+  br loop(%d2)
+err:
+  %intr: bool = eq.i64 %r, -4:i64
+  br %intr, loop(%done), err2
+err2:
+  %zero: bool = eq.i64 %r, 0:i64
+  br %zero, eio, fail
+eio:
+  ret -5:i64
+fail:
+  ret %r
+fin:
+  ret %n
+}
+
+fn io_read_file(%path: ptr, %buf: ptr, %cap: i64) -> i64 {
+entry:
+  %fd: i64 = syscall 257:i64, -100:i64, %path, 524288:i64, 0:i64
+  %bad: bool = lt.i64 %fd, 0:i64
+  br %bad, openfail, loop(0:i64)
+openfail:
+  ret %fd
+loop(%got: i64):
+  %room: i64 = sub.i64 %cap, %got
+  %full: bool = le.i64 %room, 0:i64
+  br %full, fin(%got), rd
+rd:
+  %q: ptr = ptradd.ptr %buf, %got
+  %r: i64 = syscall 0:i64, %fd, %q, %room
+  %pos: bool = gt.i64 %r, 0:i64
+  br %pos, adv, chk
+adv:
+  %g2: i64 = add.i64 %got, %r
+  br loop(%g2)
+chk:
+  %eof: bool = eq.i64 %r, 0:i64
+  br %eof, fin(%got), chk2
+chk2:
+  %intr: bool = eq.i64 %r, -4:i64
+  br %intr, loop(%got), fin(%r)
+fin(%res: i64):
+  %c: i64 = syscall 3:i64, %fd
+  ret %res
+}
+
+fn dir_open(%path: ptr) -> ptr {
+entry:
+  %fd: i64 = syscall 257:i64, -100:i64, %path, 589824:i64, 0:i64
+  %bad: bool = lt.i64 %fd, 0:i64
+  br %bad, fail, map
+fail:
+  ret 0:ptr
+map:
+  %m: i64 = syscall 9:i64, 0:i64, 36864:i64, 3:i64, 34:i64, -1:i64, 0:i64
+  %mbad: bool = lt.i64 %m, 0:i64
+  br %mbad, unmapfail, ok
+unmapfail:
+  %c: i64 = syscall 3:i64, %fd
+  ret 0:ptr
+ok:
+  %it: ptr = inttoptr.ptr %m
+  store.i64 %it, %fd
+  %pp: ptr = ptradd.ptr %it, 8:i64
+  store.i64 %pp, 0:i64
+  %lp: ptr = ptradd.ptr %it, 16:i64
+  store.i64 %lp, 0:i64
+  ret %it
+}
+
+fn dir_next(%it: ptr) -> ptr {
+entry:
+  %pp: ptr = ptradd.ptr %it, 8:i64
+  %lp: ptr = ptradd.ptr %it, 16:i64
+  %buf: ptr = ptradd.ptr %it, 4096:i64
+  br loop
+loop:
+  %pos: i64 = load.i64 %pp
+  %len: i64 = load.i64 %lp
+  %have: bool = lt.i64 %pos, %len
+  br %have, take(%pos), refill
+refill:
+  %fd: i64 = load.i64 %it
+  %n: i64 = syscall 217:i64, %fd, %buf, 32768:i64
+  %got: bool = gt.i64 %n, 0:i64
+  br %got, fresh, end
+fresh:
+  store.i64 %pp, 0:i64
+  store.i64 %lp, %n
+  br take(0:i64)
+end:
+  store.i64 %pp, 0:i64
+  store.i64 %lp, 0:i64
+  ret 0:ptr
+take(%at: i64):
+  %e: ptr = ptradd.ptr %buf, %at
+  %rp: ptr = ptradd.ptr %e, 16:i64
+  %rw: i64 = load32.i64 %rp
+  %rl: i64 = and.i64 %rw, 0xffff:i64
+  %nx: i64 = add.i64 %at, %rl
+  store.i64 %pp, %nx
+  %np: ptr = ptradd.ptr %e, 19:i64
+  %c0: i64 = load8.i64 %np
+  %dot: bool = eq.i64 %c0, 46:i64
+  br %dot, d1, yes
+d1:
+  %np1: ptr = ptradd.ptr %e, 20:i64
+  %c1: i64 = load8.i64 %np1
+  %z1: bool = eq.i64 %c1, 0:i64
+  br %z1, loop, d2
+d2:
+  %dd: bool = eq.i64 %c1, 46:i64
+  br %dd, d3, yes
+d3:
+  %np2: ptr = ptradd.ptr %e, 21:i64
+  %c2: i64 = load8.i64 %np2
+  %z2: bool = eq.i64 %c2, 0:i64
+  br %z2, loop, yes
+yes:
+  ret %e
+}
+
+fn ent_name(%e: ptr) -> ptr
+  effects [pure, no_alloc, leaf]
+{
+entry:
+  %p: ptr = ptradd.ptr %e, 19:i64
+  ret %p
+}
+
+fn ent_type(%e: ptr) -> i64
+  effects [pure, no_alloc, leaf]
+{
+entry:
+  %p: ptr = ptradd.ptr %e, 18:i64
+  %t: i64 = load8.i64 %p
+  ret %t
+}
+
+fn dir_close(%it: ptr) -> i64 {
+entry:
+  %fd: i64 = load.i64 %it
+  %r: i64 = syscall 3:i64, %fd
+  %u: i64 = syscall 11:i64, %it, 36864:i64
+  ret %r
+}
+
+fn path_join(%dst: ptr, %a: ptr, %b: ptr) -> i64
+  effects [no_syscall, no_alloc, leaf]
+{
+entry:
+  br ca(0:i64)
+ca(%i: i64):
+  %pa: ptr = ptradd.ptr %a, %i
+  %c: i64 = load8.i64 %pa
+  %end: bool = eq.i64 %c, 0:i64
+  br %end, sep, cpa
+cpa:
+  %pd: ptr = ptradd.ptr %dst, %i
+  store8.i64 %pd, %c
+  %i1: i64 = add.i64 %i, 1:i64
+  br ca(%i1)
+sep:
+  %empty: bool = eq.i64 %i, 0:i64
+  br %empty, cb(0:i64, 0:i64), sep2
+sep2:
+  %lasti: i64 = sub.i64 %i, 1:i64
+  %pl: ptr = ptradd.ptr %a, %lasti
+  %lc: i64 = load8.i64 %pl
+  %slash: bool = eq.i64 %lc, 47:i64
+  br %slash, cb(%i, 0:i64), addsep
+addsep:
+  %ps: ptr = ptradd.ptr %dst, %i
+  store8.i64 %ps, 47:i64
+  %is: i64 = add.i64 %i, 1:i64
+  br cb(%is, 0:i64)
+cb(%o: i64, %j: i64):
+  %pb: ptr = ptradd.ptr %b, %j
+  %cc: i64 = load8.i64 %pb
+  %pd2: ptr = ptradd.ptr %dst, %o
+  store8.i64 %pd2, %cc
+  %endb: bool = eq.i64 %cc, 0:i64
+  %o1: i64 = add.i64 %o, 1:i64
+  %j1: i64 = add.i64 %j, 1:i64
+  br %endb, fin(%o), cb(%o1, %j1)
+fin(%len: i64):
+  ret %len
+}

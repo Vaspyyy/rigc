@@ -1,0 +1,152 @@
+import "std/mem.rig"
+import "lib/t.rig"
+
+fn fill(%p: ptr, %n: i64, %seed: i64) -> void {
+entry:
+  br loop(0:i64)
+loop(%i: i64):
+  %more: bool = lt.i64 %i, %n
+  br %more, body, done
+body:
+  %q: ptr = ptradd.ptr %p, %i
+  %m: i64 = mul.i64 %i, 37:i64
+  %v: i64 = add.i64 %m, %seed
+  store8.i64 %q, %v
+  %i1: i64 = add.i64 %i, 1:i64
+  br loop(%i1)
+done:
+  ret
+}
+
+fn count_byte(%p: ptr, %n: i64, %b: i64) -> i64 {
+entry:
+  br loop(0:i64, 0:i64)
+loop(%i: i64, %c: i64):
+  %more: bool = lt.i64 %i, %n
+  br %more, body, done
+body:
+  %q: ptr = ptradd.ptr %p, %i
+  %v: i64 = load8.i64 %q
+  %hit: bool = eq.i64 %v, %b
+  %h: i64 = zext.i64 %hit
+  %c1: i64 = add.i64 %c, %h
+  %i1: i64 = add.i64 %i, 1:i64
+  br loop(%i1, %c1)
+done:
+  ret %c
+}
+
+fn main() -> i64 {
+entry:
+  %st: ptr = alloca 8:i64
+  store.i64 %st, 0:i64
+  %a: ptr = call mem_arena_new(1048576:i64)
+  %anull: bool = eq.ptr %a, 0:ptr
+  %anz: bool = xor.bool %anull, 1:bool
+  call t_true(%st, %anz, 1:i64)
+  %ai: i64 = ptrtoint.i64 %a
+  %p1: ptr = call mem_alloc(%a, 10:i64, 1:i64)
+  %p1i: i64 = ptrtoint.i64 %p1
+  %d1: i64 = sub.i64 %p1i, %ai
+  call t_eq(%st, %d1, 64:i64, 2:i64)
+  %p2: ptr = call mem_alloc(%a, 8:i64, 64:i64)
+  %p2i: i64 = ptrtoint.i64 %p2
+  %d2: i64 = sub.i64 %p2i, %ai
+  call t_eq(%st, %d2, 128:i64, 3:i64)
+  %p3: ptr = call mem_alloc(%a, 3:i64, 8:i64)
+  %p3i: i64 = ptrtoint.i64 %p3
+  %d3: i64 = sub.i64 %p3i, %ai
+  call t_eq(%st, %d3, 136:i64, 4:i64)
+  %p4: ptr = call mem_alloc(%a, 2097152:i64, 1:i64)
+  %p4i: i64 = ptrtoint.i64 %p4
+  call t_eq(%st, %p4i, 0:i64, 5:i64)
+  %p5: ptr = call mem_alloc(%a, 1048432:i64, 16:i64)
+  %p5i: i64 = ptrtoint.i64 %p5
+  %d5: i64 = sub.i64 %p5i, %ai
+  call t_eq(%st, %d5, 144:i64, 6:i64)
+  %p6: ptr = call mem_alloc(%a, 1:i64, 1:i64)
+  %p6i: i64 = ptrtoint.i64 %p6
+  call t_eq(%st, %p6i, 0:i64, 7:i64)
+  %p7: ptr = call mem_alloc(%a, 0:i64, 1:i64)
+  %p7i: i64 = ptrtoint.i64 %p7
+  %d7: i64 = sub.i64 %p7i, %ai
+  call t_eq(%st, %d7, 1048576:i64, 8:i64)
+  call mem_reset(%a)
+  %p8: ptr = call mem_alloc(%a, 100:i64, 4096:i64)
+  %p8i: i64 = ptrtoint.i64 %p8
+  %d8: i64 = sub.i64 %p8i, %ai
+  call t_eq(%st, %d8, 4096:i64, 9:i64)
+  %z0: ptr = call mem_arena_new(0:i64)
+  %z0i: i64 = ptrtoint.i64 %z0
+  call t_eq(%st, %z0i, 0:i64, 10:i64)
+  %z1: ptr = call mem_arena_new(-1:i64)
+  %z1i: i64 = ptrtoint.i64 %z1
+  call t_eq(%st, %z1i, 0:i64, 11:i64)
+  %buf: ptr = call mem_alloc(%a, 256:i64, 64:i64)
+  call mem_set(%buf, 0:i64, 256:i64)
+  %c0: i64 = call count_byte(%buf, 256:i64, 0:i64)
+  call t_eq(%st, %c0, 256:i64, 12:i64)
+  %b3: ptr = ptradd.ptr %buf, 3:i64
+  call mem_set(%b3, 0x1ab:i64, 13:i64)
+  %cab: i64 = call count_byte(%buf, 256:i64, 0xab:i64)
+  call t_eq(%st, %cab, 13:i64, 13:i64)
+  %cr: i64 = call count_byte(%b3, 13:i64, 0xab:i64)
+  call t_eq(%st, %cr, 13:i64, 14:i64)
+  %b2: ptr = ptradd.ptr %buf, 2:i64
+  %v2: i64 = load8.i64 %b2
+  call t_eq(%st, %v2, 0:i64, 15:i64)
+  %b16: ptr = ptradd.ptr %buf, 16:i64
+  %v16: i64 = load8.i64 %b16
+  call t_eq(%st, %v16, 0:i64, 16:i64)
+  call mem_set(%b3, 0xff:i64, 0:i64)
+  %cff: i64 = call count_byte(%buf, 256:i64, 0xff:i64)
+  call t_eq(%st, %cff, 0:i64, 17:i64)
+  %b7: ptr = ptradd.ptr %buf, 7:i64
+  call mem_set(%b7, 0xff:i64, 5:i64)
+  %cff2: i64 = call count_byte(%buf, 256:i64, 0xff:i64)
+  call t_eq(%st, %cff2, 5:i64, 18:i64)
+  %src: ptr = call mem_alloc(%a, 64:i64, 64:i64)
+  %dst: ptr = call mem_alloc(%a, 64:i64, 64:i64)
+  call fill(%src, 64:i64, 5:i64)
+  call mem_set(%dst, 0:i64, 64:i64)
+  %s5: ptr = ptradd.ptr %src, 5:i64
+  %d1p: ptr = ptradd.ptr %dst, 1:i64
+  call mem_copy(%d1p, %s5, 21:i64)
+  %e1: bool = call mem_eq(%d1p, %s5, 21:i64)
+  call t_true(%st, %e1, 19:i64)
+  %v0: i64 = load8.i64 %dst
+  call t_eq(%st, %v0, 0:i64, 20:i64)
+  %d22: ptr = ptradd.ptr %dst, 22:i64
+  %v22: i64 = load8.i64 %d22
+  call t_eq(%st, %v22, 0:i64, 21:i64)
+  %d21: ptr = ptradd.ptr %dst, 21:i64
+  %v21: i64 = load8.i64 %d21
+  %s25: ptr = ptradd.ptr %src, 25:i64
+  %w25: i64 = load8.i64 %s25
+  call t_eq(%st, %v21, %w25, 22:i64)
+  call mem_copy(%dst, %src, 0:i64)
+  %v0b: i64 = load8.i64 %dst
+  call t_eq(%st, %v0b, 0:i64, 23:i64)
+  call mem_copy(%dst, %src, 64:i64)
+  %e2: bool = call mem_eq(%dst, %src, 64:i64)
+  call t_true(%st, %e2, 24:i64)
+  %e3: bool = call mem_eq(%dst, %src, 0:i64)
+  call t_true(%st, %e3, 25:i64)
+  %d63: ptr = ptradd.ptr %dst, 62:i64
+  store8.i64 %d63, 0:i64
+  %e4: bool = call mem_eq(%dst, %src, 63:i64)
+  %e4n: bool = xor.bool %e4, 1:bool
+  call t_true(%st, %e4n, 26:i64)
+  %e5: bool = call mem_eq(%dst, %src, 62:i64)
+  call t_true(%st, %e5, 27:i64)
+  store8.i64 %dst, 0:i64
+  %e6: bool = call mem_eq(%dst, %src, 8:i64)
+  %e6n: bool = xor.bool %e6, 1:bool
+  call t_true(%st, %e6n, 28:i64)
+  %d1q: ptr = ptradd.ptr %dst, 1:i64
+  %s1q: ptr = ptradd.ptr %src, 1:i64
+  %e7: bool = call mem_eq(%d1q, %s1q, 61:i64)
+  call t_true(%st, %e7, 29:i64)
+  %r: i64 = load.i64 %st
+  ret %r
+}

@@ -1,0 +1,52 @@
+fn shm_create(%name: ptr, %bytes: i64) -> i64 {
+entry:
+  %fd: i64 = syscall 319:i64, %name, 1:i64
+  %bad: bool = lt.i64 %fd, 0:i64
+  br %bad, fail(%fd), size
+size:
+  %r: i64 = syscall 77:i64, %fd, %bytes
+  %tbad: bool = lt.i64 %r, 0:i64
+  br %tbad, close, ok
+close:
+  %c: i64 = syscall 3:i64, %fd
+  br fail(%r)
+fail(%e: i64):
+  ret %e
+ok:
+  ret %fd
+}
+
+fn shm_map(%fd: i64, %bytes: i64) -> ptr {
+entry:
+  %m: i64 = syscall 9:i64, 0:i64, %bytes, 3:i64, 1:i64, %fd, 0:i64
+  %bad: bool = lt.i64 %m, 0:i64
+  br %bad, fail, ok
+fail:
+  ret 0:ptr
+ok:
+  %p: ptr = inttoptr.ptr %m
+  ret %p
+}
+
+fn futex_wait_shared(%p: ptr, %v: i64, %timeout_ns: i64) -> i64 {
+entry:
+  %ts: ptr = alloca 16:i64
+  %forever: bool = le.i64 %timeout_ns, 0:i64
+  br %forever, wait(0:ptr), build
+build:
+  %s: i64 = div.i64 %timeout_ns, 1000000000:i64
+  %f: i64 = rem.i64 %timeout_ns, 1000000000:i64
+  store.i64 %ts, %s
+  %fp: ptr = ptradd.ptr %ts, 8:i64
+  store.i64 %fp, %f
+  br wait(%ts)
+wait(%tp: ptr):
+  %r: i64 = syscall 202:i64, %p, 0:i64, %v, %tp
+  ret %r
+}
+
+fn futex_wake_shared(%p: ptr, %n: i64) -> i64 {
+entry:
+  %r: i64 = syscall 202:i64, %p, 1:i64, %n
+  ret %r
+}
