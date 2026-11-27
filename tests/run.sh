@@ -304,6 +304,12 @@ err select_f64_cpu bad_op_type
 err vec_literal bad_literal
 err main_sig
 err not_in_kernel_popcnt not_in_kernel
+err not_in_kernel_bswap not_in_kernel
+run bswap 0
+ops bswap '48 0f c8 +\sbswap +rax' '49 0f c8 +\sbswap +r8' '48 0f 38 f0 04 f7 +\smovbe +rax,QWORD PTR \[rdi\+rsi\*8\]' '4c 0f 38 f0 13 +\smovbe +r10,QWORD PTR \[rbx\]'
+[ "$(dis "$T/bswap" | grep -cE '\s(bswap|movbe) ')" = 4 ] && ok bswap:const_folded || bad bswap:const_folded "$(dis "$T/bswap" | grep -cE '\s(bswap|movbe) ')"
+$R tests/rig/bswap.rig -o "$T/bswap_r0" --regs 0 && "$T/bswap_r0"; [ $? = 0 ] && ok bswap:regs0:exit || bad bswap:regs0:exit "$?"
+dis "$T/bswap_r0" | grep -qE '4c 0f 38 f0 1c 24 +\smovbe +r11,QWORD PTR \[rsp\]' && ok bswap:regs0:movbe_slot || bad bswap:regs0:movbe_slot missing
 run mem16 16 'hi!'
 ops mem16 'movzx +eax,WORD PTR \[rdi\+rsi\*1\]' 'movzx +r[0-9]+d,WORD PTR \[r[a-z0-9]+(\+0x2)?\]' 'mov +WORD PTR \[rdi\],si' '66 c7 [0-9a-f ]+\smov +WORD PTR \[r[a-z0-9]+\+0x2\],0x2345'
 $R tests/rig/mem16.rig -o "$T/mem16_r0" --regs 0 2>/dev/null; d=$(dis "$T/mem16_r0")

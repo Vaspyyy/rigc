@@ -1,0 +1,73 @@
+fn sw(%x: i64) -> i64 {
+entry:
+  %y: i64 = bswap.i64 %x
+  ret %y
+}
+
+fn take5(%a: i64, %b: i64, %c: i64, %d: i64, %e: i64) -> i64 {
+entry:
+  %s: i64 = sub.i64 %e, %a
+  ret %s
+}
+
+fn sw5(%x: i64) -> i64 {
+entry:
+  %y: i64 = bswap.i64 %x
+  %r: i64 = call take5(1:i64, 2:i64, 3:i64, 4:i64, %y)
+  ret %r
+}
+
+fn be_at(%p: ptr, %i: i64) -> i64 {
+entry:
+  %o: i64 = mul.i64 %i, 8:i64
+  %q: ptr = ptradd.ptr %p, %o
+  %v: i64 = load.i64 %q
+  %b: i64 = bswap.i64 %v
+  ret %b
+}
+
+fn main() -> i64 {
+entry:
+  %buf: ptr = alloca 32:i64
+  store.i64 %buf, 0x0807060504030201:i64
+  %v: i64 = load.i64 %buf
+  %b: i64 = bswap.i64 %v
+  %ok1: bool = eq.i64 %b, 0x0102030405060708:i64
+  br %ok1, t2, f1
+t2:
+  %c: i64 = call sw(0x1122334455667788:i64)
+  %ok2: bool = eq.i64 %c, -0x778899aabbccddef:i64
+  br %ok2, t3, f2
+t3:
+  %k: i64 = bswap.i64 0xff:i64
+  %ok3: bool = eq.i64 %k, -0x100000000000000:i64
+  br %ok3, t4, f3
+t4:
+  %p2: ptr = ptradd.ptr %buf, 16:i64
+  store.i64 %p2, 0x7766554433221100:i64
+  %d: i64 = call be_at(%buf, 2:i64)
+  %ok4: bool = eq.i64 %d, 0x0011223344556677:i64
+  br %ok4, t5, f4
+t5:
+  %e: i64 = call sw(%d)
+  %ok5: bool = eq.i64 %e, 0x7766554433221100:i64
+  br %ok5, t6, f5
+t6:
+  %g: i64 = call sw5(0x0100000000000000:i64)
+  %ok6: bool = eq.i64 %g, 0:i64
+  br %ok6, done, f6
+done:
+  ret 0:i64
+f1:
+  ret 1:i64
+f2:
+  ret 2:i64
+f3:
+  ret 3:i64
+f4:
+  ret 4:i64
+f5:
+  ret 5:i64
+f6:
+  ret 6:i64
+}

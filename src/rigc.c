@@ -99,7 +99,7 @@ static const char *const does_names[] = {"syscall", "alloc", "write", "indirect"
 enum { CK_CALL, CK_ADDR, CK_SPAWN };
 enum { B_ADD, B_SUB, B_MUL, B_DIV, B_REM, B_AND, B_OR, B_XOR, B_SHL, B_SHR, B_SAR, B_VEQ, B_VGT };
 enum { C_EQ, C_NE, C_LT, C_LE, C_GT, C_GE };
-enum { K_SITOFP, K_FPTOSI, K_ZEXT, K_FPEXT, K_FPTRUNC, K_SPLAT, K_INTTOPTR, K_PTRTOINT, K_SPLATB, K_SPLATD, K_MOVEMASK, K_POPCNT, K_TZCNT, K_LZCNT, NCASTS };
+enum { K_SITOFP, K_FPTOSI, K_ZEXT, K_FPEXT, K_FPTRUNC, K_SPLAT, K_INTTOPTR, K_PTRTOINT, K_SPLATB, K_SPLATD, K_MOVEMASK, K_POPCNT, K_TZCNT, K_LZCNT, K_BSWAP, NCASTS };
 enum { KW_NONE, KW_BIN, KW_CMP, KW_CAST, KW_FMA, KW_LOAD, KW_STORE, KW_PTRADD, KW_CALL, KW_SYS, KW_ALLOCA, KW_SIZEOF, KW_FIELD, KW_STR,
        KW_BR, KW_BRP, KW_RET, KW_ICALL, KW_SPAWN, KW_FNADDR, KW_ATOM, KW_ASTORE, KW_FENCE, KW_GID, KW_SPVMOD, KW_SEL };
 enum { F_FUSE = 1, F_MEM = 2, F_RMW = 4, F_UNAL = 8 };
@@ -234,7 +234,7 @@ typedef struct {
   u32 nthreads;
   u8 *stk;
   volatile u32 seq, job, sc_done;
-  u32 sc_n, sc_gen;
+  u32 sc_n, sc_gen, err_min1;
   volatile u64 sc_next;
   u32 *scnt, *slines;
   u32 regs_gp, regs_vec, chunk_bytes, relax, shrink;
@@ -289,6 +289,8 @@ static __attribute__((noreturn)) void err_out(Bw *b, char *base) {
   u32 n = (u32)(b->p - base);
   if (w && w->is_worker && w->ch) {
     u32 ci = (u32)(w->ch - g.chunks);
+    u32 em = __atomic_load_n(&g.err_min1, __ATOMIC_RELAXED);
+    while ((!em || ci + 1 < em) && !__atomic_compare_exchange_n(&g.err_min1, &em, ci + 1, 1, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {}
     if (!w->kerr_ci1 || ci + 1 < w->kerr_ci1) {
       if (w->kerr_ci1) g.chunks[w->kerr_ci1 - 1].errlen = 0;
       memcpy(w->kerr, base, n);
@@ -608,11 +610,11 @@ INL OpE *op_find(K16 k) {
     h = (h + 1) & 511;
   }
 }
-static const u8 cast_from[] = {TI, TF, TB, TF32, TF, TF32, TI, TP, TI, TI, TU8, TI, TI, TI}, cast_to[] = {TF, TI, TI, TF, TF32, TV8, TP, TI, TU8, TI8, TI, TI, TI, TI};
+static const u8 cast_from[] = {TI, TF, TB, TF32, TF, TF32, TI, TP, TI, TI, TU8, TI, TI, TI, TI}, cast_to[] = {TF, TI, TI, TF, TF32, TV8, TP, TI, TU8, TI8, TI, TI, TI, TI, TI};
 static void op_init(void) {
   static const char *const ib[] = {"add", "sub", "mul", "div", "rem", "and", "or", "xor", "shl", "shr", "sar"};
   static const char *const cm[] = {"eq", "ne", "lt", "le", "gt", "ge"};
-  static const char *const cs[] = {"sitofp", "fptosi", "zext", "fpext", "fptrunc", "splat", "inttoptr", "ptrtoint", "splat", "splat", "movemask", "popcnt", "tzcnt", "lzcnt"};
+  static const char *const cs[] = {"sitofp", "fptosi", "zext", "fpext", "fptrunc", "splat", "inttoptr", "ptrtoint", "splat", "splat", "movemask", "popcnt", "tzcnt", "lzcnt", "bswap"};
   static const u8 ft[] = {TF, TF32, TV8}, lt[] = {TB, TI, TF, TP, TF32, TV8, TU8, TI8}, iv[] = {TU8, TI8}, st[] = {TI, TP, TB, TF, TF32};
   for (u8 i = 0; i < 11; i++) op_reg(ib[i], "i64", KW_BIN, i, TI, TI);
   for (u8 i = 5; i < 8; i++) op_reg(ib[i], "bool", KW_BIN, i, TB, TB);
@@ -1823,6 +1825,9 @@ static void prep(void) {
         if (fusable(x->b, ep, lep)) { do_fuse(x, x->b, 1, lep); x->b = NONE; }
         else if (fusable(x->a, ep, lep)) { do_fuse(x, x->a, 0, lep); x->a = NONE; }
         break;
+      case O_CAST:
+        if (x->sub == K_BSWAP && fusable(x->a, ep, lep)) { do_fuse(x, x->a, 0, lep); x->a = NONE; }
+        break;
       case O_BRC:
         if (i > B->first) {
           Ins *c = x - 1;
@@ -2817,6 +2822,26 @@ static void emit_ins(Ins *x, u32 next) {
       } else {
         e8(0xF3);
         rx(1, x->sub == K_POPCNT ? 0x1B8 : x->sub == K_TZCNT ? 0x1BC : 0x1BD, T, orm(A));
+      }
+      gdst_end(D, T);
+      break;
+    }
+    case K_BSWAP: {
+      u8 T = gdst(D);
+      Od A = (x->fl & F_MEM) ? mem_od(x) : god(x->a);
+      if (A.k == OD_IMM) movimm(T, __builtin_bswap64(A.imm));
+      else if (A.k == OD_REG) {
+        if (A.r != T) rx(1, 0x8B, T, RR(A.r));
+        e8((u8)(0x48 | (T >> 3)));
+        e8(0x0F);
+        e8((u8)(0xC8 + (T & 7)));
+      } else {
+        Rm m = orm(A);
+        e8((u8)(0x48 | ((T >> 3) & 1) << 2 | ((m.k == M_MEM && m.idx >= 8) ? 2 : 0) | ((m.k != M_RIP && m.base >= 8) ? 1 : 0)));
+        e8(0x0F);
+        e8(0x38);
+        e8(0xF0);
+        modrm(T, m);
       }
       gdst_end(D, T);
       break;
@@ -4071,7 +4096,7 @@ static void emit_spirv_fn(void) {
   u32 *xargs = w->xargs;
   for (u32 i = 0; i < w->nins; i++)
     if (!kernel_ok(&ins[i]))
-      fail("not_in_kernel", w->fname_s, w->fname_s + w->fname_n, "kernel subset: int/bool/f32/f64 ops, cmp, select, casts (no splat/movemask/popcnt/tzcnt/lzcnt), fma, load/store.{i64,ptr,f32,f64}, load32/store32.i64, ptradd, global_id, br, ret");
+      fail("not_in_kernel", w->fname_s, w->fname_s + w->fname_n, "kernel subset: int/bool/f32/f64 ops, cmp, select, casts (no splat/movemask/popcnt/tzcnt/lzcnt/bswap), fma, load/store.{i64,ptr,f32,f64}, load32/store32.i64, ptradd, global_id, br, ret");
   u32 nb = w->nblks, n = nb + 1, VX = nb, s2[2], np_ = w->np, nvals = w->nvals;
   u32 *soff = tz(4ull * (n + 1)), *poff = tz(4ull * (n + 1));
   u32 *sadj = TA(u32, 2 * n + 1), *padj = TA(u32, 2 * n + 1);
@@ -4426,7 +4451,9 @@ static __attribute__((noinline)) void work_loop(void) {
   for (;;) {
     u32 i = __atomic_fetch_add(&g.next_chunk, 1, __ATOMIC_RELAXED);
     if (i >= g.nchunks) break;
-    run_chunk(&g.chunks[g.corder[i]]);
+    u32 c = g.corder[i], em = __atomic_load_n(&g.err_min1, __ATOMIC_RELAXED);
+    if (em && c + 1 > em) continue;
+    run_chunk(&g.chunks[c]);
   }
 }
 static void worker_main(void *arg) {
@@ -4514,7 +4541,7 @@ static void scan_help(void) {
   for (;;) {
     u64 v = __atomic_load_n(&g.sc_next, __ATOMIC_ACQUIRE);
     u32 k = (u32)v;
-    if (k >= __atomic_load_n(&g.sc_n, __ATOMIC_RELAXED)) return;
+    if (k >= __atomic_load_n(&g.sc_n, __ATOMIC_ACQUIRE)) return;
     if (!__atomic_compare_exchange_n(&g.sc_next, &v, v + 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) continue;
     u32 lo = k * SCAN_B, hi = g.srclen - lo > SCAN_B ? lo + SCAN_B : g.srclen, ln;
     g.scnt[k] = scan_block(lo, hi, g.items + (u64)k * SCAN_SB, &ln);
@@ -4536,7 +4563,7 @@ static void scan_any(void) {
   g.items = (Item *)map_anon(((u64)nb * SCAN_SB + 8) * sizeof(Item));
   g.scnt = ra(&w->meta, 4ull * nb, 4);
   g.slines = ra(&w->meta, 4ull * nb, 4);
-  __atomic_store_n(&g.sc_n, nb, __ATOMIC_RELAXED);
+  __atomic_store_n(&g.sc_n, nb, __ATOMIC_RELEASE);
   g.sc_done = 0;
   g.sc_gen++;
   __atomic_store_n(&g.sc_next, (u64)g.sc_gen << 32, __ATOMIC_RELEASE);
@@ -4995,15 +5022,16 @@ int rigc_main(long *sp) {
   w_init(&w0, map_anon_thp(1ull << 30, g.srclen >= (1u << 20) && ntm <= 1));
   if (lits) { lits_mode(); return 0; }
   u64 c1 = __rdtsc();
-  if (ntm > 1) start_workers(ntm);
+  if (ntm > 1 && g.srclen >= 4 * SCAN_B) start_workers(ntm < est ? ntm : (u32)est);
   scan_any();
   u32 nsoa = 0, nimp = 0, nker = 0;
   for (u32 i = 0; i < g.nitems; i++) nimp += g.items[i].kind == 2;
   if (nimp) {
     load_multi(inpath);
-    if (!g.nthreads && (u64)g.srclen / (g.chunk_bytes ? g.chunk_bytes : 1) >= 1) {
+    u64 est2 = (u64)g.srclen / (g.chunk_bytes ? g.chunk_bytes : 1) + 1;
+    if (!g.nthreads && g.srclen >= 4 * SCAN_B && est2 > 1) {
       if (!ntm) ntm = nt_max(threads);
-      if (ntm > 1) start_workers(ntm);
+      if (ntm > 1) start_workers(ntm < est2 ? ntm : (u32)est2);
     }
     scan_any();
   }
