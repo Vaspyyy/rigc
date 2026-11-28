@@ -291,6 +291,16 @@ err bad_shuffle bad_literal
 err vec4_type type_mismatch
 err kernel_sig_i32x4 kernel_sig
 err shift_i32x4 bad_literal
+err redefined_const
+err undef_const
+err const_cycle
+err const_overflow
+err const_overflow_i32 const_overflow
+err const_overflow_shl const_overflow
+err const_overflow_f32 const_overflow
+err bad_op_type_const bad_op_type
+err type_mismatch_const type_mismatch
+err syntax_const syntax
 err kernel_cfg
 err call_sig_kernel call_sig
 
@@ -396,6 +406,14 @@ ops i32x4 'c5 f9 7f 03 +\svmovdqa +XMMWORD PTR \[rbx\],xmm0' 'c4 c2 19 40 c5 +\s
   'c4 c2 19 46 c5 +\svpsravd +xmm0,xmm12,xmm13' 'c4 c3 11 4a c4 e0 +\svblendvps +xmm0,xmm13,xmm12,xmm14' 'c4 43 79 16 e1 03 +\svpextrd +r9d,xmm12,0x3' \
   'c4 e3 19 22 c3 01 +\svpinsrd +xmm0,xmm12,ebx,0x1' 'c4 42 79 58 ed +\svpbroadcastd +xmm13,xmm13' 'c5 fa 5b c0 +\svcvttps2dq +xmm0,xmm0' \
   'c4 c1 78 5b c4 +\svcvtdq2ps +xmm0,xmm12' 'c5 fa 7f 47 10 +\svmovdqu +XMMWORD PTR \[rdi\+0x10\],xmm0' 'c5 fa 6f 47 0c +\svmovdqu +xmm0,XMMWORD PTR \[rdi\+0xc\]'
+run consts 8 "$(printf '0000000000001180\n0000000000001240\n0000010000000000\nfffffffffffffff4\n27d4eb2d\n7ffffffd\n3eaaaaab\n3fc999999999999a\n0000000000000240\n0000000000000030\nfffffffffffffff4')"
+printf 'const K: i64 = 3:i64\nfn f() -> i64 {\nentry:\n  ret $K\n}\nfn main() -> i64 {\nentry:\n  %%r: i64 = call f()\n  ret %%r\n}\n' > "$T/constcache.rig"
+rm -f "$T/constcache.cache"
+$R "$T/constcache.rig" -o "$T/constcache" --cache "$T/constcache.cache" 2>/dev/null; "$T/constcache"; c1=$?
+sed -i 's/= 3:i64/= 5:i64/' "$T/constcache.rig"
+$R "$T/constcache.rig" -o "$T/constcache" --cache "$T/constcache.cache" 2>/dev/null; "$T/constcache"; c2=$?
+[ "$c1$c2" = 35 ] && ok consts:cache_key || bad consts:cache_key "$c1$c2"
+run ret_lit 127
 run reduce_dirty4 16
 run reduce_dirty8 8
 run div_self 1

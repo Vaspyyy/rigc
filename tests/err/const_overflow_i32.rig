@@ -1,0 +1,5 @@
+const A: i32 = add.i32 0x7fffffff:i32, 1:i32
+fn main() -> i64 {
+entry:
+  ret 0:i64
+}

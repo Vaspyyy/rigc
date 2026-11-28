@@ -1,0 +1,90 @@
+fn hexout(%v: i64, %nd: i64, %end: i64) -> void {
+entry:
+  %buf: ptr = alloca 32:i64
+  br dig(0:i64)
+dig(%k: i64):
+  %r: i64 = sub.i64 %nd, %k
+  %r1: i64 = sub.i64 %r, 1:i64
+  %sh: i64 = shl.i64 %r1, 2:i64
+  %s: i64 = shr.i64 %v, %sh
+  %d: i64 = and.i64 %s, 15:i64
+  %big: bool = gt.i64 %d, 9:i64
+  %adj: i64 = select.i64 %big, 87:i64, 48:i64
+  %c: i64 = add.i64 %d, %adj
+  %p: ptr = ptradd.ptr %buf, %k
+  store8.i64 %p, %c
+  %k2: i64 = add.i64 %k, 1:i64
+  %more: bool = lt.i64 %k2, %nd
+  br %more, dig(%k2), fin
+fin:
+  %pe: ptr = ptradd.ptr %buf, %nd
+  store8.i64 %pe, %end
+  %n1: i64 = add.i64 %nd, 1:i64
+  %wr: i64 = syscall 1:i64, 1:i64, %buf, %n1
+  ret
+}
+import "lib/consts_lib.rig"
+
+const REC_BYTES: i64 = 48:i64
+const END: i64 = add.i64 $LIB_BASE, $TOTAL
+const TOTAL: i64 = mul.i64 $LIB_STRIDE, 3:i64
+const SH: i64 = shl.i64 1:i64, 40:i64
+const NEG: i64 = sub.i64 -5:i64, 7:i64
+const H32: i32 = mul.i32 0x27D4EB2D:i32, 1:i32
+const M32: i32 = add.i32 -1:i32, 0x7fffffff:i32
+const W32: i32 = 0xffffffff:i32
+const THIRD: f32 = div.f32 1.0:f32, 3.0:f32
+const D: f64 = mul.f64 $DH, 2.0:f64
+const DH: f64 = 0.1:f64
+const ON: bool = 1:bool
+const NUL: ptr = 0:ptr
+const SZ: i64 = 64:i64
+
+kernel fn ck(%out: ptr) -> void {
+entry:
+  %v: i32 = add.i32 $H32, $M32
+  %p: ptr = ptradd.ptr %out, $REC_BYTES
+  store.i32 %p, %v
+  ret
+}
+
+fn pick(%c: bool, %a: i64) -> i64 {
+entry:
+  br %c, yes(%a), no($NEG)
+yes(%y: i64):
+  ret %y
+no(%n: i64):
+  ret %n
+}
+
+fn main() -> i64 {
+entry:
+  %o: i64 = call lib_off(2:i64)
+  call hexout(%o, 16:i64, 10:i64)
+  call hexout($END, 16:i64, 10:i64)
+  call hexout($SH, 16:i64, 10:i64)
+  call hexout($NEG, 16:i64, 10:i64)
+  %h: i64 = zext.i64 $H32
+  call hexout(%h, 8:i64, 10:i64)
+  %m: i32 = add.i32 $M32, $W32
+  %mz: i64 = zext.i64 %m
+  call hexout(%mz, 8:i64, 10:i64)
+  %fb: i32 = bitcast.i32 $THIRD
+  %fz: i64 = zext.i64 %fb
+  call hexout(%fz, 8:i64, 10:i64)
+  %db: i64 = bitcast.i64 $D
+  call hexout(%db, 16:i64, 10:i64)
+  %buf: ptr = alloca $SZ
+  %end: ptr = ptradd.ptr %buf, $SZ
+  %q: ptr = ptradd.ptr %end, -8:i64
+  store.i64 %q, $TOTAL
+  %t: i64 = load.i64 %q
+  call hexout(%t, 16:i64, 10:i64)
+  %nul: bool = eq.ptr $NUL, 0:ptr
+  %both: bool = and.bool %nul, $ON
+  %pk: i64 = call pick(%both, $REC_BYTES)
+  call hexout(%pk, 16:i64, 10:i64)
+  %pk2: i64 = call pick(0:bool, $REC_BYTES)
+  call hexout(%pk2, 16:i64, 10:i64)
+  ret 8:i64
+}

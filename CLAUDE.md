@@ -29,7 +29,7 @@ No human reads, edits, or formats this code. Only LLMs. Optimize for: LLM token 
 - Output file: `unlink` then create, so rebuilding over a running binary works (O_TRUNC on a running exe = ETXTBSY; kernel 7.x keeps a threaded exe busy briefly after exit).
 - Pipeline:
   0. Threads: `nt` = `--threads N`, default = CPUs in the affinity mask, halved when `/sys/devices/system/cpu/smt/active` is 1 (= physical cores; a `taskset` mask of distinct cores is halved too, use `--threads` there; 16 threads on the 5800X were no faster than 8 and burned ~20% more CPU). Workers start before chunking only when a parallel scan will run: right after `read` if the main file is >= 256 KiB, else right after imports are loaded if the combined source is >= 256 KiB (count = min(nt, bytes / chunk + 1)). Otherwise they start after chunking with min(nt, chunks). Then: main spawns worker 1, worker t spawns 2t and 2t+1 (binary tree, raw `clone`), so spawning overlaps the serial pre-phase. Workers sleep on futex `g.seq`; `g.job` = SCAN (help scan, then sleep again) or COMPILE (work_loop, then exit). A failed spawn zeroes the ctid of that whole subtree (join never waits on it). Surplus workers (nt > chunks) find no chunk and exit.
-  1. `scan` (AVX2): items = lines starting with `fn ` / `soa ` / `import ` / `kernel fn ` at column 0. With workers and source >= 256 KiB it is parallel: 64 KiB blocks claimed by CAS on `g.sc_next` = (gen << 32 | block); before changing scan params main parks `sc_next` at (gen+1 << 32 | 0xFFFFFFFF) so a helper holding an old value can only fail its CAS; each block writes its items into its own section of `g.items` (a newline at a block's last byte belongs to that block), main merges in block order, then `scan_finish` (item ends, `@inline` flags) runs serially. If there is any `import`, all files are read into one contiguous buffer (each file once) and scanned again. Parse all `soa` (serial). Compile every `kernel fn` to SPIR-V (serial, source order), then every fn they call, transitively, as SPIR-V functions (first-call order; `kernel_calls_check`: call signatures + recursion). Parse every `@inline` fn into a template.
+  1. `scan` (AVX2): items = lines starting with `fn ` / `soa ` / `import ` / `kernel fn ` / `const ` at column 0. With workers and source >= 256 KiB it is parallel: 64 KiB blocks claimed by CAS on `g.sc_next` = (gen << 32 | block); before changing scan params main parks `sc_next` at (gen+1 << 32 | 0xFFFFFFFF) so a helper holding an old value can only fail its CAS; each block writes its items into its own section of `g.items` (a newline at a block's last byte belongs to that block), main merges in block order, then `scan_finish` (item ends, `@inline` flags) runs serially. If there is any `import`, all files are read into one contiguous buffer (each file once) and scanned again. Parse and fold all `const` (serial), then all `soa` (serial). Compile every `kernel fn` to SPIR-V (serial, source order), then every fn they call, transitively, as SPIR-V functions (first-call order; `kernel_calls_check`: call signatures + recursion). Parse every `@inline` fn into a template.
   2. Chunks = consecutive items >= `--chunk` bytes (default 32768). Work queue = chunks sorted by byte size, largest first (a giant fn no longer starts last and runs alone); threads (main works too) take queue slots from an atomic counter. Output is identical for any thread count (chunk layout follows chunk index, not processing order).
   3. Per fn: [cache lookup] -> `lex` (AVX2, token = whitespace/bracket-delimited word) -> `parse` to flat `Ins[]` (values = u32 ids, use counts kept while parsing; `@inline` call sites expand templates in place) -> `unroll_pass` -> `prep` (cmp+br fusion, address folding `[base+idx*scale+disp]`, load-op fusion) -> `analyze` (RPO, dominators = strict-SSA check `use_not_dominated`, interval hull + back-edge extension, loop-depth weights) -> `regalloc` (linear scan, hints, weighted eviction) -> `emit_fn` -> `finish_fn` (rel8 relaxation, alignment padding, per-fn const pool, copy into chunk).
   4. `link` (serial): fn table, `call_sig`/`undef_fn`/`no_main`, effects closure over direct calls (`effect_violation`), patch call/`fnaddr`/`spawn` rel32 and string `lea`, entry stub, strings. `writev`.
@@ -44,7 +44,7 @@ No human reads, edits, or formats this code. Only LLMs. Optimize for: LLM token 
   - Block args / call args / fn params = parallel move (cycle temp r11 / ymm15, mem->mem via push/pop).
   - Shrink-wrap: if the entry block branches to a `ret` block and neither needs the frame, the prologue moves to the other successor.
 - Emit rules: `lea` for 3-operand add / mul by 3,5,9; `shl` for mul by 2^k; BMI2 `shlx/shrx/sarx` for variable shifts; `test r,r` for cmp 0; `xor r32,r32` zero; imm8 forms; rel8 jumps; 2-byte VEX when possible; float consts rip-relative from a per-fn pool; aligned `load.f32x8` may fuse into the consumer (then it no longer faults on misalignment).
-- Cache (`--cache FILE`): `RIGC_VERSION` = 5. key = 128-bit hash of the fn item text mixed with env (compiler version, `--regs`, relax/shrink/contracts flags, all `soa`, `kernel` and `@inline` fn texts, the SPIR-V blob). Entry = code + call refs + string refs (names/strings stored inline). Append-only; rewritten compact when > 4x live size. Any mismatch -> recompile, never wrong code.
+- Cache (`--cache FILE`): `RIGC_VERSION` = 5. key = 128-bit hash of the fn item text mixed with env (compiler version, `--regs`, relax/shrink/contracts flags, all `soa`, `const`, `kernel` and `@inline` fn texts, the SPIR-V blob). Entry = code + call refs + string refs (names/strings stored inline). Append-only; rewritten compact when > 4x live size. Any mismatch -> recompile, never wrong code.
 - Goal: self-host rigc in rigc ASAP.
 
 ## Language: `.rig` = typed SSA source
@@ -60,7 +60,7 @@ No human reads, edits, or formats this code. Only LLMs. Optimize for: LLM token 
 
 ## Canonical layout (strict, enforced by the lexer)
 - Tokens are separated by whitespace or by `( ) [ ] { } "`. Everything else belongs to a word.
-- `fn` / `soa` / `import` / `kernel fn` start at column 0. Anything else at column 0 inside a fn is a clause, `{`, or a block label.
+- `fn` / `soa` / `import` / `kernel fn` / `const` start at column 0. Anything else at column 0 inside a fn is a clause, `{`, or a block label.
 - `,` and `:` attach to the word before them: `%a, %b`, `%x: i64`, `entry:`, `1:i64,`. `op.type` is one word. `->` and `=` are words.
 - After `)` a separator is its own word: `loop(%i2), done` and `loop(%i: i64):`.
 - Value names: any word chars. Fn / block / soa / field names: `[A-Za-z_][A-Za-z0-9_]*`. `fn` and `soa` are reserved.
@@ -68,7 +68,8 @@ No human reads, edits, or formats this code. Only LLMs. Optimize for: LLM token 
 
 ## Grammar as implemented
 ```
-program  = (import | fn | kernel | soa)*
+program  = (import | fn | kernel | soa | const)*
+const    = "const" NAME ":" TYPE "=" (opnd | OP "." TYPE opnd "," opnd)   (TYPE i64|i32|f64|f32|bool|ptr; OP add|sub|mul|shl for i64/i32, add|sub|mul|div for f64/f32)
 kernel   = "kernel" fn                                          (+ clause "workgroup" "[" X "," Y "," Z "]", default [64,1,1])
 import   = "import" "\"" PATH "\""          (std/x.rig -> <rigc>/../std/x.rig, else relative to importing file; each file loaded once)
 soa      = "soa" NAME "[" CAP "]" "{" FIELD ":" (i64|f64|f32) ("," ...)* "}"
@@ -93,7 +94,7 @@ rhs      = OP "." TYPE opnd "," opnd | "fma." VT opnd "," opnd "," opnd | CAST "
          | "alloca" (LITERAL:i64 | SOANAME) | "sizeof" SOANAME | "field" SOANAME "." FIELD "," opnd(ptr) | "str" "\"...\""
 term     = "ret" opnd? | "br" target | "br" opnd "," target "," target | "br.prob(" P ")" opnd "," target "," target
 target   = LABEL ("(" args ")")?
-opnd     = "%"NAME | LITERAL ":" TYPE
+opnd     = "%"NAME | LITERAL ":" TYPE | "$"CONSTNAME
 TYPE     = i64 | i32 | f64 | f32 | f32x4 | i32x4 | f32x8 | u8x32 | i32x8 | ptr | bool | void        VT = f64 | f32 | f32x8
 OP       = add sub mul div rem and or xor shl shr sar (i64, i32) | and or xor (bool) | add sub mul div min max (f64 f32 f32x8)
          | add sub and or xor andn eq gt min max (u8x32) | add sub mul and or xor andn eq gt min max shl shr sar (i32x8)   (vector eq/gt -> same vector type, lanes all-ones/zero)
@@ -121,6 +122,7 @@ CAST     = sitofp.f64(i64 | i32) sitofp.f32(i64 | i32) fptosi.i64(f64 | f32) fpt
            bitcast.i32x8(f32x8) bitcast.f32x8(i32x8) (same bits, plain register move or none)
            The result type in the op word picks the variant (fptosi.i32x8 vs fptosi.i64). Kernels: sqrt/floor/ceil/trunc/round/abs (and min/max) of f32/f64 only (not f32x8).
 ```
+- Named constants: `const NAME: TYPE = 184:i64` or `const NAME: TYPE = OP.TYPE A, B` (one op, operands are typed literals or `$OTHER`), at column 0 in any loaded file. `$NAME` is an operand anywhere a literal fits (instructions, branch/call args, `alloca $N`, kernels) and is exactly that literal: same type, VF_CONST, so codegen/SPIR-V are unchanged. One global namespace over all imported files, declaration order free; values fold at compile time in the pre-phase (`parse_const` + `cst_resolve`, depth-first). Errors: `redefined_const`, `undef_const` (span at the use), `const_cycle`, `const_overflow` (i64/i32 add/sub/mul/shl never wrap: i32 folds are signed 32-bit, shl count must be < width and lose no bits; f32/f64 ops that turn finite operands into inf/NaN), `bad_op_type`, `type_mismatch`, `syntax`. Every `const` item text is mixed into the cache env, so editing one recompiles every fn. Not allowed: vector consts, expressions with more than one op (chain consts instead). Tests: `tests/rig/consts.rig` (+ `tests/rig/lib/consts_lib.rig`, cross-file forward refs, kernel use), `tests/err/*const*`, cache test `consts:cache_key` in `tests/run.sh`.
 - Values must be defined textually before use and dominate every use. `soa` may be declared anywhere. Entry block has no params. Every block ends in `br`/`ret`; no fallthrough. Max 16 block params / edge args.
 - `fma.T a, b, c` = a*b + c. `load/store.f32x8` = aligned (`vmovaps`), `loadu/storeu.f32x8` = unaligned. `load/store` of `i64 ptr bool` move 8 bytes, of `i32 f32` 4 bytes.
 - `alloca` is static per instruction (same address every loop iteration), 64B aligned, lives until fn returns. Max 1 GiB per fn; use mmap via `syscall 9` beyond that.

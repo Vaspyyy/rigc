@@ -1,0 +1,12 @@
+fn f() -> f32 {
+entry:
+  ret nan:f32
+}
+fn main() -> i64 {
+entry:
+  %x: f32 = call f()
+  %b: i32 = bitcast.i32 %x
+  %z: i64 = zext.i64 %b
+  %s: i64 = shr.i64 %z, 24:i64
+  ret %s
+}

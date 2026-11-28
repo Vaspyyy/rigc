@@ -1,0 +1,9 @@
+const LIB_BASE: i64 = 4096:i64
+const LIB_STRIDE: i64 = mul.i64 $REC_BYTES, 4:i64
+
+fn lib_off(%i: i64) -> i64 {
+entry:
+  %o: i64 = mul.i64 %i, $LIB_STRIDE
+  %r: i64 = add.i64 %o, $LIB_BASE
+  ret %r
+}

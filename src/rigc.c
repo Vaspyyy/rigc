@@ -139,6 +139,7 @@ typedef struct { u32 at, pos, n, raw; } CSr;
 typedef struct { u32 ns, nn; u64 nh, sig; u32 off, size, cr0, ncr, sr0, nsr, chunk, is, ie, nins, eff_s, eff_e; u16 nreq, nens; u8 np, ret, falign, eff_decl, eff_local, eff, kernel; K16 key; const CHdr *ce; } FnRec;
 typedef struct { u32 ns, nn; u32 cap; u8 nf, ft[MAXP]; u32 fs[MAXP], fn[MAXP]; u64 foff[MAXP], fbytes[MAXP], size; } Soa;
 typedef struct { u32 s, e, t; u8 kind, inl; } Item;
+typedef struct { u32 ns, nn, ts, te, nv, vs[3], ve[3]; u8 t, st; u64 bits; } Cst;
 typedef struct {
   u32 ns, nn;
   u64 nh, sig;
@@ -265,6 +266,8 @@ typedef struct {
   FnRec *kfns;
   u32 trfn_s[12], trfn_n[12], txfn_s[6], txfn_n[6];
   OpE ops[1024];
+  Cst *csts;
+  u32 *cst_ht, cst_mask, ncst;
 } G;
 static G g;
 #define src (g.srcp)
@@ -1010,7 +1013,7 @@ static u32 anon_blk(void) {
   return b;
 }
 
-static __attribute__((noinline)) Opnd literal(u32 s, u32 e, u8 cm) {
+static __attribute__((noinline)) u8 lit_parse(u32 s, u32 e, u64 *out) {
   u32 n = e - s, tl;
   if (n >= 5 && src[e - 4] == ':') tl = 3;
   else if (n >= 6 && src[e - 5] == ':') tl = 4;
@@ -1029,7 +1032,117 @@ static __attribute__((noinline)) Opnd literal(u32 s, u32 e, u8 cm) {
     else if (t == TF32) ok = pfloat(src + s, ln, 1, &bits);
   }
   if (!ok) fail("bad_literal", s, e - tl - 1, "valid i64|i32(-2^31..2^32-1)|f64|f32|ptr|bool(0/1) literal; f32x8 via splat");
-  return (Opnd){val_new((u8)t, VF_CONST, bits, NONE), s, e, (u8)t, cm};
+  *out = bits;
+  return (u8)t;
+}
+static Opnd literal(u32 s, u32 e, u8 cm) {
+  u64 b;
+  u8 t = lit_parse(s, e, &b);
+  return (Opnd){val_new(t, VF_CONST, b, NONE), s, e, t, cm};
+}
+static Cst *cst_find(const u8 *p, u32 n) {
+  if (!g.ncst) return 0;
+  K16 k = keyn(p, n);
+  for (u32 h = (u32)hk(k.a, k.b) & g.cst_mask;; h = (h + 1) & g.cst_mask) {
+    u32 i = g.cst_ht[h];
+    if (!i) return 0;
+    Cst *c = &g.csts[i - 1];
+    if (c->nn == n && !memcmp(src + c->ns, p, n)) return c;
+  }
+}
+static void parse_const(u32 s, u32 e) {
+  w->toks = TA(u32, 2 * (u64)(e - s) + 160);
+  w->ntok = lex(s, e, w->toks);
+  tp = w->toks + 2;
+  u32 ns = TKS, ne = TKE;
+  if (ne - ns < 2 || src[ne - 1] != ':' || !idok(src + ns, ne - ns - 1)) fail("syntax", ns, ne, "NAME:");
+  if (cst_find(src + ns, ne - ns - 1)) fail("redefined_const", ns, ne - 1, "unique const name");
+  Cst *c = &g.csts[g.ncst];
+  memset(c, 0, sizeof *c);
+  c->ns = ns;
+  c->nn = ne - ns - 1;
+  tp += 2;
+  int t = ptype(src + TKS, TKE - TKS);
+  if (t != TI && t != TI32 && t != TF && t != TF32 && t != TB && t != TP) fail("type_mismatch", TKS, TKE, "const type i64|i32|f64|f32|bool|ptr");
+  c->t = (u8)t;
+  c->ts = TKS;
+  c->te = TKE;
+  tp += 2;
+  if (!tok_is('=')) fail("syntax", TKS, TKE, "=");
+  tp += 2;
+  while (TKE > TKS) {
+    if (c->nv == 3) fail("syntax", TKS, TKE, "end of const: OPERAND or OP.TYPE OPERAND, OPERAND");
+    c->vs[c->nv] = TKS;
+    c->ve[c->nv++] = TKE;
+    tp += 2;
+  }
+  if (c->nv != 1 && c->nv != 3) fail("syntax", c->nv ? c->vs[0] : ne, c->nv ? c->ve[c->nv - 1] : ne, "OPERAND or OP.TYPE OPERAND, OPERAND");
+  K16 k = keyn(src + ns, c->nn);
+  u32 h = (u32)hk(k.a, k.b) & g.cst_mask;
+  while (g.cst_ht[h]) h = (h + 1) & g.cst_mask;
+  g.cst_ht[h] = ++g.ncst;
+}
+static void cst_resolve(Cst *c);
+static u64 cst_opnd(u32 s, u32 e, u8 t) {
+  u64 b;
+  u8 ot;
+  if (src[s] == '$') {
+    Cst *d = cst_find(src + s + 1, e - s - 1);
+    if (!d) fail("undef_const", s, e, "const declared with const NAME: TYPE = ...");
+    cst_resolve(d);
+    ot = d->t;
+    b = d->bits;
+  } else ot = lit_parse(s, e, &b);
+  if (ot != t) fail("type_mismatch", s, e, tname[t]);
+  return b;
+}
+static void cst_resolve(Cst *c) {
+  if (c->st == 2) return;
+  if (c->st == 1) fail("const_cycle", c->ns, c->ns + c->nn, "const value that does not depend on itself");
+  c->st = 1;
+  if (c->nv == 1) { c->bits = cst_opnd(c->vs[0], c->ve[0], c->t); c->st = 2; return; }
+  u32 os = c->vs[0], oe = c->ve[0], d = os;
+  while (d < oe && src[d] != '.') d++;
+  static const char *const on[] = {"add", "sub", "mul", "shl", "div"};
+  int op = -1;
+  for (int k = 0; k < 5; k++) if (slen(on[k]) == d - os && !memcmp(src + os, on[k], d - os)) op = k;
+  int ot = d < oe ? ptype(src + d + 1, oe - d - 1) : -1;
+  int isint = ot == TI || ot == TI32, isflt = ot == TF || ot == TF32;
+  if (op < 0 || !(isint || isflt) || (op == 3 && !isint) || (op == 4 && !isflt)) fail("bad_op_type", os, oe, "const op: add|sub|mul|shl.(i64|i32) or add|sub|mul|div.(f64|f32)");
+  if (ot != c->t) fail("type_mismatch", os, oe, tname[c->t]);
+  if (c->ve[1] <= c->vs[1] || src[c->ve[1] - 1] != ',') fail("syntax", c->vs[1], c->ve[1], ",");
+  u64 a = cst_opnd(c->vs[1], c->ve[1] - 1, (u8)ot), b = cst_opnd(c->vs[2], c->ve[2], (u8)ot);
+  if (isint) {
+    i64 x = ot == TI32 ? (i64)(i32)(u32)a : (i64)a, y = ot == TI32 ? (i64)(i32)(u32)b : (i64)b, r = 0;
+    int ov = 0;
+    if (op == 0) ov = __builtin_add_overflow(x, y, &r);
+    else if (op == 1) ov = __builtin_sub_overflow(x, y, &r);
+    else if (op == 2) ov = __builtin_mul_overflow(x, y, &r);
+    else {
+      ov = y < 0 || y >= (ot == TI32 ? 32 : 64);
+      if (!ov) { r = (i64)((u64)x << y); ov = (r >> y) != x; }
+    }
+    if (ot == TI32 && !ov) ov = r != (i64)(i32)r;
+    if (ov) fail("const_overflow", c->ns, c->ns + c->nn, ot == TI32 ? "result in -2^31..2^31-1 (no wrap)" : "result in -2^63..2^63-1 (no wrap)");
+    c->bits = ot == TI32 ? (u64)(u32)r : (u64)r;
+  } else if (ot == TF) {
+    double x, y, r;
+    memcpy(&x, &a, 8);
+    memcpy(&y, &b, 8);
+    r = op == 0 ? x + y : op == 1 ? x - y : op == 2 ? x * y : x / y;
+    if (r - r != 0 && x - x == 0 && y - y == 0) fail("const_overflow", c->ns, c->ns + c->nn, "finite f64 result");
+    memcpy(&c->bits, &r, 8);
+  } else {
+    float x, y, r;
+    u32 xa = (u32)a, yb = (u32)b, rb;
+    memcpy(&x, &xa, 4);
+    memcpy(&y, &yb, 4);
+    r = op == 0 ? x + y : op == 1 ? x - y : op == 2 ? x * y : x / y;
+    if (r - r != 0 && x - x == 0 && y - y == 0) fail("const_overflow", c->ns, c->ns + c->nn, "finite f32 result");
+    memcpy(&rb, &r, 4);
+    c->bits = rb;
+  }
+  c->st = 2;
 }
 INL Opnd operand(void) {
   u32 s = TKS, e = TKE;
@@ -1038,6 +1151,11 @@ INL Opnd operand(void) {
   if (UNLIKELY(e == s)) fail("syntax", s, s, "operand: %value or literal:type");
   if (src[e - 1] == ',') { cm = 1; e--; }
   u32 n = e - s;
+  if (UNLIKELY(src[s] == '$')) {
+    Cst *c = cst_find(src + s + 1, n - 1);
+    if (!c) fail("undef_const", s, e, "const declared with const NAME: TYPE = ...");
+    return (Opnd){val_new(c->t, VF_CONST, c->bits, NONE), s, e, c->t, cm};
+  }
   if (src[s] != '%') {
     if (LIKELY(n >= 5 && n <= 22 && ld32(src + e - 4) == 0x3436693Au)) {
       const u8 *p = src + s, *pe = src + e - 4;
@@ -1662,7 +1780,7 @@ static void parse_def(void) {
   case KW_ALLOCA: {
     u64 bytes;
     u8 c0 = src[TKS];
-    if ((u8)(c0 - '0') < 10 || c0 == '-' || c0 == '%') {
+    if ((u8)(c0 - '0') < 10 || c0 == '-' || c0 == '%' || c0 == '$') {
       Opnd a = operand();
       nocomma(a);
       need(a, TI);
@@ -1908,8 +2026,8 @@ static void parse_body(void) {
         ins_push(x);
       } else {
         Ins x = mk(O_RET, w->ret);
-        u8 c = src[TKS];
-        int has = TKE > TKS && (c == '%' || c == '-' || (u8)(c - '0') < 10);
+        int has = TKE > TKS && src[TKS] != '}';
+        for (u32 q = e; has && q < TKS; q++) has = src[q] != '\n';
         if (w->ret != TV) {
           if (!has) fail("type_mismatch", s, e, tname[w->ret]);
           Opnd a = operand();
@@ -5740,17 +5858,18 @@ static void scan_add(Item *it, u32 *n, u32 q) {
   else if (src[q] == 's' && src[q + 1] == 'o' && src[q + 2] == 'a' && src[q + 3] == ' ') it[(*n)++] = (Item){q, 0, 0, 1, 0};
   else if (!memcmp(src + q, "import ", 7)) it[(*n)++] = (Item){q, 0, 0, 2, 0};
   else if (!memcmp(src + q, "kernel fn ", 10)) it[(*n)++] = (Item){q, 0, 0, 3, 0};
+  else if (!memcmp(src + q, "const ", 6)) it[(*n)++] = (Item){q, 0, 0, 4, 0};
 }
 static u32 scan_block(u32 lo, u32 hi, Item *it, u32 *lines_out) {
   u32 L = g.srclen, n = 0, lines = 0;
-  const __m256i nlv = _mm256_set1_epi8('\n'), fv = _mm256_set1_epi8('f'), sv = _mm256_set1_epi8('s'), iv = _mm256_set1_epi8('i'), kv = _mm256_set1_epi8('k');
+  const __m256i nlv = _mm256_set1_epi8('\n'), fv = _mm256_set1_epi8('f'), sv = _mm256_set1_epi8('s'), iv = _mm256_set1_epi8('i'), kv = _mm256_set1_epi8('k'), cv = _mm256_set1_epi8('c');
   if (!lo && L) scan_add(it, &n, 0);
   for (u32 i = lo; i < hi; i += 32) {
     __m256i v = _mm256_loadu_si256((const __m256i *)(src + i)), v1 = _mm256_loadu_si256((const __m256i *)(src + i + 1));
     u32 nl = (u32)_mm256_movemask_epi8(_mm256_cmpeq_epi8(v, nlv));
     if (L - i < 32) nl &= (1u << (L - i)) - 1;
     lines += (u32)__builtin_popcount(nl);
-    u32 c = nl & (u32)_mm256_movemask_epi8(_mm256_or_si256(_mm256_or_si256(_mm256_cmpeq_epi8(v1, fv), _mm256_cmpeq_epi8(v1, sv)), _mm256_or_si256(_mm256_cmpeq_epi8(v1, iv), _mm256_cmpeq_epi8(v1, kv))));
+    u32 c = nl & (u32)_mm256_movemask_epi8(_mm256_or_si256(_mm256_or_si256(_mm256_or_si256(_mm256_cmpeq_epi8(v1, fv), _mm256_cmpeq_epi8(v1, sv)), _mm256_or_si256(_mm256_cmpeq_epi8(v1, iv), _mm256_cmpeq_epi8(v1, kv))), _mm256_cmpeq_epi8(v1, cv)));
     for (; c; c &= c - 1) scan_add(it, &n, i + (u32)__builtin_ctz(c) + 1);
   }
   *lines_out = lines;
@@ -6275,7 +6394,17 @@ int rigc_main(long *sp) {
     }
     scan_any();
   }
-  for (u32 i = 0; i < g.nitems; i++) { nsoa += g.items[i].kind == 1; nker += g.items[i].kind == 3; }
+  u32 ncst = 0;
+  for (u32 i = 0; i < g.nitems; i++) { nsoa += g.items[i].kind == 1; nker += g.items[i].kind == 3; ncst += g.items[i].kind == 4; }
+  if (ncst) {
+    g.cst_mask = 15;
+    while (g.cst_mask < 2 * ncst + 2) g.cst_mask = g.cst_mask * 2 + 1;
+    g.csts = ra(&w0.meta, sizeof(Cst) * (u64)ncst, 8);
+    g.cst_ht = ra(&w0.meta, 4ull * (g.cst_mask + 1), 8);
+    for (u32 i = 0; i < g.nitems; i++)
+      if (g.items[i].kind == 4) { w0.tmp.p = w0.tmp0; parse_const(g.items[i].s, g.items[i].e); }
+    for (u32 i = 0; i < g.ncst; i++) cst_resolve(&g.csts[i]);
+  }
   for (u32 i = 0; i < g.nitems; i++) {
     if (g.items[i].kind != 0) continue;
     u32 nn, ns = item_name(i, &nn);
@@ -6330,7 +6459,7 @@ int rigc_main(long *sp) {
   if (g.cache_path) {
     g.env = (K16){RIGC_VERSION ^ (u64)g.regs_gp << 32, g.regs_vec | (u64)g.relax << 32 | (u64)g.shrink << 33 | (u64)g.contracts_on << 34};
     for (u32 i = 0; i < g.nitems; i++)
-      if (g.items[i].kind == 1 || g.items[i].kind == 3 || g.items[i].inl) g.env = hash_text(src + g.items[i].s, g.items[i].e - g.items[i].s, g.env);
+      if (g.items[i].kind == 1 || g.items[i].kind == 3 || g.items[i].kind == 4 || g.items[i].inl) g.env = hash_text(src + g.items[i].s, g.items[i].e - g.items[i].s, g.env);
     if (g.spv_blob) g.env = hash_text(g.spv_blob, g.spv_blob_n, g.env);
     g.env = hash_text((const u8 *)g.trfn_n, sizeof g.trfn_n, g.env);
     g.env = hash_text((const u8 *)g.txfn_n, sizeof g.txfn_n, g.env);
