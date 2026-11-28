@@ -3,8 +3,13 @@ import "std/fmt.rig"
 import "std/str.rig"
 import "std/time.rig"
 
-fn arg_i64(%argv: ptr, %k: i64) -> i64 {
+fn arg_i64(%argc: i64, %argv: ptr, %k: i64) -> i64 {
 entry:
+  %has: bool = lt.i64 %k, %argc
+  br %has, get, none
+none:
+  ret 0:i64
+get:
   %o: i64 = mul.i64 %k, 8:i64
   %p: ptr = ptradd.ptr %argv, %o
   %s: ptr = load.ptr %p
@@ -28,9 +33,10 @@ fn main(%argc: i64, %argv: ptr, %envp: ptr) -> i64 {
 entry:
   %a1: ptr = ptradd.ptr %argv, 8:i64
   %helper: ptr = load.ptr %a1
-  %hold: i64 = call arg_i64(%argv, 2:i64)
-  %vram: i64 = call arg_i64(%argv, 3:i64)
-  %two: i64 = call arg_i64(%argv, 4:i64)
+  %hold: i64 = call arg_i64(%argc, %argv, 2:i64)
+  %vram: i64 = call arg_i64(%argc, %argv, 3:i64)
+  %two: i64 = call arg_i64(%argc, %argv, 4:i64)
+  %gap: i64 = call arg_i64(%argc, %argv, 5:i64)
   %w: ptr = call w_new(1:i64, 256:i64)
   %gp: ptr = alloca 8:i64
   %st: i64 = call gpu_open_checked(%helper, 1048576:i64, %vram, 0:i64, %gp)
@@ -43,6 +49,8 @@ second:
   %want2: bool = ne.i64 %two, 0:i64
   br %want2, open2, held(0:ptr, 0:bool)
 open2:
+  %gns: i64 = mul.i64 %gap, 1000000:i64
+  call time_sleep_ns(%gns)
   %gp2: ptr = alloca 8:i64
   %st2: i64 = call gpu_open_checked(%helper, 1048576:i64, %vram, 0:i64, %gp2)
   %s2: ptr = str "open2 st=\0"
