@@ -2346,6 +2346,11 @@ static void slot_scan(int dfd, const char *key, uint64_t ticket, SlotScan *s) {
   struct dirent *e;
   while ((e = readdir(d))) {
     const char *n = e->d_name;
+    if (!strncmp(n, "cap.", 4)) {
+      int cp = atoi(n + 4);
+      if (cp > 0 && kill(cp, 0) && errno == ESRCH) unlinkat(dfd, n, 0);
+      continue;
+    }
     int h = n[0] == 'h' && n[1] == '-', q = n[0] == 'q' && n[1] == '-', rr = n[0] == 'r' && n[1] == '-';
     if (!h && !q && !rr) continue;
     if (!slot_alive(dfd, n)) { unlinkat(dfd, n, 0); continue; }
@@ -2393,17 +2398,17 @@ static char *slot_trim(char *a) {
   while (z > a && (z[-1] == ' ' || z[-1] == '\t' || z[-1] == '\r')) *--z = 0;
   return a;
 }
-static void slot_config(int dfd, long *ctx, long *vram, long *maxc, long *limit, long *ttl) {
+static int slot_config(int dfd, long *ctx, long *vram, long *maxc, long *limit, long *ttl) {
   int cf = openat(dfd, "config", O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
-  if (cf < 0 && errno == ENOENT) return;
+  if (cf < 0 && errno == ENOENT) return 0;
   struct stat cs;
-  if (cf < 0 || fstat(cf, &cs) || !S_ISREG(cs.st_mode)) slot_fail("bad_config", "");
+  if (cf < 0 || fstat(cf, &cs) || !S_ISREG(cs.st_mode)) { if (cf >= 0) close(cf); return -1; }
   char b[8192];
   size_t n = 0;
   ssize_t r = 0;
   while (n < sizeof b && (r = read(cf, b + n, sizeof b - n)) > 0) n += (size_t)r;
   close(cf);
-  if (r < 0 || n == sizeof b || memchr(b, 0, n)) slot_fail("bad_config", "");
+  if (r < 0 || n == sizeof b || memchr(b, 0, n)) return -1;
   b[n] = 0;
   for (char *l = b, *nx; l; l = nx) {
     nx = strchr(l, '\n');
@@ -2411,19 +2416,20 @@ static void slot_config(int dfd, long *ctx, long *vram, long *maxc, long *limit,
     char *t = slot_trim(l);
     if (!*t || *t == '#') continue;
     char *eq = strchr(t, '='), *end;
-    if (!eq) slot_fail("bad_config", "");
+    if (!eq) return -1;
     *eq = 0;
     char *k = slot_trim(t), *vs = slot_trim(eq + 1);
     errno = 0;
     long v = strtol(vs, &end, 10);
-    if (!*vs || *end || errno) slot_fail("bad_config", "");
+    if (!*vs || *end || errno) return -1;
     if (!strcmp(k, "ctx")) *ctx = v;
     else if (!strcmp(k, "vram_mb")) *vram = v;
     else if (!strcmp(k, "max_clients")) *maxc = v;
     else if (!strcmp(k, "wait_ms")) *limit = v;
     else if (!strcmp(k, "cap_ttl_s")) *ttl = v;
-    else slot_fail("bad_config", "");
+    else return -1;
   }
+  return 0;
 }
 static int env_range(const char *name, long *out, long lo, long hi, const char *bad) {
   long v;
@@ -2434,8 +2440,9 @@ static int env_range(const char *name, long *out, long lo, long hi, const char *
 }
 static char slot_token[320], slot_dirpath[4096];
 static int slot_is_wrapper, slot_in_res;
-static long slot_cctx = -1, slot_cvram = -1, slot_res_unused;
-static uint64_t slot_parent, slot_ticket_keep;
+static long slot_cctx = -1, slot_cvram = -1;
+static uint64_t slot_parent, slot_ticket_keep, slot_t0;
+static int slot_qf = -1;
 static void slot_reserved(int dfd, const char *tok, long cctx, long cvram) {
   char x[512], b[600] = {0}, pre[256], rn[300], body[64];
   if ((strncmp(tok, "h-", 2) && strncmp(tok, "r-", 2)) || strchr(tok, '/') || strlen(tok) >= 200) slot_fail("bad_reservation", "");
@@ -2472,13 +2479,17 @@ static void slot_reserved(int dfd, const char *tok, long cctx, long cvram) {
   }
   slot_in_res = 1;
   slot_cctx = cctx;
-  slot_res_unused = rc - uc - cctx;
   snprintf(rn, sizeof rn, "%s%d-%llu", pre, (int)getpid(), (unsigned long long)now_us());
   snprintf(body, sizeof body, "%ld %ld\n", cctx, cvram);
   slot_fd = slot_file(dfd, rn, body);
   snprintf(slot_token, sizeof slot_token, "%s", rn);
   close(lk);
   close(dfd);
+}
+static long slot_now_s(void) {
+  struct timespec ts;
+  clock_gettime(CLOCK_BOOTTIME, &ts);
+  return (long)ts.tv_sec;
 }
 static long slot_cap(int dfd, long ttl, long *raw) {
   char b[64] = {0};
@@ -2490,12 +2501,13 @@ static long slot_cap(int dfd, long ttl, long *raw) {
   char *end;
   long c = r > 0 ? strtol(b, &end, 10) : -1, ts = r > 0 && *end == ' ' ? strtol(end + 1, &end, 10) : -1;
   if (c < 0 || ts < 0) return LONG_MAX;
-  long now = (long)time(NULL), age = now > ts ? now - ts : 0;
+  if (ttl <= 0) return LONG_MAX;
+  long now = slot_now_s(), age = now > ts ? now - ts : 0, add = age / ttl;
   *raw = c;
-  return ttl > 0 ? c + age / ttl : c;
+  return c > LONG_MAX - add ? LONG_MAX : c + add;
 }
 typedef struct { long ctot, vtot, maxc, limit, ttl, cap, cfg; } SlotTot;
-static void slot_totals(int dfd, const char *se, int machine, SlotTot *t) {
+static int slot_totals(int dfd, const char *se, int machine, int soft, SlotTot *t) {
   t->ctot = 0, t->vtot = 0, t->limit = -1, t->maxc = 0, t->ttl = 900;
   if (!machine) {
     char *end;
@@ -2504,8 +2516,11 @@ static void slot_totals(int dfd, const char *se, int machine, SlotTot *t) {
     if (*end || errno || t->ctot <= 0 || t->ctot > SLOT_MAX_CTX) slot_fail("bad_slots", "");
   } else {
     t->ctot = 6, t->vtot = 6144;
-    slot_config(dfd, &t->ctot, &t->vtot, &t->maxc, &t->limit, &t->ttl);
-    if (t->ctot <= 0 || t->ctot > SLOT_MAX_CTX || t->vtot < 0 || t->vtot > SLOT_MAX_MB || t->maxc < 0 || t->limit < -1 || t->ttl < 0) slot_fail("bad_config", "");
+    if (slot_config(dfd, &t->ctot, &t->vtot, &t->maxc, &t->limit, &t->ttl) ||
+        t->ctot <= 0 || t->ctot > SLOT_MAX_CTX || t->vtot < 0 || t->vtot > SLOT_MAX_MB || t->maxc < 0 || t->limit < -1 || t->ttl < 0) {
+      if (soft) return -1;
+      slot_fail("bad_config", "");
+    }
   }
   env_range("RIGVK_GPU_SLOT_CTX_TOTAL", &t->ctot, 1, SLOT_MAX_CTX, "bad_ctx_total");
   env_range("RIGVK_GPU_SLOT_VRAM_TOTAL_MB", &t->vtot, 0, SLOT_MAX_MB, "bad_vram_total");
@@ -2517,6 +2532,7 @@ static void slot_totals(int dfd, const char *se, int machine, SlotTot *t) {
   t->cap = slot_cap(dfd, t->ttl, &raw);
   if (t->cap < t->ctot) t->ctot = t->cap;
   else t->cap = -1;
+  return 0;
 }
 static void slot_fit(long cctx, long cvram, const SlotTot *t) {
   char x[256];
@@ -2564,7 +2580,7 @@ static void slot_take(uint64_t parent, long cctx, long cvram) {
     return;
   }
   SlotTot tt;
-  slot_totals(dfd, se, machine, &tt);
+  slot_totals(dfd, se, machine, 0, &tt);
   if (cctx < 0) {
     cctx = 1;
     env_range("RIGVK_GPU_SLOT_CTX", &cctx, 1, SLOT_MAX_CTX, "bad_ctx");
@@ -2594,19 +2610,25 @@ static void slot_take(uint64_t parent, long cctx, long cvram) {
   }
   char qn[64], hn[64], body[600];
   snprintf(qn, sizeof qn, "q-%020llu-%d", (unsigned long long)ticket, (int)getpid());
-  int qf = slot_file(dfd, qn, "");
+  int qf = slot_qf >= 0 ? slot_qf : slot_file(dfd, qn, "");
+  slot_qf = -1;
   close(lk);
-  uint64_t t0 = now_us(), waited = 0, counted = 0, reread = now_us();
+  if (!slot_t0) slot_t0 = now_us();
+  uint64_t t0 = slot_t0, waited = 0, counted = 0, reread = now_us();
   int told = 0;
   const char *blocked = "queue";
   SlotScan sc;
   for (;;) {
     if (now_us() - reread >= 1000000) {
       reread = now_us();
-      slot_totals(dfd, se, machine, &tt);
+      SlotTot nt;
+      if (!slot_totals(dfd, se, machine, 1, &nt)) tt = nt;
       slot_fit(cctx, cvram, &tt);
     }
     lk = slot_lock(dfd);
+    long rawc, capn = slot_cap(dfd, tt.ttl, &rawc);
+    if (capn < tt.cfg) { tt.ctot = capn; tt.cap = capn; } else { tt.ctot = tt.cfg; tt.cap = -1; }
+    slot_fit(cctx, cvram, &tt);
     slot_scan(dfd, key, ticket, &sc);
     int room_c = sc.ctx + cctx <= tt.ctot, room_v = !tt.vtot || sc.vram + cvram <= tt.vtot;
     int head = !sc.ahead || sc.owner;
@@ -2639,6 +2661,47 @@ static void slot_take(uint64_t parent, long cctx, long cvram) {
     fprintf(stderr, "{\"rigvk_time\":\"slot_wait\",\"name\":\"\",\"us\":%llu,\"ctx\":%ld,\"vram_mb\":%ld,\"joined\":%d,\"clients\":%ld,\"max_clients\":%ld}\n",
             (unsigned long long)(now_us() - t0), cctx, cvram, sc.owner, clients, tt.maxc);
 }
+static long slot_res_unused_live(int dfd, const char *tok) {
+  char cur[340], pre[352], b[64];
+  long unused = 0;
+  snprintf(cur, sizeof cur, "%s", tok);
+  for (int depth = 0; depth < 16; ++depth) {
+    int fd = openat(dfd, cur, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    if (fd < 0) break;
+    memset(b, 0, sizeof b);
+    ssize_t r = read(fd, b, sizeof b - 1);
+    close(fd);
+    long rc = r > 0 ? strtol(b, NULL, 10) : 0, uc = 0;
+    snprintf(pre, sizeof pre, "r-%s-", cur + 2);
+    size_t pl = strlen(pre);
+    int d2 = openat(dfd, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    DIR *d = d2 >= 0 ? fdopendir(d2) : NULL;
+    if (!d) { if (d2 >= 0) close(d2); break; }
+    struct dirent *e;
+    while ((e = readdir(d))) {
+      if (strncmp(e->d_name, pre, pl)) continue;
+      const char *rest = e->d_name + pl, *dash = strchr(rest, '-');
+      if (!dash || strchr(dash + 1, '-') || !slot_alive(dfd, e->d_name)) continue;
+      char c[64] = {0};
+      int f = openat(dfd, e->d_name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+      if (f < 0) continue;
+      if (read(f, c, sizeof c - 1) > 0) uc += strtol(c, NULL, 10);
+      close(f);
+    }
+    closedir(d);
+    if (rc > uc) unused += rc - uc;
+    if (cur[0] == 'h') break;
+    char *z = strrchr(cur + 2, '-');
+    if (!z) break;
+    *z = 0;
+    z = strrchr(cur + 2, '-');
+    if (!z) break;
+    *z = 0;
+    cur[0] = 'h';
+    if (faccessat(dfd, cur, F_OK, AT_SYMLINK_NOFOLLOW)) cur[0] = 'r';
+  }
+  return unused;
+}
 static void slot_capacity(VkResult r) {
   (void)r;
   int dfd = open(slot_dirpath, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
@@ -2646,26 +2709,29 @@ static void slot_capacity(VkResult r) {
   int lk = slot_lock(dfd);
   SlotScan sc;
   slot_scan(dfd, "\n", UINT64_MAX, &sc);
-  long cap = sc.ctx - slot_cctx - (slot_in_res ? slot_res_unused : 0);
+  long cap = sc.ctx - slot_cctx - (slot_in_res ? slot_res_unused_live(dfd, getenv("RIGVK_GPU_SLOT_RESERVATION") ? getenv("RIGVK_GPU_SLOT_RESERVATION") : "") : 0);
   if (cap < 0) cap = 0;
-  char b[64], tmp[96];
-  snprintf(b, sizeof b, "%ld %ld\n", cap, (long)time(NULL));
-  snprintf(tmp, sizeof tmp, "cap.%d.tmp", (int)getpid());
-  int fd = openat(dfd, tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0600);
-  if (fd >= 0) {
-    ssize_t w = write(fd, b, strlen(b));
-    close(fd);
-    if (w == (ssize_t)strlen(b)) renameat(dfd, tmp, dfd, "cap");
-    else unlinkat(dfd, tmp, 0);
-  }
   const char *se = getenv("RIGVK_GPU_SLOTS");
   SlotTot tt = {0};
   if (!se || !*se) se = "machine";
-  slot_totals(dfd, se, !strcmp(se, "machine"), &tt);
+  if (slot_totals(dfd, se, !strcmp(se, "machine"), 1, &tt)) tt.cfg = 0;
+  char b[64], tmp[96];
+  snprintf(b, sizeof b, "%ld %ld\n", cap, slot_now_s());
+  snprintf(tmp, sizeof tmp, "cap.%d.tmp", (int)getpid());
+  int written = 0, fd = cap > 0 && tt.ttl > 0 && cap < tt.cfg ? openat(dfd, tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0600) : -1;
+  if (fd >= 0) {
+    ssize_t w = write(fd, b, strlen(b));
+    close(fd);
+    if (w == (ssize_t)strlen(b) && !renameat(dfd, tmp, dfd, "cap")) written = 1;
+    else unlinkat(dfd, tmp, 0);
+  }
   char x[256];
   snprintf(x, sizeof x, ",\"ctx_total\":%ld,\"observed\":%ld,\"held\":%ld", tt.cfg, cap, sc.ctx);
-  if (slot_in_res || cap < slot_cctx) { close(lk); slot_fail("capacity", x); }
+  if (slot_in_res || !written || cap < slot_cctx) { close(lk); slot_fail("capacity", x); }
   fprintf(stderr, "{\"rigvk_slot_requeued\":true,\"reason\":\"capacity\"%s}\n", x);
+  char qn[64];
+  snprintf(qn, sizeof qn, "q-%020llu-%d", (unsigned long long)slot_ticket_keep, (int)getpid());
+  slot_qf = slot_file(dfd, qn, "");
   unlinkat(dfd, slot_token, 0);
   close(slot_fd);
   slot_fd = -1;
