@@ -572,6 +572,17 @@ $R "$T/datagen_edit.rig" -o "$T/datagen_e" --cache "$T/datagen.cache" && [ "$("$
 python3 tools/datagen.py 12 6000 "$T/databad.rig" 4500 1500 >/dev/null
 e1=$($R "$T/databad.rig" -o "$T/databad" --threads 1 2>&1); e8=$($R "$T/databad.rig" -o "$T/databad" --threads 8 2>&1)
 [ "$e1" = "$e8" ] && echo "$e1" | grep -q '"err":"bad_literal".*"got":"bad1500"' && ok data:gen:first_error || bad data:gen:first_error "$e1 | $e8"
+want=$(python3 -c "
+import random, sys
+r = random.Random(3)
+with open(sys.argv[1], 'w') as f:
+    for t in range(6):
+        v = [r.randrange(256) for _ in range(450000)]
+        f.write('data T%d: u8 [\\n' % t + ',\\n'.join(', '.join(map(str, v[i:i + 50])) for i in range(0, len(v), 50)) + '\\n]\\n')
+    f.write('fn main() -> i64 {\\nentry:\\n  %n: i64 = sizeof T5\\n  %p: ptr = data T5\\n  %q: ptr = ptradd.ptr %p, 449999:i64\\n  %b: i64 = load8.i64 %q\\n  ret %b\\n}\\n')
+print(v[-1])" "$T/datasix.rig")
+$R "$T/datasix.rig" -o "$T/datasix" 2>"$T/datasix.err"; "$T/datasix"; c=$?
+[ "$c" = "$want" ] && ok data:gen:12mb_six_tables || bad data:gen:12mb_six_tables "exit $c want $want $(head -c 200 "$T/datasix.err")"
 python3 -c "print('\\n'.join(['const C%d: i64 = add.i64 \$C%d, 1:i64' % (i, i + 1) for i in range(5000)] + ['const C5000: i64 = 0:i64', 'fn main() -> i64 {', 'entry:', '  ret 0:i64', '}']))" > "$T/constdeep.rig"
 $R "$T/constdeep.rig" -o "$T/constdeep" 2>&1 | grep -q '"err":"limit_exceeded"' && ok consts:deep_chain || bad consts:deep_chain "no limit_exceeded"
 run ret_lit 127

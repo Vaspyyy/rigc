@@ -141,7 +141,7 @@ typedef struct { u32 ns, nn; u64 nh, sig; u32 off, size, cr0, ncr, sr0, nsr, chu
 typedef struct { u32 ns, nn; u32 cap; u8 nf, ft[MAXP]; u32 fs[MAXP], fn[MAXP]; u64 foff[MAXP], fbytes[MAXP], size; } Soa;
 typedef struct { u32 s, e, t; u8 kind, inl, cpu, gcr; } Item;
 typedef struct { u32 ns, nn, ts, te, nv, vs[3], ve[3]; u8 t, st; u64 bits; } Cst;
-typedef struct { u32 ns, nn; u8 t; u64 n, off; u8 *p; } Dat;
+typedef struct { u32 ns, nn; u8 t; u64 n, off, tkn; u8 *p; u32 *tk; } Dat;
 typedef struct { u32 *t0, *t1, *tend; u8 *out; u32 dt, bad; } DSl;
 enum { JOB_SCAN = 1, JOB_COMPILE = 2, JOB_DATA = 3 };
 typedef struct {
@@ -1184,8 +1184,10 @@ static void dsl_push(u32 *t0, u32 *tend, u8 *out, u32 dt) {
   }
   g.dsl[g.ndsl++] = (DSl){t0, tend, tend, out, dt, 0};
 }
+static u8 *map_anon(u64 n);
 static void parse_data(u32 s, u32 e) {
-  w->toks = ra(&w->meta, 4 * (2 * (u64)(e - s) + 160), 4);
+  u64 tkn = 4 * (2 * (u64)(e - s) + 160);
+  w->toks = (u32 *)map_anon(tkn);
   w->ntok = lex(s, e, w->toks);
   tp = w->toks + 2;
   u32 ns = TKS, ne = TKE;
@@ -1195,6 +1197,8 @@ static void parse_data(u32 s, u32 e) {
   memset(d, 0, sizeof *d);
   d->ns = ns;
   d->nn = ne - ns - 1;
+  d->tk = w->toks;
+  d->tkn = tkn;
   tp += 2;
   int t = TKE - TKS == 2 && src[TKS] == 'u' && src[TKS + 1] == '8' ? DU8 : ptype(src + TKS, TKE - TKS);
   if (t != TI && t != TI32 && t != TF && t != TF32 && t != DU8) fail("type_mismatch", TKS, TKE, "data type i64|i32|f64|f32|u8");
@@ -1228,7 +1232,7 @@ static void parse_data(u32 s, u32 e) {
   tp += 2;
   if (TKE > TKS) fail("syntax", TKS, TKE, "end of data item after ]");
   d->n = n;
-  d->p = ra(&w->meta, n + 64, 64);
+  d->p = (u8 *)map_anon(n + 64);
   for (u32 k = first; k < g.ndsl; k++) {
     g.dsl[k].t1 = k + 1 < g.ndsl ? g.dsl[k + 1].t0 : tend;
     g.dsl[k].tend = tend;
@@ -1252,6 +1256,8 @@ static void data_fill_all(void) {
   } else data_help();
   for (u32 k = 0; k < g.ndsl; k++)
     if (g.dsl[k].bad) dsl_fill(&g.dsl[k], 1);
+  for (u32 i = 0; i < g.ndat; i++) sc(SYS_munmap, (long)g.dats[i].tk, (long)g.dats[i].tkn, 0, 0, 0, 0);
+  w->toks = 0;
 }
 static void parse_const(u32 s, u32 e) {
   w->toks = TA(u32, 2 * (u64)(e - s) + 160);
