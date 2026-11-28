@@ -30,6 +30,8 @@ VkResult __wrap_vkAllocateMemory(VkDevice dev, const VkMemoryAllocateInfo *ai, c
 }
 
 VkResult __wrap_vkCreateDevice(VkPhysicalDevice pd, const VkDeviceCreateInfo *ci, const VkAllocationCallbacks *cb, VkDevice *out) {
-  if (refuse(&device_calls, "RIGVK_TEST_DEVICE_FAILS", "RIGVK_TEST_DEVICE_SKIP")) return getenv("RIGVK_TEST_DEVICE_INIT") ? VK_ERROR_INITIALIZATION_FAILED : VK_ERROR_OUT_OF_DEVICE_MEMORY;
+  if (refuse(&device_calls, "RIGVK_TEST_DEVICE_FAILS", "RIGVK_TEST_DEVICE_SKIP"))
+    return getenv("RIGVK_TEST_DEVICE_FEATURE") ? VK_ERROR_FEATURE_NOT_PRESENT : getenv("RIGVK_TEST_DEVICE_HOST") ? VK_ERROR_OUT_OF_HOST_MEMORY :
+           getenv("RIGVK_TEST_DEVICE_INIT") ? VK_ERROR_INITIALIZATION_FAILED : VK_ERROR_OUT_OF_DEVICE_MEMORY;
   return __real_vkCreateDevice(pd, ci, cb, out);
 }

@@ -6,13 +6,20 @@ entry:
   %a1: ptr = ptradd.ptr %argv, 8:i64
   %helper: ptr = load.ptr %a1
   %w: ptr = call w_new(1:i64, 256:i64)
-  %g: ptr = call gpu_open(%helper, 1048576:i64, 0:i64)
+  %gp: ptr = alloca 8:i64
+  %st: i64 = call gpu_open_checked(%helper, 1048576:i64, 0:i64, 0:i64, %gp)
+  %g: ptr = load.ptr %gp
   %ok: bool = ne.ptr %g, 0:ptr
   %s: ptr = str "open=\0"
   call w_cstr(%w, %s)
   %o: i64 = zext.i64 %ok
   call w_i64(%w, %o)
-  br %ok, opened, show
+  br %ok, opened, failed
+failed:
+  %fs: ptr = str " st=\0"
+  call w_cstr(%w, %fs)
+  call w_i64(%w, %st)
+  br show
 opened:
   %big: bool = gt.i64 %argc, 2:i64
   br %big, huge, small

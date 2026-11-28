@@ -333,22 +333,20 @@ static void oom_numbers(char *b, size_t n, uint32_t mt, VkDeviceSize asked, uint
   snprintf(b, n, ",\"asked\":%llu,\"budget\":%llu,\"in_use\":%llu,\"heap\":%llu,\"waited_ms\":%llu",
            (unsigned long long)asked, (unsigned long long)nums[0], (unsigned long long)nums[1], (unsigned long long)nums[2], (unsigned long long)waited);
 }
-static int vram_retry(VWait *v, VkResult r, VkResult also, uint32_t mt, VkDeviceSize asked) {
-  v->mem = 0;
-  if (r != VK_ERROR_OUT_OF_DEVICE_MEMORY && r != also) return 0;
+static int vram_retry(VWait *v, VkResult r, int device, uint32_t mt, VkDeviceSize asked) {
+  v->mem = r == VK_ERROR_OUT_OF_DEVICE_MEMORY || (device && (r == VK_ERROR_INITIALIZATION_FAILED || r == VK_ERROR_OUT_OF_HOST_MEMORY));
+  if (!v->mem) return 0;
   VkDeviceSize nums[3] = {0, 0, 0};
   fits_budget_n(mt, asked, nums);
-  if (r == VK_ERROR_OUT_OF_DEVICE_MEMORY) v->mem = 1;
-  else v->mem = memory_budget && (nums[1] >= nums[0] || nums[0] - nums[1] < ((VkDeviceSize)256 << 20));
-  if (!v->mem || asked > nums[2]) return 0;
+  if (asked > nums[2]) return 0;
   return vw_again(v);
 }
-#define VKMW(v, call, mt, asked, also) do { VkResult r_; \
-  while (vram_retry(&(v), r_ = (call), (also), (mt), (asked))) {} \
+#define VKMW(v, call, mt, asked, device) do { VkResult r_; \
+  while (vram_retry(&(v), r_ = (call), (device), (mt), (asked))) {} \
   if (r_ != VK_SUCCESS && (v).mem) oom_numbers(vk_extra, sizeof vk_extra, (mt), (asked), (v).waited); \
   if (r_ != VK_SUCCESS) { vkfail(#call, r_); } \
   vw_done(&(v), #call); } while (0)
-#define VKM(call, mt, asked, also) do { VWait vv_, *vp_ = open_wait; if (!vp_) { vw_init(&vv_); vp_ = &vv_; } VKMW(*vp_, call, mt, asked, also); } while (0)
+#define VKM(call, mt, asked, device) do { VWait vv_, *vp_ = open_wait; if (!vp_) { vw_init(&vv_); vp_ = &vv_; } VKMW(*vp_, call, mt, asked, device); } while (0)
 static void wait_budget(VWait *v, uint32_t mt, VkDeviceSize bytes) {
   while (!fits_budget(mt, bytes))
     if (!vw_again(v)) {
@@ -525,7 +523,7 @@ static void init_textures(void) {
   VK(vkCreateDescriptorPool(dev, &pi, NULL, &descriptor_pool));
   VkDescriptorSetAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, .descriptorPool = descriptor_pool, .descriptorSetCount = 1, .pSetLayouts = &set_layout};
   VK(vkAllocateDescriptorSets(dev, &ai, &descriptors));
-  for (int i = 0; i < 2; ++i) VKM((free_texture(&dummy[i]), make_texture(&dummy[i], i, 1, 1, 1, 0x103)), oom_mt, oom_ask, VK_ERROR_OUT_OF_DEVICE_MEMORY);
+  for (int i = 0; i < 2; ++i) VKM((free_texture(&dummy[i]), make_texture(&dummy[i], i, 1, 1, 1, 0x103)), oom_mt, oom_ask, 0);
   for (uint32_t i = 0; i < TEX_COUNT; ++i) bind_texture(i, &dummy[i >= TEX3_COUNT]);
 }
 
@@ -545,7 +543,7 @@ static int texture_request(int create) {
       } else r = make_texture(&t, id >= TEX3_COUNT, *ctl(C_TEX_ARGS+8), *ctl(C_TEX_ARGS+16), *ctl(C_TEX_ARGS+24), *ctl(C_TEX_ARGS+32));
       if (r != VK_ERROR_OUT_OF_DEVICE_MEMORY) break;
       free_texture(&t);
-      if (!vram_retry(&v, r, r, oom_mt, oom_ask)) break;
+      if (!vram_retry(&v, r, 0, oom_mt, oom_ask)) break;
     }
     if (r == VK_SUCCESS) vw_done(&v, "texture");
     if (r != VK_SUCCESS) {
@@ -684,7 +682,7 @@ static void init_vulkan(void) {
   memory_budget = has_ext(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
   VkDeviceCreateInfo dci = {.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &f2, .queueCreateInfoCount = 1, .pQueueCreateInfos = &qci,
                             .enabledExtensionCount = next, .ppEnabledExtensionNames = exts};
-  VKM(vkCreateDevice(pd, &dci, 0, &dev), UINT32_MAX, 0, VK_ERROR_INITIALIZATION_FAILED);
+  VKM(vkCreateDevice(pd, &dci, 0, &dev), UINT32_MAX, 0, 1);
   vkGetDeviceQueue(dev, qf, 0, &queue);
   qfam = qf;
   if (sem_fd_ok) sem_fd_ok = !!(get_semaphore_fd = (PFN_vkGetSemaphoreFdKHR)vkGetDeviceProcAddr(dev, "vkGetSemaphoreFdKHR"));
@@ -727,7 +725,7 @@ static void init_vulkan(void) {
     uint32_t mt = find_mem(req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
     if (mt == UINT32_MAX) vkfail("no_host_visible_memory", VK_ERROR_OUT_OF_DEVICE_MEMORY);
     VkMemoryAllocateInfo mai = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .pNext = &flags, .allocationSize = req.size, .memoryTypeIndex = mt};
-    VKM(vkAllocateMemory(dev, &mai, 0, &mem), mt, req.size, VK_ERROR_OUT_OF_DEVICE_MEMORY);
+    VKM(vkAllocateMemory(dev, &mai, 0, &mem), mt, req.size, 0);
   }
   VK(vkBindBufferMemory(dev, buf, mem, 0));
   if (copy_mode) VK(vkMapMemory(dev, mem, 0, heap_size, 0, &devmap));
@@ -751,7 +749,7 @@ static void init_vulkan(void) {
     if (mt == UINT32_MAX) vkfail("no_vram", VK_ERROR_OUT_OF_DEVICE_MEMORY);
     wait_budget(open_wait, mt, req.size);
     VkMemoryAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .pNext = &flags, .allocationSize = req.size, .memoryTypeIndex = mt};
-    VKMW(*open_wait, vkAllocateMemory(dev, &ai, NULL, &vmem), mt, req.size, VK_ERROR_OUT_OF_DEVICE_MEMORY);
+    VKMW(*open_wait, vkAllocateMemory(dev, &ai, NULL, &vmem), mt, req.size, 0);
     VK(vkBindBufferMemory(dev, vbuf, vmem, 0));
     bai.buffer = vbuf;
     *ctl(C_VRAM) = vkGetBufferDeviceAddress(dev, &bai);
@@ -773,7 +771,7 @@ static void init_vulkan(void) {
     uint32_t gmt = find_mem(greq.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
     if (gmt != UINT32_MAX) {
       VkMemoryAllocateInfo gai = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .pNext = &flags, .allocationSize = greq.size, .memoryTypeIndex = gmt};
-      VKM(vkAllocateMemory(dev, &gai, NULL, &gcmem), gmt, greq.size, VK_ERROR_OUT_OF_DEVICE_MEMORY);
+      VKM(vkAllocateMemory(dev, &gai, NULL, &gcmem), gmt, greq.size, 0);
       VK(vkBindBufferMemory(dev, gcbuf, gcmem, 0));
       VK(vkMapMemory(dev, gcmem, 0, VK_WHOLE_SIZE, 0, (void **)&gcmap));
       VkBufferDeviceAddressInfo gba = {.sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO, .buffer = gcbuf};
