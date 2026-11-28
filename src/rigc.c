@@ -97,11 +97,13 @@ enum { D_PURE = 1, D_NOSYS = 2, D_NOALLOC = 4, D_LEAF = 8 };
 static const char *const decl_names[] = {"pure", "no_syscall", "no_alloc", "leaf", 0};
 static const char *const does_names[] = {"syscall", "alloc", "write", "indirect", "call", 0};
 enum { CK_CALL, CK_ADDR, CK_SPAWN };
-enum { B_ADD, B_SUB, B_MUL, B_DIV, B_REM, B_AND, B_OR, B_XOR, B_SHL, B_SHR, B_SAR, B_VEQ, B_VGT, B_MIN, B_MAX, B_ANDN, B_VLT, B_VLE, B_VGE, B_VNE };
+enum { B_ADD, B_SUB, B_MUL, B_DIV, B_REM, B_AND, B_OR, B_XOR, B_SHL, B_SHR, B_SAR, B_VEQ, B_VGT, B_MIN, B_MAX, B_ANDN, B_VLT, B_VLE, B_VGE, B_VNE, B_POW, B_ATAN2 };
 enum { C_EQ, C_NE, C_LT, C_LE, C_GT, C_GE };
 enum { K_SITOFP, K_FPTOSI, K_ZEXT, K_FPEXT, K_FPTRUNC, K_SPLAT, K_INTTOPTR, K_PTRTOINT, K_SPLATB, K_SPLATD, K_MOVEMASK, K_POPCNT, K_TZCNT, K_LZCNT, K_BSWAP, NCASTS,
        K_SQRT = NCASTS, K_FLOOR, K_CVTTPS, K_CVTDQ, K_BITCAST, K_CEIL, K_TRUNC, K_ROUND, K_ABS, K_SITOFP32, K_FPTOSI32, K_BITF2I, K_BITD2I, K_BITI2F, K_BITI2D,
-       K_SEXT, K_ZEXT32, K_TRUNC32, K_I32TOF32, K_I32TOF64, K_F32TOI32, K_F64TOI32 };
+       K_SEXT, K_ZEXT32, K_TRUNC32, K_I32TOF32, K_I32TOF64, K_F32TOI32, K_F64TOI32, K_SIN, K_COS, K_TAN, K_ASIN, K_ACOS, K_ATAN, K_EXP, K_EXP2, K_LOG, K_LOG2, K_RSQRT };
+static const char *const tr_names[] = {"sin", "cos", "tan", "asin", "acos", "atan", "exp", "exp2", "log", "log2", "pow", "atan2"};
+static const u8 tr_glsl[] = {13, 14, 15, 16, 17, 18, 27, 29, 28, 30, 26, 25};
 INL int isround(u8 k) { return k == K_FLOOR || (k >= K_CEIL && k <= K_ROUND); }
 INL int isfs(u8 t) { return t == TF || t == TF32; }
 enum { KW_NONE, KW_BIN, KW_CMP, KW_CAST, KW_FMA, KW_LOAD, KW_STORE, KW_PTRADD, KW_CALL, KW_SYS, KW_ALLOCA, KW_SIZEOF, KW_FIELD, KW_STR,
@@ -253,6 +255,7 @@ typedef struct {
   const char *spirv_path, *inpath;
   struct SrcFile *files;
   FnRec *kfns;
+  u32 trfn_s[12], trfn_n[12];
   OpE ops[512];
 } G;
 static G g;
@@ -661,6 +664,10 @@ static void op_init(void) {
       op_reg("abs", tname[ft[j]], KW_CAST, K_ABS, ft[j], ft[j]);
     }
     op_reg("ne", "f32x8", KW_BIN, B_VNE, TV8, TV8);
+    for (int j = 0; j < 10; j++) op_reg(tr_names[j], "f32", KW_CAST, (u8)(K_SIN + j), TF32, TF32);
+    op_reg("pow", "f32", KW_BIN, B_POW, TF32, TF32);
+    op_reg("atan2", "f32", KW_BIN, B_ATAN2, TF32, TF32);
+    op_reg("rsqrt", "f32", KW_CAST, K_RSQRT, TF32, TF32);
     op_reg("sitofp", "f32", KW_CAST, K_SITOFP32, TI, TF32);
     op_reg("bitcast", "i64", KW_CAST, K_BITF2I, TF32, TI);
     op_reg("bitcast", "f32", KW_CAST, K_BITI2F, TI, TF32);
@@ -1208,6 +1215,31 @@ static __attribute__((noreturn, noinline)) void op_err(u32 s, u32 e) {
 }
 
 static int kernel_ok(const Ins *x);
+static void tr_call(Ins *x, u32 os, u32 oe) {
+  u32 k = x->op == O_CAST ? (u32)(x->sub - K_SIN) : 10u + (x->sub - B_POW);
+  if (!g.trfn_n[k]) {
+    static char m[160];
+    Bw b = {m, m + 150};
+    bs(&b, "import \"std/math.rig\" (on the CPU this op calls ");
+    bs(&b, tr_names[k]);
+    bs(&b, "_f32)");
+    *b.p = 0;
+    fail("undef_fn", os, oe, m);
+  }
+  FCall fc = {.ns = g.trfn_s[k], .nn = g.trfn_n[k], .nh = fn_hash(src + g.trfn_s[k], g.trfn_n[k]), .ret = TF32, .s = os, .e = oe, .na = (u8)(k < 10 ? 1 : 2)};
+  fc.sig = k < 10 ? TF32 : TF32 | (u64)TF32 << 4;
+  u32 a = x->a, bb = x->b;
+  x->op = O_CALL;
+  x->xa = w->nxargs;
+  xpush(a);
+  if (k >= 10) xpush(bb);
+  x->nx = fc.na;
+  x->a = x->b = NONE;
+  x->sub = 0;
+  x->aux = w->nfc;
+  *PUSH(w->fcalls, w->nfc, w->cfc) = fc;
+  w->eff |= E_CALL;
+}
 static __attribute__((noreturn, noinline)) void kop_fail(u32 s, u32 e) {
   static char m[512];
   Bw b = {m, m + 500};
@@ -1499,6 +1531,7 @@ static void parse_def(void) {
   }
   x->dst = id;
   if (x->op != O_CMP && x->op != O_BIN) x->t = (u8)t;
+  if (UNLIKELY(!w->kernel && ((x->op == O_CAST && x->sub >= K_SIN && x->sub <= K_LOG2) || (x->op == O_BIN && x->sub >= B_POW)))) tr_call(x, os, oe);
   w->vals[id].def = w->nins++;
   if (UNLIKELY(w->kernel) && !kernel_ok(x)) kop_fail(os, oe);
 }
@@ -2993,6 +3026,18 @@ static void emit_ins(Ins *x, u32 next) {
       u8 T = gdst(D);
       vx(x->sub == K_F32TOI32 ? 2 : 3, 1, 0, 0, 0, 0x2C, T, vrm(god(x->a)));
       gdst_end(D, T);
+      break;
+    }
+    case K_RSQRT: {
+      u8 T = D->reg >= 0 ? (u8)D->reg : tmp_vec2();
+      Od A = god(x->a);
+      if (A.k == OD_IMM) { vload_od(T, A, TF32); A.k = OD_REG; A.r = T; }
+      u8 vv = A.k == OD_REG ? A.r : T;
+      if (A.k != OD_REG) vx(0, 1, 0, 0, T, 0x57, T, RR(T));
+      vx(2, 1, 0, 0, vv, 0x51, T, orm(A));
+      vld(VTMP, (Rm){(i32)pool_get(0x3f800000), -1, -1, 1, M_RIP}, TF32);
+      vx(2, 1, 0, 0, VTMP, 0x5E, T, RR(T));
+      if (D->reg < 0) vst(SL(D->off), T, TF32);
       break;
     }
     case K_SITOFP32: {
@@ -4766,6 +4811,10 @@ static int emit_spirv_try(u32 gi) {
         static const u32 iop[] = {128, 130, 132, 135, 138, 199, 197, 198, 196, 194, 195};
         static const u32 bop[] = {0, 0, 0, 0, 0, 167, 166, 165};
         static const u32 fop[] = {129, 131, 133, 136};
+        if (x->sub >= B_POW) {
+          sop(F0, 12, 7); spw(F0, st_f32); spw(F0, d); spw(F0, st_glsl); spw(F0, tr_glsl[10 + x->sub - B_POW]); spw(F0, VOP(x->a)); spw(F0, VOP(x->b));
+          break;
+        }
         if (x->sub == B_MIN || x->sub == B_MAX) {
           sop(F0, 12, 7); spw(F0, sty(x->t)); spw(F0, d); spw(F0, st_glsl); spw(F0, x->sub == B_MIN ? 37 : 40); spw(F0, VOP(x->a)); spw(F0, VOP(x->b));
           break;
@@ -4790,6 +4839,10 @@ static int emit_spirv_try(u32 gi) {
       }
       case O_CAST:
         if (x->sub == K_ZEXT) { sop(F0, 169, 6); spw(F0, st_u64); spw(F0, d); spw(F0, VOP(x->a)); spw(F0, sconst(TI, 1)); spw(F0, sconst(TI, 0)); break; }
+        if (x->sub >= K_SIN) {
+          sop(F0, 12, 6); spw(F0, st_f32); spw(F0, d); spw(F0, st_glsl); spw(F0, x->sub == K_RSQRT ? 32 : tr_glsl[x->sub - K_SIN]); spw(F0, VOP(x->a));
+          break;
+        }
         if (x->sub == K_SQRT || isround(x->sub) || x->sub == K_ABS) {
           u32 gl = x->sub == K_SQRT ? 31 : x->sub == K_FLOOR ? 8 : x->sub == K_CEIL ? 9 : x->sub == K_TRUNC ? 3 : x->sub == K_ROUND ? 2 : 4;
           sop(F0, 12, 6); spw(F0, sty(x->t)); spw(F0, d); spw(F0, st_glsl); spw(F0, gl); spw(F0, VOP(x->a));
@@ -5582,6 +5635,13 @@ int rigc_main(long *sp) {
     scan_any();
   }
   for (u32 i = 0; i < g.nitems; i++) { nsoa += g.items[i].kind == 1; nker += g.items[i].kind == 3; }
+  for (u32 i = 0; i < g.nitems; i++) {
+    if (g.items[i].kind != 0) continue;
+    u32 nn, ns = item_name(i, &nn);
+    if (nn < 7 || nn > 9 || memcmp(src + ns + nn - 4, "_f32", 4)) continue;
+    for (u32 k = 0; k < 12; k++)
+      if (slen(tr_names[k]) == nn - 4 && !memcmp(src + ns, tr_names[k], nn - 4)) { g.trfn_s[k] = ns; g.trfn_n[k] = nn; }
+  }
   g.soa_mask = 15;
   while (g.soa_mask < 2 * nsoa + 2) g.soa_mask = g.soa_mask * 2 + 1;
   g.soas = ra(&w0.meta, sizeof(Soa) * (u64)(nsoa + 1), 8);

@@ -76,7 +76,7 @@ entry:
 - Compares return `bool`; turn it into a number with `zext.i64`. No implicit casts anywhere.
 - `i32` exists (wrapping 32-bit int, native on the GPU: prefer it over i64 in kernels for hashes and counters); convert with `sext.i64` / `zext.i64` / `trunc.i32`. No u8 / i16 scalars: `load8` / `load16.i64` zero-extend.
 - `str "..."` adds no NUL: write `\0` yourself when a syscall wants a C string.
-- Maths: `import "std/math.rig"` for `sin_f32 cos_f32 tan_f32 asin_f32 acos_f32 atan_f32 atan2_f32 exp_f32 exp2_f32 log_f32 log2_f32 pow_f32 fract_f32 clamp_f32 mix_f32 smoothstep_f32` (f32, ~1-2 ulp, callable from CPU code and from `kernel fn`s). There is no f64 math library.
+- Maths: `import "std/math.rig"` for `sin_f32 cos_f32 tan_f32 asin_f32 acos_f32 atan_f32 atan2_f32 exp_f32 exp2_f32 log_f32 log2_f32 pow_f32 fract_f32 clamp_f32 mix_f32 smoothstep_f32` (f32, ~1-2 ulp, callable from CPU code and from `kernel fn`s). There is no f64 math library. In kernels prefer the op words `sin.f32 %x` ... `pow.f32 %x, %y` (fast GPU hardware; on the CPU they call the std/math.rig fn, so import it): ~1e-6 apart from the std versions.
 - `alloca` is static per instruction (same address on every loop iteration), not a fresh allocation.
 - `load` / `store.f32x8` (and int vectors) need 32B alignment; use `loadu` / `storeu` otherwise. No vector literals: use `splat`.
 - Limits: 6 int/ptr args, 8 float/vector args, 16 block params / edge args.

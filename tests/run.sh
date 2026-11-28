@@ -239,7 +239,7 @@ err effect_violation
 err effect_violation_pure effect_violation
 err unknown_effect
 
-GPU_E2E="e2e_calls e2e_vram stencil e2e_fpops e2e_math e2e_cfg e2e_i32"
+GPU_E2E="e2e_calls e2e_vram stencil e2e_fpops e2e_math e2e_cfg e2e_i32 e2e_trans"
 for k in kernels e2e $GPU_E2E; do
   if $R "tests/gpu/$k.rig" -o "$T/gpu_$k" --spirv "$T/$k.spv" 2>"$T/$k.err" && [ "$(head -c 4 "$T/$k.spv" | od -An -tx1 | tr -d ' ')" = "03022307" ]; then ok "spirv:$k:magic"
   else bad "spirv:$k:magic" "$(head -3 "$T/$k.err")"; fi
@@ -275,6 +275,7 @@ echo "$out" | grep -q '"line":3,"expected":"kernel-legal op (fn spl is called fr
 err kernel_recursion
 err call_kernel_in_kernel call_sig
 err undef_fn_kernel undef_fn
+err undef_fn_math undef_fn
 err kernel_only_helper kernel_only
 err call_sig_kernel_helper call_sig
 err kernel_sig

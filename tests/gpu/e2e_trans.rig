@@ -1,0 +1,181 @@
+import "std/gpu.rig"
+import "std/math.rig"
+import "std/fmt.rig"
+
+fn trin(%k: i64, %i: i64, %n: i64) -> f32 {
+entry:
+  %fi: f32 = sitofp.f32 %i
+  %nm: i64 = sub.i64 %n, 1:i64
+  %fn: f32 = sitofp.f32 %nm
+  %u: f32 = div.f32 %fi, %fn
+  %trig: f32 = fma.f32 %u, 6.2831854820251465:f32, -3.1415927410125732:f32
+  %tanx: f32 = fma.f32 %u, 2.8:f32, -1.4:f32
+  %unit: f32 = fma.f32 %u, 2.0:f32, -1.0:f32
+  %wide: f32 = fma.f32 %u, 40.0:f32, -20.0:f32
+  %ten: f32 = fma.f32 %u, 20.0:f32, -10.0:f32
+  %lg: f32 = fma.f32 %u, 9.2:f32, -4.6:f32
+  %pos: f32 = call exp_f32(%lg)
+  %c0: bool = eq.i64 %k, 2:i64
+  %c1: bool = le.i64 %k, 1:i64
+  %c3: bool = le.i64 %k, 4:i64
+  %c5: bool = eq.i64 %k, 5:i64
+  %c6: bool = eq.i64 %k, 6:i64
+  %c7: bool = le.i64 %k, 8:i64
+  %s7: f32 = select.f32 %c7, %ten, %pos
+  %s6: f32 = select.f32 %c6, %trig, %s7
+  %s5: f32 = select.f32 %c5, %wide, %s6
+  %s3: f32 = select.f32 %c3, %unit, %s5
+  %s0: f32 = select.f32 %c0, %tanx, %s3
+  %s1: f32 = select.f32 %c1, %trig, %s0
+  ret %s1
+}
+
+fn trop(%k: i64, %x: f32, %y: f32) -> f32 {
+entry:
+  %v0: f32 = sin.f32 %x
+  %v1: f32 = cos.f32 %x
+  %v2: f32 = tan.f32 %x
+  %v3: f32 = asin.f32 %x
+  %v4: f32 = acos.f32 %x
+  %v5: f32 = atan.f32 %x
+  %cy: f32 = fma.f32 %y, 0.9:f32, 0.05:f32
+  %v6: f32 = atan2.f32 %x, %cy
+  %v7: f32 = exp.f32 %x
+  %v8: f32 = exp2.f32 %x
+  %v9: f32 = log.f32 %x
+  %v10: f32 = log2.f32 %x
+  %py: f32 = mul.f32 %y, 0.3:f32
+  %v11: f32 = pow.f32 %x, %py
+  %v12: f32 = rsqrt.f32 %x
+  %r0: f32 = bitcast.f32 0:i64
+  %e0: bool = eq.i64 %k, 0:i64
+  %e1: bool = eq.i64 %k, 1:i64
+  %e2: bool = eq.i64 %k, 2:i64
+  %e3: bool = eq.i64 %k, 3:i64
+  %e4: bool = eq.i64 %k, 4:i64
+  %e5: bool = eq.i64 %k, 5:i64
+  %e6: bool = eq.i64 %k, 6:i64
+  %e7: bool = eq.i64 %k, 7:i64
+  %e8: bool = eq.i64 %k, 8:i64
+  %e9: bool = eq.i64 %k, 9:i64
+  %e10: bool = eq.i64 %k, 10:i64
+  %e11: bool = eq.i64 %k, 11:i64
+  %e12: bool = eq.i64 %k, 12:i64
+  %r1: f32 = select.f32 %e0, %v0, %r0
+  %r2: f32 = select.f32 %e1, %v1, %r1
+  %r3: f32 = select.f32 %e2, %v2, %r2
+  %r4: f32 = select.f32 %e3, %v3, %r3
+  %r5: f32 = select.f32 %e4, %v4, %r4
+  %r6: f32 = select.f32 %e5, %v5, %r5
+  %r7: f32 = select.f32 %e6, %v6, %r6
+  %r8: f32 = select.f32 %e7, %v7, %r7
+  %r9: f32 = select.f32 %e8, %v8, %r8
+  %r10: f32 = select.f32 %e9, %v9, %r9
+  %r11: f32 = select.f32 %e10, %v10, %r10
+  %r12: f32 = select.f32 %e11, %v11, %r11
+  %r13: f32 = select.f32 %e12, %v12, %r12
+  ret %r13
+}
+
+kernel fn trk(%out: ptr, %n: i64) -> void {
+entry:
+  %g: i64 = global_id 0:i64
+  %tot: i64 = mul.i64 %n, 13:i64
+  %in: bool = lt.i64 %g, %tot
+  br %in, body, done
+body:
+  %k: i64 = div.i64 %g, %n
+  %i: i64 = rem.i64 %g, %n
+  %x: f32 = call trin(%k, %i, %n)
+  %j: i64 = sub.i64 %n, %i
+  %j1: i64 = sub.i64 %j, 1:i64
+  %y: f32 = call trin(3:i64, %j1, %n)
+  %r: f32 = call trop(%k, %x, %y)
+  %o: i64 = mul.i64 %g, 4:i64
+  %p: ptr = ptradd.ptr %out, %o
+  store.f32 %p, %r
+  br done
+done:
+  ret
+}
+
+fn main() -> i64 {
+entry:
+  %helper: ptr = str "build/rigvk\0"
+  %g: ptr = call gpu_open(%helper, 1048576:i64, 0:i64)
+  %null: bool = eq.ptr %g, 0:ptr
+  br %null, e10, loaded
+loaded:
+  %mod: ptr = spirv_module
+  %lr: i64 = call gpu_load(%g, %mod)
+  %heap: ptr = call gpu_heap(%g)
+  %pc: ptr = call gpu_pc(%g)
+  %dx: ptr = call gpu_addr(%g, %heap)
+  store.ptr %pc, %dx
+  %pc1: ptr = ptradd.ptr %pc, 8:i64
+  store.i64 %pc1, 4096:i64
+  %name: ptr = str "trk\0"
+  %st: i64 = call gpu_dispatch(%g, %name, 832:i64, 1:i64, 1:i64)
+  %stok: bool = eq.i64 %st, 0:i64
+  br %stok, rep, e11
+rep:
+  %w: ptr = call w_new(2:i64, 65536:i64)
+  %hd: ptr = str "{\"gpu_native_vs_std_math_max_err\":["
+  call w_bytes(%w, %hd, 35:i64)
+  br per(0:i64, 0.0:f64)
+per(%k: i64, %worst: f64):
+  %pm: bool = lt.i64 %k, 13:i64
+  br %pm, scan(%k, 0:i64, 0.0:f64, %worst), fin(%worst)
+scan(%sk: i64, %i: i64, %mx: f64, %ws: f64):
+  %x: f32 = call trin(%sk, %i, 4096:i64)
+  %j: i64 = sub.i64 4095:i64, %i
+  %y: f32 = call trin(3:i64, %j, 4096:i64)
+  %cr: f32 = call trop(%sk, %x, %y)
+  %base: i64 = mul.i64 %sk, 4096:i64
+  %ix: i64 = add.i64 %base, %i
+  %o: i64 = mul.i64 %ix, 4:i64
+  %p: ptr = ptradd.ptr %heap, %o
+  %gr: f32 = load.f32 %p
+  %c64: f64 = fpext.f64 %cr
+  %g64: f64 = fpext.f64 %gr
+  %d: f64 = sub.f64 %g64, %c64
+  %neg: f64 = sub.f64 0.0:f64, %d
+  %dl: bool = lt.f64 %d, 0.0:f64
+  %ad: f64 = select.f64 %dl, %neg, %d
+  %nc: f64 = sub.f64 0.0:f64, %c64
+  %cl: bool = lt.f64 %c64, 0.0:f64
+  %ac: f64 = select.f64 %cl, %nc, %c64
+  %sc: f64 = max.f64 %ac, 1.0:f64
+  %e: f64 = div.f64 %ad, %sc
+  %gt: bool = gt.f64 %e, %mx
+  %mx2: f64 = select.f64 %gt, %e, %mx
+  %i2: i64 = add.i64 %i, 1:i64
+  %im: bool = lt.i64 %i2, 4096:i64
+  br %im, scan(%sk, %i2, %mx2, %ws), emit(%sk, %mx2, %ws)
+emit(%ek: i64, %em: f64, %ew: f64):
+  %first: bool = eq.i64 %ek, 0:i64
+  %sep: i64 = select.i64 %first, 32:i64, 44:i64
+  call w_char(%w, %sep)
+  %em9: f64 = mul.f64 %em, 1000000000.0:f64
+  call w_f64(%w, %em9, 0:i64)
+  %gtw: bool = gt.f64 %em, %ew
+  %nw: f64 = select.f64 %gtw, %em, %ew
+  %k2: i64 = add.i64 %ek, 1:i64
+  br per(%k2, %nw)
+fin(%fw: f64):
+  %tl: ptr = str "],\"unit\":\"1e-9 rel-or-abs\"}\n"
+  call w_bytes(%w, %tl, 28:i64)
+  %fl: i64 = call w_flush(%w)
+  call gpu_close(%g)
+  %okw: bool = le.f64 %fw, 0.001:f64
+  br %okw, good, e12
+good:
+  ret 0:i64
+e10:
+  ret 10:i64
+e11:
+  call gpu_close(%g)
+  ret 11:i64
+e12:
+  ret 12:i64
+}

@@ -1,0 +1,97 @@
+import "std/fmt.rig"
+import "std/math.rig"
+
+fn same(%a: f32, %b: f32) -> i64 {
+entry:
+  %ab: i64 = bitcast.i64 %a
+  %bb: i64 = bitcast.i64 %b
+  %e: bool = eq.i64 %ab, %bb
+  %r: i64 = select.i64 %e, 0:i64, 1:i64
+  ret %r
+}
+
+fn check(%x: f32, %y: f32) -> i64 {
+entry:
+  %a0: f32 = sin.f32 %x
+  %b0: f32 = call sin_f32(%x)
+  %d0: i64 = call same(%a0, %b0)
+  %a1: f32 = cos.f32 %x
+  %b1: f32 = call cos_f32(%x)
+  %d1: i64 = call same(%a1, %b1)
+  %a2: f32 = tan.f32 %x
+  %b2: f32 = call tan_f32(%x)
+  %d2: i64 = call same(%a2, %b2)
+  %a3: f32 = asin.f32 %y
+  %b3: f32 = call asin_f32(%y)
+  %d3: i64 = call same(%a3, %b3)
+  %a4: f32 = acos.f32 %y
+  %b4: f32 = call acos_f32(%y)
+  %d4: i64 = call same(%a4, %b4)
+  %a5: f32 = atan.f32 %x
+  %b5: f32 = call atan_f32(%x)
+  %d5: i64 = call same(%a5, %b5)
+  %a6: f32 = atan2.f32 %x, %y
+  %b6: f32 = call atan2_f32(%x, %y)
+  %d6: i64 = call same(%a6, %b6)
+  %a7: f32 = exp.f32 %x
+  %b7: f32 = call exp_f32(%x)
+  %d7: i64 = call same(%a7, %b7)
+  %a8: f32 = exp2.f32 %x
+  %b8: f32 = call exp2_f32(%x)
+  %d8: i64 = call same(%a8, %b8)
+  %a9: f32 = log.f32 %x
+  %b9: f32 = call log_f32(%x)
+  %d9: i64 = call same(%a9, %b9)
+  %a10: f32 = log2.f32 %x
+  %b10: f32 = call log2_f32(%x)
+  %d10: i64 = call same(%a10, %b10)
+  %a11: f32 = pow.f32 %x, %y
+  %b11: f32 = call pow_f32(%x, %y)
+  %d11: i64 = call same(%a11, %b11)
+  %s1: i64 = add.i64 %d0, %d1
+  %s2: i64 = add.i64 %s1, %d2
+  %s3: i64 = add.i64 %s2, %d3
+  %s4: i64 = add.i64 %s3, %d4
+  %s5: i64 = add.i64 %s4, %d5
+  %s6: i64 = add.i64 %s5, %d6
+  %s7: i64 = add.i64 %s6, %d7
+  %s8: i64 = add.i64 %s7, %d8
+  %s9: i64 = add.i64 %s8, %d9
+  %s10: i64 = add.i64 %s9, %d10
+  %s11: i64 = add.i64 %s10, %d11
+  ret %s11
+}
+
+fn rs(%w: ptr, %x: f32) -> void {
+entry:
+  %r: f32 = rsqrt.f32 %x
+  %b: i64 = bitcast.i64 %r
+  call w_u64_hex(%w, %b)
+  call w_char(%w, 10:i64)
+  ret
+}
+
+fn main() -> i64 {
+entry:
+  br loop(0:i64, 0:i64)
+loop(%i: i64, %bad: i64):
+  %fi: f32 = sitofp.f32 %i
+  %x: f32 = fma.f32 %fi, 0.37:f32, -18.5:f32
+  %ym: f32 = mul.f32 %fi, 0.0199:f32
+  %y: f32 = sub.f32 %ym, 0.99:f32
+  %c: i64 = call check(%x, %y)
+  %bad2: i64 = add.i64 %bad, %c
+  %i2: i64 = add.i64 %i, 1:i64
+  %more: bool = lt.i64 %i2, 100:i64
+  br %more, loop(%i2, %bad2), done(%bad2)
+done(%nb: i64):
+  %w: ptr = call w_new(1:i64, 4096:i64)
+  call rs(%w, 4.0:f32)
+  call rs(%w, 2.0:f32)
+  call rs(%w, 0.01:f32)
+  call rs(%w, 12345.678:f32)
+  call rs(%w, 0.0:f32)
+  call rs(%w, inf:f32)
+  %f: i64 = call w_flush(%w)
+  ret %nb
+}

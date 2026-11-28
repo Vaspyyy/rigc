@@ -87,6 +87,11 @@ std shm ""
 std thread "$(python3 -c 'import os; print(len(os.sched_getaffinity(0)))')"
 std sort ""
 std math_special "$(cat tests/std/math_special.want)"
+std math_ops "$(printf '3f000000\n3f3504f3\n41200000\n3c1374bd\n7f800000\n0')"
+d=$(dis "$T/std_math_ops")
+for want in 'vsqrtss +xmm[0-9]+,xmm[0-9]+,xmm[0-9]+' 'vmovss +xmm15,DWORD PTR \[rip\+0x' 'vdivss +xmm[0-9]+,xmm15,xmm[0-9]+'; do
+  echo "$d" | grep -qE "$want" && ok "std:math_ops:op:$want" || bad "std:math_ops:op:$want" missing
+done
 for cfg in base r0 t3; do
   case $cfg in base) flags="" ;; r0) flags="--regs 0" ;; t3) flags="--threads 3 --chunk 1" ;; esac
   if $R tests/std/math.rig -o "$T/std_math_$cfg" $flags 2>"$T/std_math.err"; then
