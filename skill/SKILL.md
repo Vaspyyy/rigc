@@ -1,0 +1,86 @@
+---
+name: rigc
+description: How to learn and write rig, the typed-SSA language compiled by rigc (`.rig` files, `rigc file.rig -o out`, `import "std/..."`). Use before writing, reading or debugging any `.rig` code in any repo (yozora and other rig apps), or when asked how rig or rigc works. Gives the reading order through the language reference, tests, std and examples, a verified starter program, the compile-and-check loop and the mistakes newcomers make.
+---
+
+# Learning rig
+
+rig is typed SSA source (no infix, no inference, no implicit casts, strict layout). rigc compiles it to a static no-libc x86-64 ELF. There is no tutorial: the reference is written for LLMs and lives in the rigc repo. Do not guess syntax from other languages. Read first, then write.
+
+- Repo: `~/Projekte/rigc` (github.com/Vaspyyy/rigc). Compiler: `~/Projekte/rigc/build/rigc` (run `make` there if missing).
+- `import "std/x.rig"` resolves to `<dir of rigc binary>/../std/x.rig`; other imports are relative to the importing file.
+- Source of truth: `~/Projekte/rigc/CLAUDE.md`. This skill only points into it; when they disagree, CLAUDE.md wins.
+
+## Reading order
+
+Paths are relative to `~/Projekte/rigc`.
+
+1. `CLAUDE.md` (`glint -A CLAUDE.md` lists its sections with line numbers). Read these sections fully: "Language", "Canonical layout", "Grammar as implemented" plus the bullets under it (semantics of every op), "Hints", "Commands". For the std API read slice 5e under "Vertical slices" (signatures and memory layouts). Read the "Custom ABI" bullet under "Compiler architecture" only for perf work. Skip the rest of the compiler internals (pipeline, cache, threads) unless you change rigc itself.
+2. `tests/rig/*.rig`: tiny programs, one feature each. Start with `hello`, `fib`, `loop`, `calls`, `memops`, `contracts`, `vecint`, `threads`. Their expected exit code and the opcodes they must emit are in `tests/run.sh` (`seek fib tests/run.sh`).
+3. `tests/err/<code>*.rig`: the smallest program that triggers each error code. When rigc rejects your code, open the file named after its `err` value (`ls tests/err | grep <code>`).
+4. Real code: `std/*.rig` (idiomatic loops, SIMD, syscalls, memory layouts), `tests/std/*.rig` (std calls in use), then `examples/seek.rig` (thread pool, directory walk), `examples/life.rig` (u8x32 SIMD, raw terminal), `examples/pulse.rig` (/proc parsing, JSON output).
+5. To see how a feature is used: `seek atomic_cas std examples tests`.
+
+## Starter (compiles and prints `sum=5050`)
+
+```
+import "std/fmt.rig"
+
+fn sum_to(%n: i64) -> i64
+  effects [pure]
+  require {
+    %nn: bool = ge.i64 %n, 0:i64
+    check %nn
+  }
+{
+entry:
+  br loop(1:i64, 0:i64)
+loop(%i: i64, %acc: i64):
+  %acc2: i64 = add.i64 %acc, %i
+  %i2: i64 = add.i64 %i, 1:i64
+  %more: bool = le.i64 %i2, %n
+  br %more, loop(%i2, %acc2), done(%acc2)
+done(%r: i64):
+  ret %r
+}
+
+fn main() -> i64 {
+entry:
+  %w: ptr = call w_new(1:i64, 4096:i64)
+  %s: i64 = call sum_to(100:i64)
+  %label: ptr = str "sum="
+  call w_bytes(%w, %label, 4:i64)
+  call w_i64(%w, %s)
+  call w_char(%w, 10:i64)
+  %f: i64 = call w_flush(%w)
+  ret 0:i64
+}
+```
+
+## Compile and check loop
+
+- Build and run: `~/Projekte/rigc/build/rigc app.rig -o app && ./app; echo $?` (`main`'s return value is the exit code).
+- Errors are one JSON line on stderr, e.g. `{"err":"undef_value","file":"a.rig","span":[65,67],"line":4,"expected":"%value defined earlier in this fn","got":"%y"}`. Fix by `expected` vs `got`, then compare with `tests/err/<err>.rig`.
+- `--map`: one JSON line with every fn (address, size, declared `effects`, inferred `does`). Writes no binary.
+- Disassembly: the ELF has no sections, so plain `objdump -d` prints nothing. Use `objdump -D -b binary -m i386:x86-64 -M intel --start-address=128 app` (file offset 128 = address 0x400080; match fns via `--map` addresses).
+- `--profile-json` runs the binary under perf counters; `--time` prints compile phase timings.
+
+## Mistakes newcomers make
+
+- Every value and literal carries a type: `1:i64`, `0:ptr`, `1:bool`, `1.5:f64`. Ops carry it too: `add.i64`, `fma.f32x8`.
+- `,` and `:` attach to the word before and need a space after: `%a, 2:i64`. `1:i64,2:i64` is one word -> `bad_literal`.
+- `fn` / `soa` / `import` / `kernel fn` at column 0; block labels at column 0 inside a fn; instructions indented.
+- There is no comment syntax (`;` and `#` are errors). Express intent with `require` / `ensure` contracts and clear value names.
+- No `if` / `while`: blocks with params plus `br`. Loop-carried values are block params; a value used in another block must dominate it, else pass it as a block arg (`use_not_dominated`).
+- Compares return `bool`; turn it into a number with `zext.i64`. No implicit casts anywhere.
+- No i32 / u8 scalar types: `load8` / `load16` / `load32.i64` zero-extend; for signed, `shl 32` then `sar 32`.
+- `str "..."` adds no NUL: write `\0` yourself when a syscall wants a C string.
+- `alloca` is static per instruction (same address on every loop iteration), not a fresh allocation.
+- `load` / `store.f32x8` (and int vectors) need 32B alignment; use `loadu` / `storeu` otherwise. No vector literals: use `splat`.
+- Limits: 6 int/ptr args, 8 float/vector args, 16 block params / edge args.
+- `icall` does not check the signature. Clause (`require` / `ensure`) value names share the fn's namespace.
+- Returning from `main` exits the process and kills every thread.
+
+## When rig lacks something
+
+rig is young; missing pieces are listed as "Debt" under the slices in CLAUDE.md (for example f64x4, vector shifts, scalar i32). If your app needs one, add it to rigc itself, with the oracle test its Rule 0 requires, pushed to rigc main, instead of a slow workaround. That is how `bswap.i64` arrived for yozora's MKV parser.

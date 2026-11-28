@@ -212,6 +212,7 @@ CAST     = sitofp.f64(i64) fptosi.i64(f64) zext.i64(bool) fpext.f64(f32) fptrunc
 - `--profile-json` -> compile, run the binary under perf counters, print one JSON line to stdout
 - Test-only: `--regs N` (shrink both register pools), `--no-relax`, `--no-shrink`, `--lits` (file of `literal:type` lines -> hex bits)
 - Tests: `tests/rig/*.rig` (run + exit code + objdump opcodes), `tests/err/*.rig` (must fail with the given code). Wire new ones into `tests/run.sh`.
+- `skill/SKILL.md` = the global `rigc` skill (symlinked as `~/.claude/skills/rigc`): tells agents in other repos how to learn rig (reading order, starter, gotchas). Keep its section names, paths and gotchas in sync with this file.
 
 ## Git
 - Commit and push directly to `main`.
