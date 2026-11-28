@@ -1,0 +1,99 @@
+import "std/fmt.rig"
+import "lib/data_lib.rig"
+
+const K: f64 = mul.f64 1.25:f64, 2.0:f64
+
+data PRIMS: f32 [
+  1.5, -2.25, 0.0, -0.0,
+  3:i32, 0x3f800000:i32, -1:i32,
+  1e-45, 3.4028235e38, inf, -inf,
+  0.30000001192092896, 16777217
+]
+
+data BYTES: u8 [ 0, 1, 127, 128, 255, 0x10, 0xff ]
+
+data D64: f64 [ 1.0e300, $K, 7:i64, -0.0, 5e-324, 0.1, 2.5:f32, 9:u8 ]
+
+data NONE: i32 [ ]
+
+fn fnv(%p: ptr, %n: i64, %h0: i64) -> i64 {
+entry:
+  %z: bool = eq.i64 %n, 0:i64
+  br %z, out(%h0), l(0:i64, %h0)
+l(%i: i64, %h: i64):
+  %q: ptr = ptradd.ptr %p, %i
+  %b: i64 = load8.i64 %q
+  %x: i64 = xor.i64 %h, %b
+  %h2: i64 = mul.i64 %x, 1099511628211:i64
+  %i2: i64 = add.i64 %i, 1:i64
+  %m: bool = lt.i64 %i2, %n
+  br %m, l(%i2, %h2), out(%h2)
+out(%r: i64):
+  ret %r
+}
+
+fn prims_addr() -> ptr @inline {
+entry:
+  %p: ptr = data PRIMS
+  ret %p
+}
+
+fn show(%w: ptr, %v: i64) -> void {
+entry:
+  call w_i64(%w, %v)
+  call w_char(%w, 32:i64)
+  ret
+}
+
+fn main() -> i64 {
+entry:
+  %w: ptr = call w_new(1:i64, 4096:i64)
+  %p: ptr = data PRIMS
+  %b: ptr = data BYTES
+  %d: ptr = data D64
+  %e: ptr = data NONE
+  %l: ptr = data LIBTAB
+  %np: i64 = sizeof PRIMS
+  %nb: i64 = sizeof BYTES
+  %nd: i64 = sizeof D64
+  %ne: i64 = sizeof NONE
+  %nl: i64 = sizeof LIBTAB
+  call show(%w, %np)
+  call show(%w, %nb)
+  call show(%w, %nd)
+  call show(%w, %ne)
+  call show(%w, %nl)
+  %h1: i64 = call fnv(%p, %np, 1469598103934665603:i64)
+  %h2: i64 = call fnv(%b, %nb, %h1)
+  %h3: i64 = call fnv(%d, %nd, %h2)
+  %h4: i64 = call fnv(%l, %nl, %h3)
+  call w_u64_hex(%w, %h4)
+  call w_char(%w, 32:i64)
+  %p16: ptr = ptradd.ptr %p, 16:i64
+  %i3: i64 = load32.i64 %p16
+  call show(%w, %i3)
+  %d8: ptr = ptradd.ptr %d, 8:i64
+  %k: f64 = load.f64 %d8
+  call w_f64(%w, %k, 2:i64)
+  call w_char(%w, 32:i64)
+  %lv: i64 = load.i64 %l
+  call show(%w, %lv)
+  %pi: i64 = ptrtoint.i64 %p
+  %bi: i64 = ptrtoint.i64 %b
+  %di: i64 = ptrtoint.i64 %d
+  %li: i64 = ptrtoint.i64 %l
+  %o1: i64 = or.i64 %pi, %bi
+  %o2: i64 = or.i64 %o1, %di
+  %o3: i64 = or.i64 %o2, %li
+  %al: i64 = and.i64 %o3, 63:i64
+  call show(%w, %al)
+  %p2: ptr = call prims_addr()
+  %same: bool = eq.ptr %p, %p2
+  %s: i64 = zext.i64 %same
+  call w_i64(%w, %s)
+  call w_char(%w, 10:i64)
+  %f: i64 = call w_flush(%w)
+  %en: bool = ne.ptr %e, 0:ptr
+  %r: i64 = select.i64 %en, 0:i64, 9:i64
+  ret %r
+}

@@ -1,0 +1,6 @@
+soa A[4] { x: f32 }
+data A: i32 [ 1 ]
+fn main() -> i64 {
+entry:
+  ret 0:i64
+}

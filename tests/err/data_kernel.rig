@@ -1,0 +1,10 @@
+data A: i32 [ 1 ]
+kernel fn k(%o: ptr) -> void {
+entry:
+  %p: ptr = data A
+  ret
+}
+fn main() -> i64 {
+entry:
+  ret 0:i64
+}

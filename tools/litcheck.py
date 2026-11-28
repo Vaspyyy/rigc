@@ -38,6 +38,21 @@ def main():
         if r.random() < 0.6: m += "e" + str(r.randint(-340, 320) if r.random() < 0.5 else r.randint(-40, 40))
         if r.random() < 0.2: m = "-" + m
         cases.append(m + ":" + r.choice(["f64", "f32"]))
+    for _ in range(n // 2):
+        if r.random() < 0.5:
+            b = r.randrange(0x322BCC77, 0x4CBEBC20) if r.random() < 0.5 else r.randrange(0x00800000, 0x7F7FFFFF)
+            lo, hi = (Fraction(struct.unpack("<f", struct.pack("<I", k))[0]) for k in (b, b + 1))
+            t = "f32"
+        else:
+            b = r.randrange(0x3E45798EE2308C3A, 0x4197D78400000000) if r.random() < 0.5 else r.randrange(0x0010000000000000, 0x7FEFFFFFFFFFFFFF)
+            lo, hi = (Fraction(struct.unpack("<d", struct.pack("<Q", k))[0]) for k in (b, b + 1))
+            t = "f64"
+        mid = (lo + hi) / 2 + (hi - lo) * Fraction(r.choice([0, 0, 1, -1, 3, -3]), 10 ** r.randint(3, 12))
+        nd = r.randint(9, 19)
+        e = mid.numerator.bit_length() - mid.denominator.bit_length()
+        k = nd - 1 - int(e * 0.30103)
+        q = round(mid * Fraction(10) ** k) if k >= 0 else round(mid / Fraction(10) ** -k)
+        cases.append("%de%d:%s" % (q, -k, t))
     for _ in range(n // 10):
         v = r.choice([r.getrandbits(64), r.randint(0, 99999), 2 ** 63, 2 ** 64 - 1])
         cases.append((hex(v) if r.random() < 0.3 else str(v)) + ":i64")

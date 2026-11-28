@@ -115,7 +115,7 @@ static const u8 tr_glsl[] = {13, 14, 15, 16, 17, 18, 27, 29, 28, 30, 26, 25};
 INL int isround(u8 k) { return k == K_FLOOR || (k >= K_CEIL && k <= K_ROUND); }
 INL int isfs(u8 t) { return t == TF || t == TF32; }
 enum { KW_NONE, KW_BIN, KW_CMP, KW_CAST, KW_FMA, KW_LOAD, KW_STORE, KW_PTRADD, KW_CALL, KW_SYS, KW_ALLOCA, KW_SIZEOF, KW_FIELD, KW_STR,
-       KW_BR, KW_BRP, KW_RET, KW_ICALL, KW_SPAWN, KW_FNADDR, KW_ATOM, KW_ASTORE, KW_FENCE, KW_GID, KW_SPVMOD, KW_SEL, KW_VLANE, KW_LDS, KW_LDSST, KW_BARRIER, KW_TEX, KW_TEXST, KW_CPUD, KW_CHECK };
+       KW_BR, KW_BRP, KW_RET, KW_ICALL, KW_SPAWN, KW_FNADDR, KW_ATOM, KW_ASTORE, KW_FENCE, KW_GID, KW_SPVMOD, KW_SEL, KW_VLANE, KW_LDS, KW_LDSST, KW_BARRIER, KW_TEX, KW_TEXST, KW_CPUD, KW_CHECK, KW_DATA };
 enum { F_FUSE = 1, F_MEM = 2, F_RMW = 4, F_UNAL = 8, F_UNS = 16 };
 enum { VF_CONST = 1, VF_REDUCE = 2, VF_UNDEF = 4 };
 enum { BF_CONT = 1, BF_JOIN = 2 };
@@ -141,6 +141,9 @@ typedef struct { u32 ns, nn; u64 nh, sig; u32 off, size, cr0, ncr, sr0, nsr, chu
 typedef struct { u32 ns, nn; u32 cap; u8 nf, ft[MAXP]; u32 fs[MAXP], fn[MAXP]; u64 foff[MAXP], fbytes[MAXP], size; } Soa;
 typedef struct { u32 s, e, t; u8 kind, inl, cpu, gcr; } Item;
 typedef struct { u32 ns, nn, ts, te, nv, vs[3], ve[3]; u8 t, st; u64 bits; } Cst;
+typedef struct { u32 ns, nn; u8 t; u64 n, off; u8 *p; } Dat;
+typedef struct { u32 *t0, *t1, *tend; u8 *out; u32 dt, bad; } DSl;
+enum { JOB_SCAN = 1, JOB_COMPILE = 2, JOB_DATA = 3 };
 typedef struct {
   u32 ns, nn;
   u64 nh, sig;
@@ -271,6 +274,11 @@ typedef struct {
   OpE ops[1024];
   Cst *csts;
   u32 *cst_ht, cst_mask, ncst;
+  Dat *dats;
+  u32 *dat_ht, dat_mask, ndat;
+  DSl *dsl;
+  u32 ndsl, dsl_cap;
+  volatile u32 dsl_next, dsl_done;
   u64 *kmeta;
   u32 kdisp_s, kdisp_n, kbar_s, kbar_n, gc_n;
 } G;
@@ -535,6 +543,34 @@ static int pfloat(const u8 *p, u32 n, int f32, u64 *out) {
       return 1;
     }
   }
+  if (nd <= 19 && e10 >= -27 && e10 <= 27) {
+    static const long double p10l[28] = {1e0L, 1e1L, 1e2L, 1e3L, 1e4L, 1e5L, 1e6L, 1e7L, 1e8L, 1e9L, 1e10L, 1e11L, 1e12L, 1e13L,
+                                         1e14L, 1e15L, 1e16L, 1e17L, 1e18L, 1e19L, 1e20L, 1e21L, 1e22L, 1e23L, 1e24L, 1e25L, 1e26L, 1e27L};
+    u64 m = 0;
+    for (u32 k = 0; k < nd; k++) m = m * 10 + dig[k];
+    long double x = (long double)m;
+    x = e10 < 0 ? x / p10l[-e10] : x * p10l[e10];
+    u64 xm;
+    u16 xe;
+    __builtin_memcpy(&xm, &x, 8);
+    __builtin_memcpy(&xe, (const u8 *)&x + 8, 2);
+    i32 ex = (i32)(xe & 0x7FFF) - 16383;
+    u64 low = f32 ? xm & ((1ull << 40) - 1) : xm & 0x7FF, half = f32 ? 1ull << 39 : 0x400;
+    if ((xm >> 63) && low != half && ex >= (f32 ? -126 : -1022) && ex <= (f32 ? 127 : 1023)) {
+      if (f32) {
+        float f = (float)x;
+        u32 b;
+        __builtin_memcpy(&b, &f, 4);
+        *out = b | sign;
+      } else {
+        double d = (double)x;
+        u64 b;
+        __builtin_memcpy(&b, &d, 8);
+        *out = b | sign;
+      }
+      return 1;
+    }
+  }
   i32 mag = (i32)nd + e10;
   if (mag > 310) { *out = sign | inf; return 1; }
   if (mag < -345) { *out = sign; return 1; }
@@ -794,6 +830,7 @@ static void op_init(void) {
   op_reg("sizeof", 0, KW_SIZEOF, 0, 0, TI);
   op_reg("field", 0, KW_FIELD, 0, 0, TP);
   op_reg("str", 0, KW_STR, 0, 0, TP);
+  op_reg("data", 0, KW_DATA, 0, 0, TP);
   op_reg("br", 0, KW_BR, 0, 0, 0);
   op_reg("br.prob", 0, KW_BRP, 0, 0, 0);
   op_reg("ret", 0, KW_RET, 0, 0, 0);
@@ -1060,6 +1097,161 @@ static Cst *cst_find(const u8 *p, u32 n) {
     Cst *c = &g.csts[i - 1];
     if (c->nn == n && !memcmp(src + c->ns, p, n)) return c;
   }
+}
+static Dat *dat_find(const u8 *p, u32 n) {
+  if (!g.ndat) return 0;
+  K16 k = keyn(p, n);
+  for (u32 h = (u32)hk(k.a, k.b) & g.dat_mask;; h = (h + 1) & g.dat_mask) {
+    u32 i = g.dat_ht[h];
+    if (!i) return 0;
+    Dat *d = &g.dats[i - 1];
+    if (d->nn == n && !memcmp(src + d->ns, p, n)) return d;
+  }
+}
+enum { DU8 = 200 };
+static u32 dat_tsize(u32 t) { return t == DU8 ? 1 : t == TI || t == TF ? 8 : 4; }
+static void cst_resolve(Cst *c);
+static u32 dat_esize(u32 s, u32 e, u32 dt) {
+  if (src[s] == '$') {
+    Cst *d = cst_find(src + s + 1, e - s - 1);
+    if (!d) fail("undef_const", s, e, "const declared with const NAME: TYPE = ...");
+    cst_resolve(d);
+    if (d->t != TI && d->t != TI32 && d->t != TF && d->t != TF32) fail("type_mismatch", s, e, "data element i64|i32|f64|f32|u8");
+    return dat_tsize(d->t);
+  }
+  if (e - s >= 4 && src[e - 3] == ':' && src[e - 2] == 'u' && src[e - 1] == '8') return 1;
+  u32 q = e - s >= 5 && src[e - 4] == ':' ? e - 4 : e - s >= 4 && src[e - 3] == ':' ? e - 3 : 0;
+  if (!q)
+    for (u32 c = s; c < e; c++) if (src[c] == ':') q = c;
+  if (q) {
+    int t = ptype(src + q + 1, e - q - 1);
+    if (t != TI && t != TI32 && t != TF && t != TF32) fail("type_mismatch", q + 1, e, "data element i64|i32|f64|f32|u8");
+    return dat_tsize((u32)t);
+  }
+  return dat_tsize(dt);
+}
+static u32 dat_put(u32 s, u32 e, u32 dt, u8 *out, int strict) {
+  u64 bits = 0;
+  u32 t = dt, ve = e;
+  if (src[s] == '$') {
+    Cst *d = cst_find(src + s + 1, e - s - 1);
+    memcpy(out, &d->bits, dat_tsize(d->t));
+    return dat_tsize(d->t);
+  }
+  if (e - s >= 4 && src[e - 3] == ':' && src[e - 2] == 'u' && src[e - 1] == '8') { t = DU8; ve = e - 3; }
+  else if (e - s >= 5 && src[e - 4] == ':') { t = (u32)ptype(src + e - 3, 3); ve = e - 4; }
+  u32 ln = ve - s;
+  int ok = 0;
+  if (ln && ln < 64) {
+    if (t == TI) ok = pint(src + s, ln, &bits);
+    else if (t == TI32) { ok = pint(src + s, ln, &bits) && (src[s] == '-' ? (i64)bits >= -2147483648ll && (i64)bits <= 0 : bits <= 0xFFFFFFFFull); bits &= 0xFFFFFFFFull; }
+    else if (t == TF) ok = pfloat(src + s, ln, 0, &bits);
+    else if (t == TF32) ok = pfloat(src + s, ln, 1, &bits);
+    else ok = src[s] != '-' && pint(src + s, ln, &bits) && bits <= 255;
+  }
+  if (!ok) {
+    if (strict) fail("bad_literal", s, ve, "data element: literal of the table type (u8 0..255), LIT:TYPE or $CONST");
+    return 0;
+  }
+  memcpy(out, &bits, dat_tsize(t));
+  return dat_tsize(t);
+}
+static u32 dsl_fill(DSl *S, int strict) {
+  u8 *o = S->out;
+  for (u32 *q = S->t0; q < S->t1; q += 2) {
+    u32 es = q[0], ee = q[1] - (q + 2 < S->tend);
+    u32 k = dat_put(es, ee, S->dt, o, strict);
+    if (!k) return 1;
+    o += k;
+  }
+  return 0;
+}
+static void data_help(void) {
+  for (;;) {
+    u32 k = __atomic_fetch_add(&g.dsl_next, 1, __ATOMIC_ACQ_REL);
+    if (k >= g.ndsl) return;
+    g.dsl[k].bad = dsl_fill(&g.dsl[k], 0);
+    __atomic_add_fetch(&g.dsl_done, 1, __ATOMIC_RELEASE);
+  }
+}
+static void dsl_push(u32 *t0, u32 *tend, u8 *out, u32 dt) {
+  if (g.ndsl == g.dsl_cap) {
+    u32 nc = g.dsl_cap ? 2 * g.dsl_cap : 64;
+    DSl *n = ra(&w->meta, sizeof(DSl) * (u64)nc, 8);
+    if (g.ndsl) memcpy(n, g.dsl, sizeof(DSl) * (u64)g.ndsl);
+    g.dsl = n;
+    g.dsl_cap = nc;
+  }
+  g.dsl[g.ndsl++] = (DSl){t0, tend, tend, out, dt, 0};
+}
+static void parse_data(u32 s, u32 e) {
+  w->toks = ra(&w->meta, 4 * (2 * (u64)(e - s) + 160), 4);
+  w->ntok = lex(s, e, w->toks);
+  tp = w->toks + 2;
+  u32 ns = TKS, ne = TKE;
+  if (ne - ns < 2 || src[ne - 1] != ':' || !idok(src + ns, ne - ns - 1)) fail("syntax", ns, ne, "NAME:");
+  if (dat_find(src + ns, ne - ns - 1) || soa_find(src + ns, ne - ns - 1)) fail("redefined_data", ns, ne - 1, "unique data name (not a soa name either)");
+  Dat *d = &g.dats[g.ndat];
+  memset(d, 0, sizeof *d);
+  d->ns = ns;
+  d->nn = ne - ns - 1;
+  tp += 2;
+  int t = TKE - TKS == 2 && src[TKS] == 'u' && src[TKS + 1] == '8' ? DU8 : ptype(src + TKS, TKE - TKS);
+  if (t != TI && t != TI32 && t != TF && t != TF32 && t != DU8) fail("type_mismatch", TKS, TKE, "data type i64|i32|f64|f32|u8");
+  d->t = (u8)t;
+  tp += 2;
+  if (!tok_is('[')) fail("syntax", TKS, TKE, "[");
+  tp += 2;
+  u32 *el = tp, first = g.ndsl, cnt = 0;
+  u64 n = 0, *soff = 0;
+  u32 nsl = 0;
+  while (!tok_is(']')) {
+    if (TKE <= TKS) fail("syntax", e, e, "]");
+    u32 es = TKS, ee = TKE;
+    if (!(cnt++ & 4095)) {
+      dsl_push(tp, 0, 0, (u32)t);
+      soff = soff ? soff : ra(&w->meta, 8 * ((u64)(e - s) / 8192 + 2), 8);
+      soff[nsl++] = n;
+    }
+    tp += 2;
+    if (TKE <= TKS) fail("syntax", e, e, "]");
+    int last = tok_is(']');
+    if (!last) {
+      if (src[ee - 1] != ',') fail("syntax", es, ee, "ELEMENT, (comma between elements)");
+      ee--;
+    } else if (src[ee - 1] == ',') fail("syntax", es, ee, "no comma after the last element");
+    if (ee == es) fail("syntax", es, ee + 1, "element");
+    n += dat_esize(es, ee, (u32)t);
+    if (n > (1ull << 30)) fail("limit_exceeded", es, ee, "data table <= 1 GiB");
+  }
+  u32 *tend = tp;
+  tp += 2;
+  if (TKE > TKS) fail("syntax", TKS, TKE, "end of data item after ]");
+  d->n = n;
+  d->p = ra(&w->meta, n + 64, 64);
+  for (u32 k = first; k < g.ndsl; k++) {
+    g.dsl[k].t1 = k + 1 < g.ndsl ? g.dsl[k + 1].t0 : tend;
+    g.dsl[k].tend = tend;
+    g.dsl[k].out = d->p + soff[k - first];
+  }
+  (void)el;
+  K16 k = keyn(src + ns, d->nn);
+  u32 h = (u32)hk(k.a, k.b) & g.dat_mask;
+  while (g.dat_ht[h]) h = (h + 1) & g.dat_mask;
+  g.dat_ht[h] = ++g.ndat;
+}
+static void publish(u32 job);
+static void data_fill_all(void) {
+  if (!g.ndsl) return;
+  g.dsl_next = 0;
+  g.dsl_done = 0;
+  if (g.nthreads > 1 && g.ndsl > 2) {
+    publish(JOB_DATA);
+    data_help();
+    while (__atomic_load_n(&g.dsl_done, __ATOMIC_ACQUIRE) < g.ndsl) _mm_pause();
+  } else data_help();
+  for (u32 k = 0; k < g.ndsl; k++)
+    if (g.dsl[k].bad) dsl_fill(&g.dsl[k], 1);
 }
 static void parse_const(u32 s, u32 e) {
   w->toks = TA(u32, 2 * (u64)(e - s) + 160);
@@ -1894,11 +2086,22 @@ static void parse_def(void) {
     w->alloca_cur += (u32)bytes + 63;
     break;
   }
-  case KW_SIZEOF:
+  case KW_SIZEOF: {
     is_const = 1;
-    cbits = soa_need(TKS, TKE - TKS)->size;
+    Dat *dd = dat_find(src + TKS, TKE - TKS);
+    cbits = dd ? dd->n : soa_need(TKS, TKE - TKS)->size;
     tp += 2;
     break;
+  }
+  case KW_DATA: {
+    Dat *dd = dat_find(src + TKS, TKE - TKS);
+    if (!dd) fail("undef_data", TKS, TKE, "data table declared with data NAME: TYPE [...]");
+    x->op = O_STR;
+    x->aux = w->nfs;
+    *PUSH(w->fstrs, w->nfs, w->cfs) = (FStr){src + dd->ns, dd->nn, 2};
+    tp += 2;
+    break;
+  }
   case KW_FIELD: {
     u32 fs = TKS, fe = TKE;
     tp += 2;
@@ -6933,7 +7136,7 @@ static void run_chunk(Chunk *C) {
 }
 
 static W wk[MAXT];
-enum { JOB_SCAN = 1, JOB_COMPILE = 2 };
+static void data_help(void);
 static void scan_help(void);
 static void spawn_child(u32 c);
 static void w_fresh(void) {
@@ -6965,8 +7168,10 @@ static void worker_main(void *arg) {
     u32 s;
     while ((s = __atomic_load_n(&g.seq, __ATOMIC_ACQUIRE)) == seen) sc(SYS_futex, (long)&g.seq, 128, s, 0, 0, 0);
     seen = s;
-    if (__atomic_load_n(&g.job, __ATOMIC_ACQUIRE) == JOB_COMPILE) { work_loop(); return; }
-    scan_help();
+    u32 job = __atomic_load_n(&g.job, __ATOMIC_ACQUIRE);
+    if (job == JOB_COMPILE) { work_loop(); return; }
+    if (job == JOB_DATA) data_help();
+    else scan_help();
   }
 }
 static void spawn_fail(u32 c) {
@@ -7000,17 +7205,18 @@ static void scan_add(Item *it, u32 *n, u32 q) {
   else if (!memcmp(src + q, "import ", 7)) it[(*n)++] = (Item){q, 0, 0, 2, 0, 0, 0};
   else if (!memcmp(src + q, "kernel fn ", 10)) it[(*n)++] = (Item){q, 0, 0, 3, 0, 0, 0};
   else if (!memcmp(src + q, "const ", 6)) it[(*n)++] = (Item){q, 0, 0, 4, 0, 0, 0};
+  else if (!memcmp(src + q, "data ", 5)) it[(*n)++] = (Item){q, 0, 0, 5, 0, 0, 0};
 }
 static u32 scan_block(u32 lo, u32 hi, Item *it, u32 *lines_out) {
   u32 L = g.srclen, n = 0, lines = 0;
-  const __m256i nlv = _mm256_set1_epi8('\n'), fv = _mm256_set1_epi8('f'), sv = _mm256_set1_epi8('s'), iv = _mm256_set1_epi8('i'), kv = _mm256_set1_epi8('k'), cv = _mm256_set1_epi8('c');
+  const __m256i nlv = _mm256_set1_epi8('\n'), fv = _mm256_set1_epi8('f'), sv = _mm256_set1_epi8('s'), iv = _mm256_set1_epi8('i'), kv = _mm256_set1_epi8('k'), cv = _mm256_set1_epi8('c'), dv = _mm256_set1_epi8('d');
   if (!lo && L) scan_add(it, &n, 0);
   for (u32 i = lo; i < hi; i += 32) {
     __m256i v = _mm256_loadu_si256((const __m256i *)(src + i)), v1 = _mm256_loadu_si256((const __m256i *)(src + i + 1));
     u32 nl = (u32)_mm256_movemask_epi8(_mm256_cmpeq_epi8(v, nlv));
     if (L - i < 32) nl &= (1u << (L - i)) - 1;
     lines += (u32)__builtin_popcount(nl);
-    u32 c = nl & (u32)_mm256_movemask_epi8(_mm256_or_si256(_mm256_or_si256(_mm256_or_si256(_mm256_cmpeq_epi8(v1, fv), _mm256_cmpeq_epi8(v1, sv)), _mm256_or_si256(_mm256_cmpeq_epi8(v1, iv), _mm256_cmpeq_epi8(v1, kv))), _mm256_cmpeq_epi8(v1, cv)));
+    u32 c = nl & (u32)_mm256_movemask_epi8(_mm256_or_si256(_mm256_or_si256(_mm256_or_si256(_mm256_cmpeq_epi8(v1, fv), _mm256_cmpeq_epi8(v1, sv)), _mm256_or_si256(_mm256_cmpeq_epi8(v1, iv), _mm256_cmpeq_epi8(v1, kv))), _mm256_or_si256(_mm256_cmpeq_epi8(v1, cv), _mm256_cmpeq_epi8(v1, dv))));
     for (; c; c &= c - 1) scan_add(it, &n, i + (u32)__builtin_ctz(c) + 1);
   }
   *lines_out = lines;
@@ -7576,6 +7782,17 @@ int rigc_main(long *sp) {
   g.soa_ht = ra(&w0.meta, 4ull * (g.soa_mask + 1), 8);
   for (u32 i = 0; i < g.nitems; i++)
     if (g.items[i].kind == 1) { w0.tmp.p = w0.tmp0; parse_soa(g.items[i].s, g.items[i].e); }
+  u32 ndat = 0;
+  for (u32 i = 0; i < g.nitems; i++) ndat += g.items[i].kind == 5;
+  if (ndat) {
+    g.dat_mask = 15;
+    while (g.dat_mask < 2 * ndat + 2) g.dat_mask = g.dat_mask * 2 + 1;
+    g.dats = ra(&w0.meta, sizeof(Dat) * (u64)ndat, 8);
+    g.dat_ht = ra(&w0.meta, 4ull * (g.dat_mask + 1), 8);
+    for (u32 i = 0; i < g.nitems; i++)
+      if (g.items[i].kind == 5) parse_data(g.items[i].s, g.items[i].e);
+    data_fill_all();
+  }
   if (nker) {
     g.kfns = ra(&w0.meta, sizeof(FnRec) * (u64)nker, 8);
     g.kmeta = ra(&w0.meta, 8ull * nker, 8);
@@ -7629,6 +7846,7 @@ int rigc_main(long *sp) {
     for (u32 i = 0; i < g.nitems; i++)
       if (g.items[i].kind == 1 || g.items[i].kind == 3 || g.items[i].kind == 4 || g.items[i].inl) g.env = hash_text(src + g.items[i].s, g.items[i].e - g.items[i].s, g.env);
     if (g.spv_blob) g.env = hash_text(g.spv_blob, g.spv_blob_n, g.env);
+    for (u32 i = 0; i < g.ndat; i++) { g.env = hash_text(src + g.dats[i].ns, g.dats[i].nn, g.env); g.env = hash_text((const u8 *)&g.dats[i].n, 8, g.env); }
     g.env = hash_text((const u8 *)g.trfn_n, sizeof g.trfn_n, g.env);
     g.env = hash_text((const u8 *)g.txfn_n, sizeof g.txfn_n, g.env);
     cache_load();
@@ -7766,12 +7984,13 @@ int rigc_main(long *sp) {
   off += slen_;
   u64 sbytes = 0;
   for (u32 c = 0; c < g.nchunks; c++)
-    for (u32 i = 0; i < g.chunks[c].nsr; i++) sbytes += g.chunks[c].srefs[i].n;
+    for (u32 i = 0; i < g.chunks[c].nsr; i++) sbytes += g.chunks[c].srefs[i].raw == 2 ? 0 : g.chunks[c].srefs[i].n;
   u8 *sbuf = ra(&w0.tmp, sbytes + 8, 1), *so = sbuf;
   for (u32 c = 0; c < g.nchunks; c++) {
     Chunk *C = &g.chunks[c];
     for (u32 i = 0; i < C->nsr; i++) {
       StrRef *r = &C->srefs[i];
+      if (r->raw == 2) continue;
       u32 rel2 = (off + (u32)(so - sbuf)) - (C->base + r->at + 4);
       memcpy(C->code + r->at, &rel2, 4);
       if (r->raw) { memcpy(so, r->p, r->n); so += r->n; continue; }
@@ -7786,7 +8005,21 @@ int rigc_main(long *sp) {
       }
     }
   }
-  u64 total = (u64)off + (u64)(so - sbuf);
+  u64 dbase = ((u64)off + (u64)(so - sbuf) + 63) & ~63ull, dend = dbase;
+  for (u32 i = 0; i < g.ndat; i++) { g.dats[i].off = dend; dend = (dend + g.dats[i].n + 63) & ~63ull; }
+  if (dend >= 0x7FF00000ull) die("limit_exceeded", "output bytes");
+  for (u32 c = 0; c < g.nchunks; c++) {
+    Chunk *C = &g.chunks[c];
+    for (u32 i = 0; i < C->nsr; i++) {
+      StrRef *r = &C->srefs[i];
+      if (r->raw != 2) continue;
+      Dat *d = dat_find(r->p, r->n);
+      u32 rel2 = (u32)d->off - (C->base + r->at + 4);
+      memcpy(C->code + r->at, &rel2, 4);
+    }
+  }
+  static u8 zpad[64];
+  u64 total = g.ndat ? dend : (u64)off + (u64)(so - sbuf);
   if (total >= 0x7FF00000ull) die("limit_exceeded", "output bytes");
   u64 e_entry = BASE_VADDR + stub_off, v64;
   u16 v16;
@@ -7805,12 +8038,19 @@ int rigc_main(long *sp) {
   u64 c4 = __rdtsc();
   if (map) print_map();
   else {
-    Iov *iov = ra(&w0.tmp, sizeof(Iov) * (u64)(g.nchunks + 3), 8);
+    Iov *iov = ra(&w0.tmp, sizeof(Iov) * (u64)(g.nchunks + 4 + 2 * (u64)g.ndat), 8);
     u32 n = 0;
     iov[n++] = (Iov){hdr, CODE_OFF};
     for (u32 c = 0; c < g.nchunks; c++) iov[n++] = (Iov){g.chunks[c].code, g.chunks[c].len};
     iov[n++] = (Iov){stub, slen_};
     iov[n++] = (Iov){sbuf, (u64)(so - sbuf)};
+    u64 at = (u64)off + (u64)(so - sbuf);
+    for (u32 i = 0; i < g.ndat; i++) {
+      if (g.dats[i].off > at) iov[n++] = (Iov){zpad, g.dats[i].off - at};
+      iov[n++] = (Iov){g.dats[i].p, g.dats[i].n};
+      at = g.dats[i].off + g.dats[i].n;
+    }
+    if (total > at) iov[n++] = (Iov){zpad, total - at};
     write_out(outpath, iov, n);
     if (g.cache_on) cache_save();
   }

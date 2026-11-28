@@ -1,0 +1,3 @@
+data LIBTAB: i64 [ $LIBK, -1, 0x7fffffffffffffff, 3:i32, 2.5:f32, 255:u8 ]
+
+const LIBK: i64 = 1234567890123:i64

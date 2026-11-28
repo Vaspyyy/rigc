@@ -252,6 +252,16 @@ err unknown_effect
 err noinline_both syntax
 err noinline_kernel not_in_kernel
 err noinline_order undef_value
+err data_undef undef_data
+err data_redef redefined_data
+err data_soa redefined_data
+err data_u8 bad_literal
+err data_comma syntax
+err data_trailing syntax
+err data_unclosed syntax
+err data_type type_mismatch
+err data_elem_type type_mismatch
+err data_kernel not_in_kernel
 
 GPU_E2E="e2e_texture_heap e2e_calls e2e_vram stencil e2e_fpops e2e_math e2e_cfg e2e_i32 e2e_trans e2e_vec4 e2e_vec4ops e2e_i32x4 e2e_uns e2e_atomics e2e_atomicf e2e_shared e2e_tex e2e_kcpu e2e_async e2e_export e2e_cfg2 e2e_noinline e2e_nestloop"
 GPU_VAL="dup_types tex_ops e2e_pcache e2e_signal e2e_listcost e2e_contract"
@@ -547,6 +557,21 @@ $R "$T/constcache.rig" -o "$T/constcache" --cache "$T/constcache.cache" 2>/dev/n
 sed -i 's/= 3:i64/= 5:i64/' "$T/constcache.rig"
 $R "$T/constcache.rig" -o "$T/constcache" --cache "$T/constcache.cache" 2>/dev/null; "$T/constcache"; c2=$?
 [ "$c1$c2" = 35 ] && ok consts:cache_key || bad consts:cache_key "$c1$c2"
+run data 0 "52 7 53 0 33 dafd726c79488d47 3 2.50 1234567890123 0 1"
+dis "$T/data" | grep -qE 'lea +r[a-z0-9]+,\[rip\+0x' && ok data:op:lea_rip || bad data:op:lea_rip missing
+want=$(python3 tools/datagen.py 11 6000 "$T/datagen.rig")
+for th in 1 8; do
+  if $R "$T/datagen.rig" -o "$T/datagen$th" --threads $th 2>"$T/datagen.err"; then
+    [ "$("$T/datagen$th")" = "$want" ] && ok "data:gen:t$th" || bad "data:gen:t$th" "$("$T/datagen$th") want $want"
+  else bad "data:gen:t$th" "$(head -c 300 "$T/datagen.err")"; fi
+done
+rm -f "$T/datagen.cache"
+$R "$T/datagen.rig" -o "$T/datagen_c1" --cache "$T/datagen.cache" && $R "$T/datagen.rig" -o "$T/datagen_c2" --cache "$T/datagen.cache" --threads 8 && cmp -s "$T/datagen1" "$T/datagen_c1" && cmp -s "$T/datagen1" "$T/datagen_c2" && ok data:gen:cache || bad data:gen:cache differs
+sed 's/^data RECS: f32 \[/data RECS: f32 [ 1.0,/' "$T/datagen.rig" > "$T/datagen_edit.rig"
+$R "$T/datagen_edit.rig" -o "$T/datagen_e" --cache "$T/datagen.cache" && [ "$("$T/datagen_e" | cut -d' ' -f1)" = $(( ${want%% *} + 4 )) ] && ok data:gen:cache_resize || bad data:gen:cache_resize "$("$T/datagen_e")"
+python3 tools/datagen.py 12 6000 "$T/databad.rig" 4500 1500 >/dev/null
+e1=$($R "$T/databad.rig" -o "$T/databad" --threads 1 2>&1); e8=$($R "$T/databad.rig" -o "$T/databad" --threads 8 2>&1)
+[ "$e1" = "$e8" ] && echo "$e1" | grep -q '"err":"bad_literal".*"got":"bad1500"' && ok data:gen:first_error || bad data:gen:first_error "$e1 | $e8"
 python3 -c "print('\\n'.join(['const C%d: i64 = add.i64 \$C%d, 1:i64' % (i, i + 1) for i in range(5000)] + ['const C5000: i64 = 0:i64', 'fn main() -> i64 {', 'entry:', '  ret 0:i64', '}']))" > "$T/constdeep.rig"
 $R "$T/constdeep.rig" -o "$T/constdeep" 2>&1 | grep -q '"err":"limit_exceeded"' && ok consts:deep_chain || bad consts:deep_chain "no limit_exceeded"
 run ret_lit 127

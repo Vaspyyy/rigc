@@ -1,0 +1,5 @@
+data A: i32 [ 1:ptr ]
+fn main() -> i64 {
+entry:
+  ret 0:i64
+}
