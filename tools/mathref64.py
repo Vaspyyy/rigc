@@ -8,7 +8,7 @@ NAMES = ['sin', 'cos', 'sin_big', 'cos_big', 'exp', 'exp_small', 'log', 'log_nea
          'sin_huge', 'cos_huge', 'sin_halfpi', 'cos_halfpi', 'tanh', 'tanh_small', 'pow', 'pow_near1', 'pow_big', 'pow_negint',
          'log1p', 'log1p_tiny', 'asinh', 'asinh_wide', 'pow_overflow', 'pow_sqrt2', 'asinh_band',
          'tan', 'tan_small', 'tan_big', 'tan_halfpi', 'tan_huge']
-BOUND = {'tan': 1.0, 'tan_small': 1.0, 'tan_big': 1.0, 'tan_halfpi': 1.0, 'tan_huge': 1.0,'sin': 1.0, 'cos': 1.0, 'sin_big': 1.0, 'cos_big': 1.0, 'exp': 1.0, 'exp_small': 1.0, 'log': 1.0, 'log_near1': 1.0,
+BOUND = {'tan': 1.0, 'tan_small': 1.0, 'tan_big': 1.0, 'tan_halfpi': 1.0, 'tan_huge': 1.0, 'sin': 1.0, 'cos': 1.0, 'sin_big': 1.0, 'cos_big': 1.0, 'exp': 1.0, 'exp_small': 1.0, 'log': 1.0, 'log_near1': 1.0,
          'log_denormal': 1.0, 'atan': 1.0, 'atan_small': 1.0, 'atan2': 2.0, 'sin_huge': 1.0, 'cos_huge': 1.0, 'sin_halfpi': 1.0, 'cos_halfpi': 1.0,
          'tanh': 1.5, 'tanh_small': 1.5, 'pow': 2.0, 'pow_near1': 2.0, 'pow_big': 2.0, 'pow_negint': 2.0,
          'log1p': 1.0, 'log1p_tiny': 1.0, 'asinh': 2.0, 'asinh_wide': 2.0, 'pow_overflow': 2.0, 'pow_sqrt2': 2.0, 'asinh_band': 2.0}
