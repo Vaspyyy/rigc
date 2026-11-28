@@ -37,7 +37,42 @@ entry:
 fn sweep_x(%id: i64, %i: i64) -> f64 {
 entry:
   %u: f64 = call weyl(%i, 0:i64)
-  br c0
+  %tn: bool = ge.i64 %id, 29:i64
+  br %tn, t29, c0
+t29:
+  %e29: bool = eq.i64 %id, 29:i64
+  br %e29, r29, t30
+r29:
+  %x29: f64 = call lerp(%u, -200.0:f64, 200.0:f64)
+  ret %x29
+t30:
+  %e30: bool = eq.i64 %id, 30:i64
+  br %e30, r30, t31
+r30:
+  %x30: f64 = call lerp(%u, -0.8:f64, 0.8:f64)
+  ret %x30
+t31:
+  %e31: bool = eq.i64 %id, 31:i64
+  br %e31, r31, t32
+r31:
+  %x31: f64 = call lerp(%u, -1.0e9:f64, 1.0e9:f64)
+  ret %x31
+t32:
+  %e32: bool = eq.i64 %id, 32:i64
+  br %e32, r32, r33
+r32:
+  %ia32: i64 = add.i64 %i, 1:i64
+  %fi32: f64 = sitofp.f64 %ia32
+  %x32: f64 = mul.f64 %fi32, 1.5707963267948966:f64
+  ret %x32
+r33:
+  %l33: f64 = call lerp(%u, 20.72326583694641:f64, 42.83307566935606:f64)
+  %m33: f64 = call exp_f64(%l33)
+  %sg33: i64 = and.i64 %i, 1:i64
+  %odd33: bool = ne.i64 %sg33, 0:i64
+  %n33: f64 = mul.f64 %m33, -1.0:f64
+  %x33: f64 = select.f64 %odd33, %n33, %m33
+  ret %x33
 c0:
   %e0: bool = le.i64 %id, 1:i64
   br %e0, r0, c2
@@ -245,7 +280,11 @@ rd:
 fn m64(%id: i64, %x: f64, %y: f64) -> f64 {
 entry:
   %k: i64 = add.i64 %id, 0:i64
-  br s0
+  %tk: bool = ge.i64 %k, 29:i64
+  br %tk, dtan, s0
+dtan:
+  %rt: f64 = call tan_f64(%x)
+  ret %rt
 s0:
   %is0: bool = eq.i64 %k, 0:i64
   %is2: bool = eq.i64 %k, 2:i64
@@ -390,7 +429,7 @@ entry:
   %w: ptr = call w_new(1:i64, 1048576:i64)
   br outer(0:i64)
 outer(%id: i64):
-  %more: bool = lt.i64 %id, 29:i64
+  %more: bool = lt.i64 %id, 34:i64
   br %more, inner(%id, 0:i64), specials
 inner(%k: i64, %i: i64):
   %x: f64 = call sweep_x(%k, %i)
@@ -402,6 +441,14 @@ inner(%k: i64, %i: i64):
   %k2: i64 = add.i64 %k, 1:i64
   br %im, inner(%k, %i2), outer(%k2)
 specials:
+  call special(%w, 29:i64, 0.0:f64, 0.0:f64)
+  call special(%w, 29:i64, -0.0:f64, 0.0:f64)
+  call special(%w, 29:i64, inf:f64, 0.0:f64)
+  call special(%w, 29:i64, -inf:f64, 0.0:f64)
+  call special(%w, 29:i64, nan:f64, 0.0:f64)
+  call special(%w, 29:i64, 1.0e-300:f64, 0.0:f64)
+  call special(%w, 29:i64, -1.0e-300:f64, 0.0:f64)
+  call special(%w, 29:i64, 1.0e20:f64, 0.0:f64)
   call special(%w, 0:i64, 0.0:f64, 0.0:f64)
   call special(%w, 0:i64, -0.0:f64, 0.0:f64)
   call special(%w, 0:i64, inf:f64, 0.0:f64)
