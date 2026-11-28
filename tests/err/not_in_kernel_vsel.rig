@@ -1,0 +1,7 @@
+kernel fn k(%buf: ptr, %n: i64) -> void {
+entry:
+  %v: i32x8 = load.i32x8 %buf
+  %s: i32x8 = select.i32x8 %v, %v, %v
+  store.i32x8 %buf, %s
+  ret
+}

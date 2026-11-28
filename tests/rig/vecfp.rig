@@ -1,0 +1,162 @@
+fn hexout(%v: i64, %nd: i64, %end: i64) -> void {
+entry:
+  %buf: ptr = alloca 32:i64
+  br dig(0:i64)
+dig(%k: i64):
+  %r: i64 = sub.i64 %nd, %k
+  %r1: i64 = sub.i64 %r, 1:i64
+  %sh: i64 = shl.i64 %r1, 2:i64
+  %s: i64 = shr.i64 %v, %sh
+  %d: i64 = and.i64 %s, 15:i64
+  %big: bool = gt.i64 %d, 9:i64
+  %adj: i64 = select.i64 %big, 87:i64, 48:i64
+  %c: i64 = add.i64 %d, %adj
+  %p: ptr = ptradd.ptr %buf, %k
+  store8.i64 %p, %c
+  %k2: i64 = add.i64 %k, 1:i64
+  %more: bool = lt.i64 %k2, %nd
+  br %more, dig(%k2), fin
+fin:
+  %pe: ptr = ptradd.ptr %buf, %nd
+  store8.i64 %pe, %end
+  %n1: i64 = add.i64 %nd, 1:i64
+  %wr: i64 = syscall 1:i64, 1:i64, %buf, %n1
+  ret
+}
+
+fn lanes(%p: ptr) -> void {
+entry:
+  br l(0:i64)
+l(%i: i64):
+  %o: i64 = shl.i64 %i, 2:i64
+  %q: ptr = ptradd.ptr %p, %o
+  %v: i64 = load32.i64 %q
+  %last: bool = eq.i64 %i, 7:i64
+  %end: i64 = select.i64 %last, 10:i64, 32:i64
+  call hexout(%v, 8:i64, %end)
+  %i2: i64 = add.i64 %i, 1:i64
+  %more: bool = lt.i64 %i2, 8:i64
+  br %more, l(%i2), done
+done:
+  ret
+}
+
+fn set4(%p: ptr, %a: i64, %b: i64, %c: i64, %d: i64) -> void {
+entry:
+  store32.i64 %p, %a
+  %p1: ptr = ptradd.ptr %p, 4:i64
+  store32.i64 %p1, %b
+  %p2: ptr = ptradd.ptr %p, 8:i64
+  store32.i64 %p2, %c
+  %p3: ptr = ptradd.ptr %p, 12:i64
+  store32.i64 %p3, %d
+  ret
+}
+
+fn outf(%m: ptr, %v: f32x8) -> void {
+entry:
+  storeu.f32x8 %m, %v
+  call lanes(%m)
+  ret
+}
+
+fn outi(%m: ptr, %v: i32x8) -> void {
+entry:
+  storeu.i32x8 %m, %v
+  call lanes(%m)
+  ret
+}
+
+fn main() -> i64 {
+entry:
+  %m: ptr = alloca 1024:i64
+  %pa: ptr = ptradd.ptr %m, 64:i64
+  %pa4: ptr = ptradd.ptr %m, 80:i64
+  call set4(%pa, 0x3fc00000:i64, 0xc0000000:i64, 0x7fc00000:i64, 0:i64)
+  call set4(%pa4, 0x80000000:i64, 0x40500000:i64, 0x7f800000:i64, 0xbfc00000:i64)
+  %pb: ptr = ptradd.ptr %m, 128:i64
+  %pb4: ptr = ptradd.ptr %m, 144:i64
+  call set4(%pb, 0x40000000:i64, 0xc0400000:i64, 0x3f800000:i64, 0x7fc00001:i64)
+  call set4(%pb4, 0:i64, 0x40500000:i64, 0xff800000:i64, 0xbf800000:i64)
+  %pc: ptr = ptradd.ptr %m, 192:i64
+  %pc4: ptr = ptradd.ptr %m, 208:i64
+  call set4(%pc, 0x40800000:i64, 0x40000000:i64, 0x3e800000:i64, 0:i64)
+  call set4(%pc4, 0x80000000:i64, 0x7f800000:i64, 0xbf800000:i64, 0x501502f9:i64)
+  %pf: ptr = ptradd.ptr %m, 256:i64
+  %pf4: ptr = ptradd.ptr %m, 272:i64
+  call set4(%pf, 0xbfc00000:i64, 0x3fc00000:i64, 0xbf000000:i64, 0x40000000:i64)
+  call set4(%pf4, 0xc0000000:i64, 0x4e6e6b28:i64, 0x7fc00000:i64, 0x3f400000:i64)
+  %pg: ptr = ptradd.ptr %m, 320:i64
+  %pg4: ptr = ptradd.ptr %m, 336:i64
+  call set4(%pg, 0x3ff33333:i64, 0xbff33333:i64, 0x4f32d05e:i64, 0xcf32d05e:i64)
+  call set4(%pg4, 0x7fc00000:i64, 0x4effffff:i64, 0xcf000000:i64, 0x3f000000:i64)
+  %ph: ptr = ptradd.ptr %m, 384:i64
+  %ph4: ptr = ptradd.ptr %m, 400:i64
+  call set4(%ph, 0:i64, 1:i64, 0xffffffff:i64, 16777217:i64)
+  call set4(%ph4, 0x7fffffff:i64, 0x80000000:i64, 123:i64, 0xfffffff9:i64)
+  %o: ptr = ptradd.ptr %m, 512:i64
+  %a: f32x8 = load.f32x8 %pa
+  %b: f32x8 = load.f32x8 %pb
+  %mn: f32x8 = min.f32x8 %a, %b
+  call outf(%o, %mn)
+  %mx: f32x8 = max.f32x8 %a, %b
+  call outf(%o, %mx)
+  %mnr: f32x8 = min.f32x8 %b, %a
+  call outf(%o, %mnr)
+  %ba: f32x8 = and.f32x8 %a, %b
+  %bo: f32x8 = or.f32x8 %a, %b
+  %bx: f32x8 = xor.f32x8 %a, %b
+  %bn: f32x8 = andn.f32x8 %a, %b
+  call outf(%o, %ba)
+  call outf(%o, %bo)
+  call outf(%o, %bx)
+  call outf(%o, %bn)
+  %ceq: f32x8 = eq.f32x8 %a, %b
+  %clt: f32x8 = lt.f32x8 %a, %b
+  %cle: f32x8 = le.f32x8 %a, %b
+  %cgt: f32x8 = gt.f32x8 %a, %b
+  %cge: f32x8 = ge.f32x8 %a, %b
+  call outf(%o, %ceq)
+  call outf(%o, %clt)
+  call outf(%o, %cle)
+  call outf(%o, %cgt)
+  call outf(%o, %cge)
+  %c: f32x8 = load.f32x8 %pc
+  %sq: f32x8 = sqrt.f32x8 %c
+  call outf(%o, %sq)
+  %f: f32x8 = load.f32x8 %pf
+  %fl: f32x8 = floor.f32x8 %f
+  call outf(%o, %fl)
+  %g: f32x8 = load.f32x8 %pg
+  %gi: i32x8 = fptosi.i32x8 %g
+  call outi(%o, %gi)
+  %h: i32x8 = load.i32x8 %ph
+  %hf: f32x8 = sitofp.f32x8 %h
+  call outf(%o, %hf)
+  %ai: i32x8 = bitcast.i32x8 %a
+  %n1: i64 = add.i64 1:i64, 0:i64
+  %one: i32x8 = splat.i32x8 %n1
+  %ai1: i32x8 = add.i32x8 %ai, %one
+  %af: f32x8 = bitcast.f32x8 %ai1
+  %ab: f32x8 = and.f32x8 %af, %b
+  call outf(%o, %ab)
+  %sl: f32x8 = select.f32x8 %clt, %a, %b
+  call outf(%o, %sl)
+  %si: i32x8 = select.i32x8 %h, %gi, %ai
+  call outi(%o, %si)
+  %sm: i32x8 = select.i32x8 %h, %h, %one
+  call outi(%o, %sm)
+  %fb: f32x8 = load.f32x8 %pb
+  %fmin: f32x8 = min.f32x8 %a, %fb
+  call outf(%o, %fmin)
+  %fc: f32x8 = load.f32x8 %pc
+  %fcmp: f32x8 = le.f32x8 %fl, %fc
+  call outf(%o, %fcmp)
+  %fd: f32x8 = load.f32x8 %pa
+  %fand: f32x8 = andn.f32x8 %b, %fd
+  call outf(%o, %fand)
+  %fe: f32x8 = load.f32x8 %pb
+  %fsl: f32x8 = select.f32x8 %cge, %fe, %c
+  call outf(%o, %fsl)
+  ret 7:i64
+}

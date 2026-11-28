@@ -1,0 +1,177 @@
+fn hexout(%v: i64, %nd: i64, %end: i64) -> void {
+entry:
+  %buf: ptr = alloca 32:i64
+  br dig(0:i64)
+dig(%k: i64):
+  %r: i64 = sub.i64 %nd, %k
+  %r1: i64 = sub.i64 %r, 1:i64
+  %sh: i64 = shl.i64 %r1, 2:i64
+  %s: i64 = shr.i64 %v, %sh
+  %d: i64 = and.i64 %s, 15:i64
+  %big: bool = gt.i64 %d, 9:i64
+  %adj: i64 = select.i64 %big, 87:i64, 48:i64
+  %c: i64 = add.i64 %d, %adj
+  %p: ptr = ptradd.ptr %buf, %k
+  store8.i64 %p, %c
+  %k2: i64 = add.i64 %k, 1:i64
+  %more: bool = lt.i64 %k2, %nd
+  br %more, dig(%k2), fin
+fin:
+  %pe: ptr = ptradd.ptr %buf, %nd
+  store8.i64 %pe, %end
+  %n1: i64 = add.i64 %nd, 1:i64
+  %wr: i64 = syscall 1:i64, 1:i64, %buf, %n1
+  ret
+}
+
+fn p64(%v: f64) -> void {
+entry:
+  %m: ptr = alloca 8:i64
+  store.f64 %m, %v
+  %b: i64 = load.i64 %m
+  call hexout(%b, 16:i64, 10:i64)
+  ret
+}
+
+fn p32(%v: f32) -> void {
+entry:
+  %m: ptr = alloca 8:i64
+  store.f32 %m, %v
+  %b: i64 = load32.i64 %m
+  call hexout(%b, 8:i64, 10:i64)
+  ret
+}
+
+fn mn64(%a: f64, %b: f64) -> f64 {
+entry:
+  %r: f64 = min.f64 %a, %b
+  ret %r
+}
+
+fn mx64(%a: f64, %b: f64) -> f64 {
+entry:
+  %r: f64 = max.f64 %a, %b
+  ret %r
+}
+
+fn mn32(%a: f32, %b: f32) -> f32 {
+entry:
+  %r: f32 = min.f32 %a, %b
+  ret %r
+}
+
+fn mx32(%a: f32, %b: f32) -> f32 {
+entry:
+  %r: f32 = max.f32 %a, %b
+  ret %r
+}
+
+fn sq64(%a: f64) -> f64 {
+entry:
+  %r: f64 = sqrt.f64 %a
+  ret %r
+}
+
+fn fl64(%a: f64) -> f64 {
+entry:
+  %r: f64 = floor.f64 %a
+  ret %r
+}
+
+fn sq32(%a: f32) -> f32 {
+entry:
+  %r: f32 = sqrt.f32 %a
+  ret %r
+}
+
+fn fl32(%a: f32) -> f32 {
+entry:
+  %r: f32 = floor.f32 %a
+  ret %r
+}
+
+fn ldmin(%p: ptr, %a: f64) -> f64 {
+entry:
+  %x: f64 = load.f64 %p
+  %r: f64 = min.f64 %a, %x
+  %q: ptr = ptradd.ptr %p, 8:i64
+  %y: f32 = load.f32 %q
+  %z: f32 = max.f32 1.5:f32, %y
+  %ze: f64 = fpext.f64 %z
+  %s: f64 = add.f64 %r, %ze
+  ret %s
+}
+
+fn main() -> i64 {
+entry:
+  %nan: f64 = div.f64 0.0:f64, 0.0:f64
+  %one: f64 = add.f64 1.0:f64, 0.0:f64
+  %a0: f64 = call mn64(1.5:f64, 2.5:f64)
+  call p64(%a0)
+  %a1: f64 = call mx64(1.5:f64, 2.5:f64)
+  call p64(%a1)
+  %a2: f64 = call mn64(%nan, %one)
+  call p64(%a2)
+  %a3: f64 = call mn64(%one, %nan)
+  call p64(%a3)
+  %a4: f64 = call mx64(%nan, %one)
+  call p64(%a4)
+  %a5: f64 = call mn64(-0.0:f64, 0.0:f64)
+  call p64(%a5)
+  %a6: f64 = call mn64(0.0:f64, -0.0:f64)
+  call p64(%a6)
+  %a7: f64 = call mx64(-0.0:f64, 0.0:f64)
+  call p64(%a7)
+  %b0: f32 = call mn32(-1.5:f32, 3.0:f32)
+  call p32(%b0)
+  %b1: f32 = call mx32(-1.5:f32, 3.0:f32)
+  call p32(%b1)
+  %nan32: f32 = fptrunc.f32 %nan
+  %b2: f32 = call mn32(%nan32, 2.0:f32)
+  call p32(%b2)
+  %b3: f32 = call mx32(2.0:f32, %nan32)
+  call p32(%b3)
+  %c0: f64 = call sq64(2.0:f64)
+  call p64(%c0)
+  %c1: f64 = call sq64(-1.0:f64)
+  call p64(%c1)
+  %c2: f64 = call sq64(-0.0:f64)
+  call p64(%c2)
+  %c3: f64 = call sq64(6.25:f64)
+  call p64(%c3)
+  %d0: f64 = call fl64(-1.5:f64)
+  call p64(%d0)
+  %d1: f64 = call fl64(2.5:f64)
+  call p64(%d1)
+  %d2: f64 = call fl64(-0.25:f64)
+  call p64(%d2)
+  %d3: f64 = call fl64(1e300:f64)
+  call p64(%d3)
+  %d4: f64 = call fl64(-3.0:f64)
+  call p64(%d4)
+  %e0: f32 = call sq32(2.0:f32)
+  call p32(%e0)
+  %e1: f32 = call sq32(-4.0:f32)
+  call p32(%e1)
+  %e2: f32 = call fl32(-1.5:f32)
+  call p32(%e2)
+  %e3: f32 = call fl32(7.75:f32)
+  call p32(%e3)
+  %k0: f64 = min.f64 3.5:f64, 2.25:f64
+  call p64(%k0)
+  %k1: f64 = sqrt.f64 16.0:f64
+  call p64(%k1)
+  %k2: f64 = floor.f64 -2.5:f64
+  call p64(%k2)
+  %k3: f32 = floor.f32 -0.5:f32
+  call p32(%k3)
+  %k4: f32 = sqrt.f32 9.0:f32
+  call p32(%k4)
+  %buf: ptr = alloca 16:i64
+  store.f64 %buf, -4.0:f64
+  %bq: ptr = ptradd.ptr %buf, 8:i64
+  store.f32 %bq, 2.5:f32
+  %l0: f64 = call ldmin(%buf, 1.0:f64)
+  call p64(%l0)
+  ret 5:i64
+}

@@ -5,6 +5,7 @@ Every new instruction or feature ships with an oracle test in `tests/`:
 compile a tiny program -> run the emitted ELF -> assert exact exit code + stdout -> `objdump -d -M intel` and assert the exact expected opcodes.
 Never trust hand-written x86 ModR/M / REX / VEX bitfields without this. Run `make test` before every commit. All tests must pass.
 - Every `run NAME CODE` in `tests/run.sh` also recompiles with `--regs 0|1|2|3|6` x `--threads 1|3 --chunk 1` (spill paths, parallel paths) and with `--cache` cold+warm (output must be byte-identical).
+- Vector/float op oracles: `tools/vecref.py vecfp|vecshift|scalarfp` = independent Python model of the x86 semantics (NaN/zero rules of min/max, ordered compares, shift counts, cvt rounding/out of range); its output is the expected stdout of `tests/rig/<name>.rig`.
 - Self-checking oracles: `tools/gen.py` (big programs; `hints` mode adds `@inline`/`@unroll` without changing results), `tools/cfgfuzz.py SEED NFN [hints]` (random CFGs incl. irreducible loops), `tools/litcheck.py` (literal parsing vs exact rounding).
 
 ## Zero-touch invariant
@@ -43,7 +44,7 @@ No human reads, edits, or formats this code. Only LLMs. Optimize for: LLM token 
   - Block args / call args / fn params = parallel move (cycle temp r11 / ymm15, mem->mem via push/pop).
   - Shrink-wrap: if the entry block branches to a `ret` block and neither needs the frame, the prologue moves to the other successor.
 - Emit rules: `lea` for 3-operand add / mul by 3,5,9; `shl` for mul by 2^k; BMI2 `shlx/shrx/sarx` for variable shifts; `test r,r` for cmp 0; `xor r32,r32` zero; imm8 forms; rel8 jumps; 2-byte VEX when possible; float consts rip-relative from a per-fn pool; aligned `load.f32x8` may fuse into the consumer (then it no longer faults on misalignment).
-- Cache (`--cache FILE`): `RIGC_VERSION` = 4. key = 128-bit hash of the fn item text mixed with env (compiler version, `--regs`, relax/shrink/contracts flags, all `soa`, `kernel` and `@inline` fn texts). Entry = code + call refs + string refs (names/strings stored inline). Append-only; rewritten compact when > 4x live size. Any mismatch -> recompile, never wrong code.
+- Cache (`--cache FILE`): `RIGC_VERSION` = 5. key = 128-bit hash of the fn item text mixed with env (compiler version, `--regs`, relax/shrink/contracts flags, all `soa`, `kernel` and `@inline` fn texts). Entry = code + call refs + string refs (names/strings stored inline). Append-only; rewritten compact when > 4x live size. Any mismatch -> recompile, never wrong code.
 - Goal: self-host rigc in rigc ASAP.
 
 ## Language: `.rig` = typed SSA source
@@ -87,19 +88,29 @@ rhs      = OP "." TYPE opnd "," opnd | "fma." VT opnd "," opnd "," opnd | CAST "
          | "atomic_add.i64" p "," v | "atomic_cas.i64" p "," expected "," new | "atomic_load.i64" p   (all return old/current i64)
          | "global_id" 0|1|2:i64 (kernel only) | "spirv_module" (ptr to [u64 nbytes][SPIR-V words] of all kernels)
          | "select." T opnd(bool) "," a "," b   (T = i64|ptr|bool on CPU via test+cmov; kernels also f32|f64 via OpSelect)
+         | "select." VT8 opnd(VT8 mask) "," a "," b   (VT8 = f32x8|i32x8; per lane: mask sign bit ? a : b; vblendvps dst, b, a, mask; not in kernels)
          | "fnaddr" NAME | "spawn" NAME "," opnd(stack_top ptr) "," opnd(arg ptr) "," opnd(tid_word ptr)
          | "alloca" (LITERAL:i64 | SOANAME) | "sizeof" SOANAME | "field" SOANAME "." FIELD "," opnd(ptr) | "str" "\"...\""
 term     = "ret" opnd? | "br" target | "br" opnd "," target "," target | "br.prob(" P ")" opnd "," target "," target
 target   = LABEL ("(" args ")")?
 opnd     = "%"NAME | LITERAL ":" TYPE
 TYPE     = i64 | f64 | f32 | f32x8 | u8x32 | i32x8 | ptr | bool | void        VT = f64 | f32 | f32x8
-OP       = add sub mul div rem and or xor shl shr sar (i64) | and or xor (bool) | add sub mul div (f64 f32 f32x8)
-         | add sub and or xor eq gt (u8x32) | add sub mul and or xor eq gt (i32x8)   (vector eq/gt -> same vector type, lanes all-ones/zero)
+OP       = add sub mul div rem and or xor shl shr sar (i64) | and or xor (bool) | add sub mul div min max (f64 f32 f32x8)
+         | add sub and or xor andn eq gt min max (u8x32) | add sub mul and or xor andn eq gt min max shl shr sar (i32x8)   (vector eq/gt -> same vector type, lanes all-ones/zero)
+         | and or xor andn eq lt le gt ge (f32x8)   (compares -> f32x8 lane mask all-ones/zero, ordered quiet: NaN -> false; no ne)
          | eq ne lt le gt ge (i64, f64; eq ne also bool, ptr) -> bool
+           andn a, b = ~a & b. min/max: f32x8/f64/f32 = vminps/vmaxps/vminsd/vmaxsd/vminss/vmaxss (x86: NaN in either operand or min(+0,-0) -> b; never
+           commuted), i32x8 signed vpminsd/vpmaxsd, u8x32 unsigned vpminub/vpmaxub. No min/max for i64.
+           i32x8 shifts: count = i64 LITERAL (vpslld/vpsrld/vpsrad imm8, ymm source only; literal clamped to 255 as unsigned, so -1 -> 255)
+           or i32x8 per-lane count (vpsllvd/vpsrlvd/vpsravd). Counts >= 32 (unsigned): shl/shr -> 0, sar -> sign fill. Non-literal i64 count -> bad_literal.
 CAST     = sitofp.f64(i64) fptosi.i64(f64) zext.i64(bool) fpext.f64(f32) fptrunc.f32(f64)
            splat.f32x8(f32) splat.u8x32(i64 low byte) splat.i32x8(i64 low 32) inttoptr.ptr(i64) ptrtoint.i64(ptr)
            movemask.i64(u8x32: bit i = top bit of byte i) popcnt.i64 tzcnt.i64 lzcnt.i64 (i64; tzcnt/lzcnt of 0 = 64)
            bswap.i64(i64: byte order reversed; reg -> `bswap r64`, a single-use `load.i64` in the same block or a spilled operand -> `movbe r64, m64` (Zen 3 has MOVBE), constant folded; not in kernels)
+           sqrt.{f32x8,f64,f32} (vsqrtps/sd/ss; sqrt(-x) = default NaN) floor.{f32x8,f64,f32} (vroundps/sd/ss imm 9: floor, no precision exception; floor(-0.5) = -0.0)
+           fptosi.i32x8(f32x8: truncating vcvttps2dq; NaN/out of range -> 0x80000000) sitofp.f32x8(i32x8: vcvtdq2ps, round to nearest even)
+           bitcast.i32x8(f32x8) bitcast.f32x8(i32x8) (same bits, plain register move or none)
+           The result type in the op word picks the variant (fptosi.i32x8 vs fptosi.i64). Kernels: sqrt/floor (and min/max) of f32/f64 only.
 ```
 - Values must be defined textually before use and dominate every use. `soa` may be declared anywhere. Entry block has no params. Every block ends in `br`/`ret`; no fallthrough. Max 16 block params / edge args.
 - `fma.T a, b, c` = a*b + c. `load/store.f32x8` = aligned (`vmovaps`), `loadu/storeu.f32x8` = unaligned. `load/store` of `i64 ptr bool` move 8 bytes.
@@ -115,8 +126,11 @@ CAST     = sitofp.f64(i64) fptosi.i64(f64) zext.i64(bool) fpext.f64(f32) fptrunc
 - `str` = pointer to bytes after the code (read-only, no NUL added). Escapes: `\n \t \0 \\ \" \xHH` (exactly two hex digits, either case; else `bad_literal`). One line only.
 - `load16.i64` zero-extends 2 bytes (`movzx r32, WORD PTR`), `store16.i64` writes the low 2 bytes (`66 89` / `66 C7 imm16`); same address folding as load8/store8. Not in kernels (`not_in_kernel`).
 - `main() -> i64` or `main(%argc: i64, %argv: ptr, %envp: ptr) -> i64` is required (argv/envp = NULL-terminated arrays of C strings; entry stub: rdi=[rsp], rsi=rsp+8, rdx=rsi+8*argc+8). Any other signature -> `main_sig`. Its return value is the process exit code. Literals: `42:i64`, `0xff:i64`, `1.5:f64`, `1.5:f32`, `0:ptr`, `1:bool`. No vector literals (f32x8/u8x32/i32x8): use `splat`.
-- Int vectors (u8x32, i32x8) live in ymm like f32x8 (same vector pool, 32B spill slots, ymm args/return, ymm12-14 across calls). `load/store` = vmovdqa (32B aligned), `loadu/storeu` = vmovdqu; register moves/spills use vmovaps/vmovups. add/sub wrap; `gt` is a signed compare (vpcmpgtb/d). splat = vmovd+vpbroadcastb/d (or broadcast from a stack slot / rip constant). movemask = vpmovmskb. No vector shifts/shuffles yet.
-- Load-op fusion applies to int-vector binops too (operands swapped only for commutative ops, never for gt/sub). A fused aligned load no longer faults on misalignment (same as f32x8).
+- Int vectors (u8x32, i32x8) live in ymm like f32x8 (same vector pool, 32B spill slots, ymm args/return, ymm12-14 across calls). `load/store` = vmovdqa (32B aligned), `loadu/storeu` = vmovdqu; register moves/spills use vmovaps/vmovups. add/sub wrap; `gt` is a signed compare (vpcmpgtb/d). splat = vmovd+vpbroadcastb/d (or broadcast from a stack slot / rip constant). movemask = vpmovmskb. i32x8 shifts exist (see OP); no u8x32 shifts, no shuffles yet.
+- Load-op fusion applies to int-vector binops too (operands swapped only for commutative ops: add mul and or xor eq, and int min/max; never for sub/gt/andn/compares/float min-max). A fused aligned load no longer faults on misalignment (same as f32x8).
+  It also covers f32x8 and/or/xor/andn/min/max/compares, f64/f32 min/max and the per-lane count of variable i32x8 shifts (vpsllvd ymm, ymm, m256). Not: literal shifts, select, unary ops.
+- VEX imm8 forms: `vcmpps` predicate imm8 (eq 0x00, lt 0x11, le 0x12, gt 0x1E, ge 0x1D), `vroundps/sd/ss` imm8 9, `vpslld` count imm8, `vblendvps` mask register in imm8[7:4]. A RIP-relative operand is never combined with a trailing imm8 (pool fixups assume disp32 ends the instruction): floor of a literal loads the constant into a register first.
+- `tmp_vec2` excludes vector temps already taken by the same instruction (vector select may need two: b and mask when the dst is spilled).
 - `select` emits test+cmovne/cmove (never xor-zeroes after the test). popcnt/tzcnt/lzcnt take reg or memory sources and fold constants.
 - Float/vector code is VEX only. Tests assert zero legacy SSE.
 
@@ -136,7 +150,7 @@ CAST     = sitofp.f64(i64) fptosi.i64(f64) zext.i64(bool) fpext.f64(f32) fptrunc
 2. [x] Typed SSA parser + i64/f64 arithmetic, blocks, branches, calls. `fib(35)` runs native. `rigc --map`.
    - Debt: `perf_budget`, `mod` not parsed yet.
 3. [x] Pointers, slices, `soa`, `f32x8` with VEX `vmovaps`/`vfmadd231ps`. Zero legacy SSE in objdump.
-   - Debt: no i32/u32/u8 scalar types (use load8/load32 + shifts); no f64x4; no vector shifts/shuffles; no f32 compares; slices = ptr + i64 by convention; soa capacity is compile-time only.
+   - Debt: no i32/u32/u8 scalar types (use load8/load32 + shifts); no f64x4; no u8x32 shifts, no shuffles; no scalar f32 compares (f32x8 compares exist); no u8x32 select (vpblendvb); no constant folding of the new vector/float ops; slices = ptr + i64 by convention; soa capacity is compile-time only.
 4. [x] 100k-LOC synthetic generator + per-phase timings JSON in microseconds.
    - `tools/gen.py LINES SEED [hints]` simulates every fn in Python and bakes the expected hash into `main`; binary exits 0 iff compiler output matches.
 4b. [x] Speed pass: no-libc build, AVX2 lexer, strict layout, new backend (addressing modes, fusion, custom ABI, shrink-wrap), threads, `--cache`, `@inline`, `@unroll`/`@reduce`, `br.prob`, `@prefetch`, `align`.
@@ -155,7 +169,7 @@ CAST     = sitofp.f64(i64) fptosi.i64(f64) zext.i64(bool) fpext.f64(f32) fptrunc
      Control block (mmap'd 4 KiB): 0 fd, 8 ring ptr, 16 sqes ptr, 24 sq_entries, 256.. io_uring_params (sq_off at 296.., cq_off at 336..).
    - [x] 5d GPU (verified on lavapipe in cloud; RTX 3070 pending):
      - `kernel fn` -> SPIR-V 1.5 (Vulkan 1.2), PhysicalStorageBuffer64: a kernel `ptr` is a GPU buffer device address, so ptradd/load/store work like CPU code. Params arrive as push constants, 8 bytes per param in order (max 16 = 128 B). Types: i64, ptr, f32, f64 (bool only as values).
-     - Kernel subset: int/bool/f32/f64 ops, cmp, casts (no splat/movemask/popcnt/tzcnt/lzcnt), fma (GLSL Fma), load/store.{i64,ptr,f32,f64} (aligned), load32/store32.i64 (u32 in GPU memory, OpUConvert to/from u64), select (OpSelect), ptradd, global_id, br, ret. No 256-bit types. No calls/syscalls/alloca/atomics/vectors/contracts (`not_in_kernel`).
+     - Kernel subset: int/bool/f32/f64 ops, cmp, casts (no splat/movemask/popcnt/tzcnt/lzcnt), fma (GLSL Fma), sqrt/floor/min/max of f32/f64 (GLSL.std.450 Sqrt 31, Floor 8, FMin 37, FMax 40; NaN results are undefined on the GPU, unlike the CPU rule), load/store.{i64,ptr,f32,f64} (aligned), load32/store32.i64 (u32 in GPU memory, OpUConvert to/from u64), select (OpSelect), ptradd, global_id, br, ret. No 256-bit types. No calls/syscalls/alloca/atomics/vectors/contracts (`not_in_kernel`).
      - Structured CFG is derived automatically: block params -> OpPhi; loop = header with exactly one back edge (latch = continue target) and exactly one exit block (= loop merge); other conditional branches get OpSelectionMerge at the immediate post-dominator unless they break/continue. Violations -> `kernel_cfg` with a hint (e.g. "add a separate join block" when two constructs would share a merge).
      - `rigc f.rig --spirv out.spv` writes the module (main optional then). Every kernel test is validated with `spirv-val --target-env vulkan1.2`.
      - `tools/rigvk.c` (C, links libvulkan; `make gpu` -> build/rigvk) is the only libc/Vulkan code. rig binaries stay static/no-libc and talk to it over a shared memfd (dup2'd to fd 3 in the helper) + cross-process futexes.
@@ -193,7 +207,7 @@ CAST     = sitofp.f64(i64) fptosi.i64(f64) zext.i64(bool) fpext.f64(f32) fptrunc
 ## Verified on the real 5800X (2026-11-27, CachyOS kernel 7.3.6, GCC 16.2.1, THP=always, amd-pstate-epp performance, perf_event_paranoid=2)
 - [x] `--profile-json` HW counters work (cycles, instructions, branches, l1d; ipc ~2.6 on tests/rig/threads.rig). `llc_read_miss` ENOENT (no generic LLC event on Zen 3).
 - [x] `std/thread.rig` pins worker i to cpu i (verified via /proc/PID/task/*/status). SMT siblings are cpu i and i+8, so workers 0-7 = one per physical core.
-- [x] `make test` passes (1154 ok). `make bench` passes. Best-of runs, 5800X vs cloud Xeon (PR #1): 100k compile all threads 2.0 ms (Xeon 6.3), 1 thread 9.9 (14.4), whole process 2.1 (7.0), warm --cache 0.93 (2.4), tiny 0.22 (0.51), fib 30.2 (50.4), fib @inline 15.4 (31.8), saxpy 45.4 (46.1, DRAM-bound), dot 125 (183), dot @unroll 36.6 (57.4), loop 171 (261), mem 97 (147), calls 214 (260), calls @inline 101 (110).
+- [x] `make test` passes (1154 ok; 1300 after the AVX2 renderer ops, 2026-11-28, incl. `tests/gpu/e2e.rig` `mathk` on the RTX 3070). `make bench` passes. Best-of runs, 5800X vs cloud Xeon (PR #1): 100k compile all threads 2.0 ms (Xeon 6.3), 1 thread 9.9 (14.4), whole process 2.1 (7.0), warm --cache 0.93 (2.4), tiny 0.22 (0.51), fib 30.2 (50.4), fib @inline 15.4 (31.8), saxpy 45.4 (46.1, DRAM-bound), dot 125 (183), dot @unroll 36.6 (57.4), loop 171 (261), mem 97 (147), calls 214 (260), calls @inline 101 (110).
 - [x] `tests/gpu/e2e.rig` passes 5/5 on the RTX 3070; `gpu_mode` = 1 (zero-copy).
 - Compiler threading (2026-11-28): 100k compile mean 4.4 -> 2.7 ms (hyperfine), best 3.6 -> 2.0 ms, peak RSS 14 -> 5.5 MiB. Fixes: largest-chunk-first queue (gen.py's 4.9k-line `main` used to start last), name table sized up front + batch-populated, main region THP only when single-threaded, physical-core default, tree spawn, parallel scan. 8 = 12 = 16 threads in wall time. Remaining serial path (~0.6 ms): read 0.09, scan ~0.17, 525 `soa` parsed serially ~0.13 (synthetic; real code has few), link+write ~0.2. Debt: parallel `soa` parse, batch-populate the code region (finish_fn = half of the remaining 444 faults).
 - Desktop toolchain differences seen: GCC 16 `-Werror=unused-but-set-variable`; kernel 7.x ETXTBSY window; THP=always (cloud: madvise).

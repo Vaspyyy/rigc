@@ -66,6 +66,42 @@ done:
   ret
 }
 
+kernel fn mathk(%buf: ptr, %n: i64) -> void {
+entry:
+  %i: i64 = global_id 0:i64
+  %in: bool = lt.i64 %i, %n
+  br %in, body, done
+body:
+  %x: f64 = sitofp.f64 %i
+  %hx: f64 = mul.f64 %x, 0.5:f64
+  %h: f64 = sub.f64 %hx, 7.25:f64
+  %fl: f64 = floor.f64 %h
+  %xx: f64 = mul.f64 %x, %x
+  %sq: f64 = sqrt.f64 %xx
+  %mn: f64 = min.f64 %fl, 2.0:f64
+  %h32: f32 = fptrunc.f32 %h
+  %fl32: f32 = floor.f32 %h32
+  %mx32: f32 = max.f32 %fl32, -3.0:f32
+  %mxe: f64 = fpext.f64 %mx32
+  %xx32: f32 = fptrunc.f32 %xx
+  %sq32: f32 = sqrt.f32 %xx32
+  %sqe: f64 = fpext.f64 %sq32
+  %o: i64 = mul.i64 %i, 40:i64
+  %p0: ptr = ptradd.ptr %buf, %o
+  store.f64 %p0, %fl
+  %p1: ptr = ptradd.ptr %p0, 8:i64
+  store.f64 %p1, %sq
+  %p2: ptr = ptradd.ptr %p0, 16:i64
+  store.f64 %p2, %mn
+  %p3: ptr = ptradd.ptr %p0, 24:i64
+  store.f64 %p3, %mxe
+  %p4: ptr = ptradd.ptr %p0, 32:i64
+  store.f64 %p4, %sqe
+  br done
+done:
+  ret
+}
+
 fn run(%force_copy: i64) -> i64 {
 entry:
   %helper: ptr = str "build/rigvk\0"
@@ -178,6 +214,53 @@ fchk2(%cj: i64):
   %cj2: i64 = add.i64 %cj, 1:i64
   br %cok, fchk(%cj2), e16
 done2:
+  %mb: ptr = ptradd.ptr %heap, 196608:i64
+  %dmb: ptr = call gpu_addr(%g, %mb)
+  store.ptr %pc, %dmb
+  store.i64 %pc1, 64:i64
+  %name4: ptr = str "mathk\0"
+  %st4: i64 = call gpu_dispatch(%g, %name4, 1:i64, 1:i64, 1:i64)
+  %st4ok: bool = eq.i64 %st4, 0:i64
+  br %st4ok, mchk(0:i64), e17
+mchk(%mi: i64):
+  %mmore: bool = lt.i64 %mi, 64:i64
+  br %mmore, mchk2(%mi), done3
+mchk2(%mj: i64):
+  %mx: f64 = sitofp.f64 %mj
+  %mhx: f64 = mul.f64 %mx, 0.5:f64
+  %mh: f64 = sub.f64 %mhx, 7.25:f64
+  %wfl: f64 = floor.f64 %mh
+  %wmn: f64 = min.f64 %wfl, 2.0:f64
+  %wmx: f64 = max.f64 %wfl, -3.0:f64
+  %mo: i64 = mul.i64 %mj, 40:i64
+  %q0: ptr = ptradd.ptr %mb, %mo
+  %g0: f64 = load.f64 %q0
+  %q1: ptr = ptradd.ptr %q0, 8:i64
+  %g1: f64 = load.f64 %q1
+  %q2: ptr = ptradd.ptr %q0, 16:i64
+  %g2: f64 = load.f64 %q2
+  %q3: ptr = ptradd.ptr %q0, 24:i64
+  %g3: f64 = load.f64 %q3
+  %q4: ptr = ptradd.ptr %q0, 32:i64
+  %g4: f64 = load.f64 %q4
+  %ok0: bool = eq.f64 %g0, %wfl
+  %ok2: bool = eq.f64 %g2, %wmn
+  %ok3: bool = eq.f64 %g3, %wmx
+  %d1: f64 = sub.f64 %g1, %mx
+  %d4: f64 = sub.f64 %g4, %mx
+  %e1a: bool = lt.f64 %d1, 0.001:f64
+  %e1b: bool = gt.f64 %d1, -0.001:f64
+  %e4a: bool = lt.f64 %d4, 0.001:f64
+  %e4b: bool = gt.f64 %d4, -0.001:f64
+  %ok02: bool = and.bool %ok0, %ok2
+  %ok023: bool = and.bool %ok02, %ok3
+  %oka: bool = and.bool %e1a, %e1b
+  %okb: bool = and.bool %e4a, %e4b
+  %okab: bool = and.bool %oka, %okb
+  %mok: bool = and.bool %ok023, %okab
+  %mj2: i64 = add.i64 %mj, 1:i64
+  br %mok, mchk(%mj2), e17
+done3:
   %mode: i64 = call gpu_mode(%g)
   call gpu_close(%g)
   ret %mode
@@ -195,6 +278,8 @@ e15:
   ret 15:i64
 e16:
   ret 16:i64
+e17:
+  ret 17:i64
 }
 
 fn main() -> i64 {

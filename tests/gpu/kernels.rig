@@ -86,3 +86,28 @@ body:
 done:
   ret
 }
+
+kernel fn mathk2(%buf: ptr, %n: i64, %lo: f32) -> void {
+entry:
+  %i: i64 = global_id 0:i64
+  %in: bool = lt.i64 %i, %n
+  br %in, body, done
+body:
+  %o: i64 = mul.i64 %i, 8:i64
+  %p: ptr = ptradd.ptr %buf, %o
+  %v: f64 = load.f64 %p
+  %a: f64 = max.f64 %v, 0.0:f64
+  %s: f64 = sqrt.f64 %a
+  %f: f64 = floor.f64 %s
+  %v32: f32 = fptrunc.f32 %f
+  %m32: f32 = min.f32 %v32, %lo
+  %s32: f32 = sqrt.f32 %m32
+  %f32: f32 = floor.f32 %s32
+  %x32: f32 = max.f32 %f32, %lo
+  %r: f64 = fpext.f64 %x32
+  %r2: f64 = min.f64 %r, %f
+  store.f64 %p, %r2
+  br done
+done:
+  ret
+}

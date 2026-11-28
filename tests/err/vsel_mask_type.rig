@@ -1,0 +1,8 @@
+fn main() -> i64 {
+entry:
+  %m: ptr = alloca 64:i64
+  %a: f32x8 = load.f32x8 %m
+  %k: i32x8 = load.i32x8 %m
+  %s: f32x8 = select.f32x8 %k, %a, %a
+  ret 0:i64
+}

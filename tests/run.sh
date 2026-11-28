@@ -36,7 +36,7 @@ ops() {
   for want in "$@"; do
     echo "$d" | grep -qE "$want" && ok "$name:op:$want" || bad "$name:op:$want" "missing"
   done
-  echo "$d" | grep -qE '\s((add|sub|mul|div)(sd|ss|ps)|movsd|movss|movaps|movups|ucomisd|cvtsi2sd|cvttsd2si|cvtss2sd|cvtsd2ss|movq|movd|broadcastss)\s' \
+  echo "$d" | grep -qE '\s((add|sub|mul|div|min|max|sqrt)(sd|ss|ps)|(and|andn|or|xor)ps|cmp[a-z_]*ps|round(ps|sd|ss)|cvttps2dq|cvtdq2ps|blendvps|movsd|movss|movaps|movups|ucomisd|cvtsi2sd|cvttsd2si|cvtss2sd|cvtsd2ss|movq|movd|broadcastss)\s' \
     && bad "$name:no_legacy_sse" "legacy SSE found" || ok "$name:no_legacy_sse"
 }
 
@@ -265,7 +265,7 @@ err kernel_sig
 err kernel_cfg
 err call_sig_kernel call_sig
 
-LEGACY_INT_SSE='\s(pand|por|pxor|paddb|paddd|psubb|psubd|pmulld|pcmpeqb|pcmpeqd|pcmpgtb|pcmpgtd|pmovmskb|movdqa|movdqu|pbroadcastb|pbroadcastd)\s'
+LEGACY_INT_SSE='\s(pand|pandn|por|pxor|paddb|paddd|psubb|psubd|pmulld|pcmpeqb|pcmpeqd|pcmpgtb|pcmpgtd|pmovmskb|movdqa|movdqu|pbroadcastb|pbroadcastd|pminsd|pmaxsd|pminub|pmaxub|pslld|psrld|psrad)\s'
 run vecint 61
 ops vecint 'vpaddb +ymm[0-9]+,ymm[0-9]+,YMMWORD PTR \[r[a-z0-9]+\+0x1\]' 'vpsubb +ymm[0-9]+,ymm[0-9]+,ymm[0-9]+' 'vpcmpeqb +ymm[0-9]+,ymm[0-9]+,ymm[0-9]+' \
   'vpcmpgtb +ymm[0-9]+,ymm[0-9]+,ymm[0-9]+' 'vpmovmskb +[a-z0-9]+,ymm[0-9]+' 'vpbroadcastb +ymm[0-9]+,BYTE PTR \[rip\+0x' 'vpbroadcastd +ymm[0-9]+,DWORD PTR \[rip\+0x' \
@@ -317,6 +317,55 @@ echo "$d" | grep -qE '66 41 89 03 +\smov +WORD PTR \[r11\],ax' && ok mem16:regs0
 echo "$d" | grep -qE 'push +ax' && bad mem16:regs0:no_push16 present || ok mem16:regs0:no_push16
 err bad_escape bad_literal
 err not_in_kernel_load16 not_in_kernel
+
+Y='ymm[0-9]+'
+run vecfp 7 "$(python3 tools/vecref.py vecfp)"
+ops vecfp "vminps +$Y,$Y,$Y" "vmaxps +$Y,$Y,$Y" "vandps +$Y,$Y,$Y" "vorps +$Y,$Y,$Y" "vxorps +$Y,$Y,$Y" "vandnps +$Y,$Y,$Y" \
+  "c2 [0-9a-f]{2} 00 +\svcmpeqps +$Y,$Y,$Y" "c2 [0-9a-f]{2} 11 +\svcmplt_oqps +$Y,$Y,$Y" "c2 [0-9a-f]{2} 12 +\svcmple_oqps +$Y,$Y,$Y" \
+  "c2 [0-9a-f]{2} 1e +\svcmpgt_oqps +$Y,$Y,$Y" "c2 [0-9a-f]{2} 1d +\svcmpge_oqps +$Y,$Y,$Y" "vsqrtps +$Y," "vroundps +$Y,$Y,0x9" \
+  "vcvttps2dq +$Y,$Y" "vcvtdq2ps +$Y,$Y" "vblendvps +$Y,$Y,$Y,$Y" "vminps +$Y,$Y,YMMWORD PTR \[r[a-z0-9]+\]" \
+  "vcmple_oqps +$Y,$Y,YMMWORD PTR \[r[a-z0-9]+(\+0x0)?\]" "vandnps +$Y,$Y,YMMWORD PTR \[r[a-z0-9]+(\+0x0)?\]"
+nops vecfp "$LEGACY_INT_SSE"
+$R tests/rig/vecfp.rig -o "$T/vecfp_r0" --regs 0 && d=$(dis "$T/vecfp_r0")
+for want in 'vminps +ymm15,ymm15,YMMWORD PTR \[rsp\+0x[0-9a-f]+\]' 'vcmplt_oqps +ymm15,ymm15,YMMWORD PTR \[rsp' 'vandnps +ymm15,ymm15,YMMWORD PTR \[rsp' \
+  'vsqrtps +ymm15,YMMWORD PTR \[rsp' 'vroundps +ymm15,YMMWORD PTR \[rsp\+0x[0-9a-f]+\],0x9' 'vcvttps2dq +ymm15,YMMWORD PTR \[rsp' 'vcvtdq2ps +ymm15,YMMWORD PTR \[rsp' \
+  'vblendvps +ymm15,ymm0,YMMWORD PTR \[rsp\+0x[0-9a-f]+\],ymm1'; do
+  echo "$d" | grep -qE "$want" && ok "vecfp:regs0:op:$want" || bad "vecfp:regs0:op:$want" missing
+done
+run vecshift 9 "$(python3 tools/vecref.py vecshift)"
+ops vecshift "vpslld +$Y,$Y,0x0\$" "vpslld +$Y,$Y,0x1f" "vpslld +$Y,$Y,0x20" "vpslld +$Y,$Y,0x21" "vpslld +$Y,$Y,0xff" "vpsrld +$Y,$Y,0x0\$" "vpsrld +$Y,$Y,0x1f" \
+  "vpsrld +$Y,$Y,0x20" "vpsrld +$Y,$Y,0x21" "vpsrad +$Y,$Y,0x0\$" "vpsrad +$Y,$Y,0x1f" "vpsrad +$Y,$Y,0x20" "vpsrad +$Y,$Y,0x21" "vpsrad +$Y,$Y,0x4\$" "vpsrad +$Y,$Y,0xff" \
+  "vpsllvd +$Y,$Y,$Y" "vpsrlvd +$Y,$Y,$Y" "vpsravd +$Y,$Y,$Y" "vpminsd +$Y,$Y,$Y" "vpmaxsd +$Y,$Y,$Y" "vpandn +$Y,$Y,$Y" "vpminub +$Y,$Y," "vpmaxub +$Y,$Y," \
+  "vpsllvd +$Y,$Y,YMMWORD PTR \[r[a-z0-9]+\]" "vpminsd +$Y,$Y,YMMWORD PTR \[r[a-z0-9]+(\+0x0)?\]" "vpmaxub +$Y,$Y,YMMWORD PTR \[r[a-z0-9]+(\+0x0)?\]"
+nops vecshift "$LEGACY_INT_SSE"
+$R tests/rig/vecshift.rig -o "$T/vecshift_r0" --regs 0 && d=$(dis "$T/vecshift_r0")
+for want in 'vpslld +ymm15,ymm15,0x21' 'vpsrad +ymm15,ymm15,0xff' 'vpsllvd +ymm15,ymm15,YMMWORD PTR \[rsp' 'vpsravd +ymm15,ymm15,YMMWORD PTR \[rsp' \
+  'vpminsd +ymm15,ymm15,YMMWORD PTR \[rsp' 'vpminub +ymm15,ymm15,YMMWORD PTR \[rsp' 'vpandn +ymm15,ymm15,YMMWORD PTR \[rsp'; do
+  echo "$d" | grep -qE "$want" && ok "vecshift:regs0:op:$want" || bad "vecshift:regs0:op:$want" missing
+done
+echo "$d" | grep -qE 'vps(ll|rl|ra)d +ymm[0-9]+,(\(bad\)|YMMWORD)' && bad vecshift:regs0:imm_shift_reg_only "memory form" || ok vecshift:regs0:imm_shift_reg_only
+run scalarfp 5 "$(python3 tools/vecref.py scalarfp)"
+ops scalarfp 'vminsd +xmm0,xmm0,xmm1' 'vmaxsd +xmm0,xmm0,xmm1' 'vminss +xmm0,xmm0,xmm1' 'vmaxss +xmm0,xmm0,xmm1' 'vsqrtsd +xmm0,xmm0,xmm0' 'vsqrtss +xmm0,xmm0,xmm0' \
+  'c4 e3 79 0b c0 09 +\svroundsd +xmm0,xmm0,xmm0,0x9' 'c4 e3 79 0a c0 09 +\svroundss +xmm0,xmm0,xmm0,0x9' 'vminsd +xmm0,xmm0,QWORD PTR \[rdi\]' \
+  'vmaxss +xmm1,xmm1,DWORD PTR \[rdi\+0x8\]' 'vminsd +xmm[0-9]+,xmm[0-9]+,QWORD PTR \[rip\+0x'
+$R tests/rig/scalarfp.rig -o "$T/scalarfp_r0" --regs 0 && d=$(dis "$T/scalarfp_r0")
+for want in 'vminsd +xmm15,xmm15,QWORD PTR \[rsp\+0x8\]' 'vmaxss +xmm15,xmm15,DWORD PTR \[rsp\+0x8\]' 'vsqrtsd +xmm15,xmm15,QWORD PTR \[rsp\]' \
+  'vroundsd +xmm15,xmm15,QWORD PTR \[rsp\],0x9' 'vroundss +xmm15,xmm15,DWORD PTR \[rsp\],0x9' 'vsqrtss +xmm15,xmm15,DWORD PTR \[rsp\]'; do
+  echo "$d" | grep -qE "$want" && ok "scalarfp:regs0:op:$want" || bad "scalarfp:regs0:op:$want" missing
+done
+err shift_count_type type_mismatch
+err shift_count_var bad_literal
+err vsel_bool_mask type_mismatch
+err vsel_mask_type type_mismatch
+err fcmp_vec_ne bad_op_type
+err min_i64 bad_op_type
+err not_in_kernel_vmath not_in_kernel
+err not_in_kernel_vsel not_in_kernel
+spirv-dis "$T/kernels.spv" 2>/dev/null | grep -q 'ExtInst %double %1 Sqrt' && ok spirv:glsl_sqrt || { command -v spirv-dis >/dev/null && bad spirv:glsl_sqrt missing || echo '{"test":"spirv:glsl","skipped":"spirv-dis not installed"}'; }
+for want in 'ExtInst %float %1 Floor' 'ExtInst %double %1 Floor' 'ExtInst %float %1 Sqrt' 'ExtInst %float %1 FMin' 'ExtInst %double %1 FMin' 'ExtInst %float %1 FMax' 'ExtInst %double %1 FMax'; do
+  command -v spirv-dis >/dev/null || break
+  spirv-dis "$T/kernels.spv" 2>/dev/null | grep -q "$want" && ok "spirv:glsl:$want" || bad "spirv:glsl:$want" missing
+done
 
 prof() {
   name=$1 want=$2
