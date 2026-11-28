@@ -44,6 +44,7 @@ const GPU_GC_REC_BYTES: i64 = 32:i64
 const GPU_GC_KEEP: i64 = 16:i64
 const GPU_CONTRACT: i64 = -7:i64
 const GPU_DRIVER_CRASH: i64 = -8:i64
+const GPU_COMPILE_LIMIT: i64 = -9:i64
 const GPU_PCACHE: i64 = 776:i64
 const GPU_PCACHE_BYTES: i64 = 784:i64
 const GPU_PCACHE_OFF: i64 = 0:i64

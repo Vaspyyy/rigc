@@ -8,6 +8,14 @@ entry:
   ret
 }
 
+kernel fn crashme2(%out: ptr) -> void {
+entry:
+  %g: i64 = global_id 0:i64
+  %o: i64 = add.i64 %g, 1:i64
+  store.i64 %out, %o
+  ret
+}
+
 fn main(%argc: i64, %argv: ptr, %envp: ptr) -> i64 {
 entry:
   %a1: ptr = ptradd.ptr %argv, 8:i64
@@ -18,8 +26,16 @@ entry:
 opened:
   %mod: ptr = spirv_module
   %lr: i64 = call gpu_load(%g, %mod)
+  %all: bool = gt.i64 %argc, 2:i64
+  br %all, pall, pone
+pall:
+  %sa: i64 = call gpu_prepare_all(%g)
+  br report(%sa)
+pone:
   %n: ptr = str "crashme\0"
-  %st: i64 = call gpu_prepare(%g, %n)
+  %s1: i64 = call gpu_prepare(%g, %n)
+  br report(%s1)
+report(%st: i64):
   %w: ptr = call w_new(1:i64, 256:i64)
   %s: ptr = str "status=\0"
   call w_cstr(%w, %s)

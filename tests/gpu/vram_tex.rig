@@ -1,0 +1,34 @@
+import "std/gpu.rig"
+import "std/fmt.rig"
+
+fn main(%argc: i64, %argv: ptr, %envp: ptr) -> i64 {
+entry:
+  %a1: ptr = ptradd.ptr %argv, 8:i64
+  %helper: ptr = load.ptr %a1
+  %w: ptr = call w_new(1:i64, 256:i64)
+  %g: ptr = call gpu_open(%helper, 1048576:i64, 0:i64)
+  %ok: bool = ne.ptr %g, 0:ptr
+  %s: ptr = str "open=\0"
+  call w_cstr(%w, %s)
+  %o: i64 = zext.i64 %ok
+  call w_i64(%w, %o)
+  br %ok, opened, show
+opened:
+  %opt: i64 = call gpu_tex_options(6:i64, 1:i64, 0:i64, 0:i64)
+  %r: i64 = call gpu_tex_create(%g, 128:i64, 1024:i64, 1024:i64, 1:i64, %opt)
+  %t: ptr = str " tex=\0"
+  call w_cstr(%w, %t)
+  call w_i64(%w, %r)
+  %b: i64 = call gpu_tex_bytes(%g)
+  %big: bool = ge.i64 %b, 4194304:i64
+  %bi: i64 = zext.i64 %big
+  %bs: ptr = str " bytes_ok=\0"
+  call w_cstr(%w, %bs)
+  call w_i64(%w, %bi)
+  call gpu_close(%g)
+  br show
+show:
+  call w_char(%w, 10:i64)
+  %f: i64 = call w_flush(%w)
+  ret 0:i64
+}

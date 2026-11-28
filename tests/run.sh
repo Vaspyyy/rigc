@@ -254,6 +254,7 @@ err noinline_both syntax
 GPU_E2E="e2e_texture_heap e2e_calls e2e_vram stencil e2e_fpops e2e_math e2e_cfg e2e_i32 e2e_trans e2e_vec4 e2e_vec4ops e2e_i32x4 e2e_uns e2e_atomics e2e_atomicf e2e_shared e2e_tex e2e_kcpu e2e_async e2e_export e2e_cfg2 e2e_noinline e2e_nestloop"
 GPU_VAL="dup_types tex_ops e2e_pcache e2e_signal e2e_listcost e2e_contract"
 export RIGVK_PIPELINE_CACHE="$T/pcache_suite"
+export RIGVK_VRAM_WAIT_MS="${RIGVK_VRAM_WAIT_MS:-45000}"
 for k in kernels e2e $GPU_E2E $GPU_VAL; do
   if $R "tests/gpu/$k.rig" -o "$T/gpu_$k" --spirv "$T/$k.spv" 2>"$T/$k.err" && [ "$(head -c 4 "$T/$k.spv" | od -An -tx1 | tr -d ' ')" = "03022307" ]; then ok "spirv:$k:magic"
   else bad "spirv:$k:magic" "$(head -3 "$T/$k.err")"; fi
@@ -300,7 +301,7 @@ if [ -f /usr/include/vulkan/vulkan.h ] && make -s build/rigvk >/dev/null 2>&1 &&
   $R tests/gpu/e2e_contract.rig -o "$T/gpu_e2e_contract_nc" --no-contracts && e=$(timeout 60 "$T/gpu_e2e_contract_nc" n 2>&1); c=$?
   [ "$c" = 0 ] && [ -z "$e" ] && ok gpu:contract:no_contracts || bad gpu:contract:no_contracts "exit $c $e"
   if vulkaninfo 2>/dev/null | grep -q VK_EXT_memory_budget; then
-    if cc -std=c11 -O2 -pthread tools/rigvk.c tests/gpu/vram_wait.c -Wl,--wrap=vkGetPhysicalDeviceMemoryProperties2 -lvulkan -o "$T/rigvk_vram" && $R tests/gpu/vram_wait.rig -o "$T/vram_wait"; then
+    if cc -std=c11 -O2 -pthread tools/rigvk.c tests/gpu/vram_wait.c -Wl,--wrap=vkGetPhysicalDeviceMemoryProperties2,--wrap=vkAllocateMemory,--wrap=vkCreateDevice -lvulkan -o "$T/rigvk_vram" && $R tests/gpu/vram_wait.rig -o "$T/vram_wait" && $R tests/gpu/vram_tex.rig -o "$T/vram_tex"; then
       vw() { timeout 30 "$T/vram_wait" "$T/rigvk_vram" 2>"$T/vw.err"; }
       o=$(unset RIGVK_VRAM_WAIT_MS; RIGVK_TEST_BUDGET_FAILS=-1 vw)
       [ "$o" = open=0 ] && grep -qxE '\{"err":"vk","call":"vram_budget","result":-2,"asked":16777216,"budget":[0-9]+,"in_use":[0-9]+,"heap":[0-9]+,"waited_ms":0\}' "$T/vw.err" && [ "$(wc -l < "$T/vw.err")" = 1 ] && ok gpu:vram_budget:numbers || bad gpu:vram_budget:numbers "$o $(cat "$T/vw.err")"
@@ -310,16 +311,44 @@ if [ -f /usr/include/vulkan/vulkan.h ] && make -s build/rigvk >/dev/null 2>&1 &&
       [ "$o" = open=1 ] && [ ! -s "$T/vw.err" ] && ok gpu:vram_budget:wait_then_open || bad gpu:vram_budget:wait_then_open "$o $(cat "$T/vw.err")"
       o=$(RIGVK_TEST_BUDGET_FAILS=-1 RIGVK_VRAM_WAIT_MS=300 vw)
       [ "$o" = open=0 ] && grep -qE '"waited_ms":([3-9][0-9]{2}|[1-9][0-9]{3,})\}$' "$T/vw.err" && ok gpu:vram_budget:wait_timeout || bad gpu:vram_budget:wait_timeout "$o $(cat "$T/vw.err")"
+      vt() { (unset RIGVK_VRAM_WAIT_MS; export RIGVK_TEST_ALLOC_MIN=4194304; env "$@" timeout 30 "$T/vram_tex" "$T/rigvk_vram" 2>"$T/vt.err"); }
+      nums='"asked":[0-9]+,"budget":[0-9]+,"in_use":[0-9]+,"heap":[0-9]+,"waited_ms"'
+      o=$(vt RIGVK_TEST_ALLOC_FAILS=5)
+      [ "$o" = "open=1 tex=-3 bytes_ok=0" ] && grep -qxE '\{"err":"rigvk_texture","result":-2,"asked":(419[0-9]{4}|4[2-9][0-9]{5}),"budget":[0-9]+,"in_use":[0-9]+,"heap":[0-9]+,"waited_ms":0\}' "$T/vt.err" && ok gpu:vram_wait:texture_numbers || bad gpu:vram_wait:texture_numbers "$o $(cat "$T/vt.err")"
+      o=$(vt RIGVK_TEST_ALLOC_FAILS=5 RIGVK_VRAM_WAIT_MS=10000)
+      [ "$o" = "open=1 tex=0 bytes_ok=1" ] && ! grep -q '"err"' "$T/vt.err" && ok gpu:vram_wait:texture_alloc_retry || bad gpu:vram_wait:texture_alloc_retry "$o $(cat "$T/vt.err")"
+      o=$(vt RIGVK_TEST_ALLOC_FAILS=-1 RIGVK_VRAM_WAIT_MS=300)
+      [ "$o" = "open=1 tex=-3 bytes_ok=0" ] && grep -qE '^\{"err":"rigvk_texture","result":-2,'"$nums"':([3-9][0-9]{2}|[1-9][0-9]{3,})\}$' "$T/vt.err" && ok gpu:vram_wait:texture_timeout || bad gpu:vram_wait:texture_timeout "$o $(cat "$T/vt.err")"
+      o=$(vt RIGVK_TEST_BUDGET_SKIP=2 RIGVK_TEST_BUDGET_FAILS=4 RIGVK_VRAM_WAIT_MS=10000)
+      [ "$o" = "open=1 tex=0 bytes_ok=1" ] && ! grep -q '"err"' "$T/vt.err" && ok gpu:vram_wait:texture_budget_retry || bad gpu:vram_wait:texture_budget_retry "$o $(cat "$T/vt.err")"
+      o=$(vt RIGVK_TEST_DEVICE_FAILS=3)
+      [ "$o" = open=0 ] && grep -qxE '\{"err":"vk","call":"vkCreateDevice\(pd, &dci, 0, &dev\)","result":-2,"asked":0,"budget":[0-9]+,"in_use":[0-9]+,"heap":[0-9]+,"waited_ms":0\}' "$T/vt.err" && ok gpu:vram_wait:device_numbers || bad gpu:vram_wait:device_numbers "$o $(cat "$T/vt.err")"
+      o=$(vt RIGVK_TEST_DEVICE_FAILS=3 RIGVK_VRAM_WAIT_MS=10000)
+      [ "$o" = "open=1 tex=0 bytes_ok=1" ] && ! grep -q '"err"' "$T/vt.err" && ok gpu:vram_wait:device_retry || bad gpu:vram_wait:device_retry "$o $(cat "$T/vt.err")"
+      o=$(vt RIGVK_TEST_DEVICE_FAILS=3 RIGVK_TEST_DEVICE_INIT=1 RIGVK_VRAM_WAIT_MS=10000)
+      [ "$o" = "open=1 tex=0 bytes_ok=1" ] && ! grep -q '"err"' "$T/vt.err" && ok gpu:vram_wait:device_init_failed_retry || bad gpu:vram_wait:device_init_failed_retry "$o $(cat "$T/vt.err")"
+      o=$(unset RIGVK_VRAM_WAIT_MS; RIGVK_TEST_ALLOC_FAILS=3 RIGVK_TEST_ALLOC_MIN=16777216 RIGVK_VRAM_WAIT_MS=10000 vw)
+      [ "$o" = open=1 ] && ! grep -q '"err"' "$T/vw.err" && ok gpu:vram_wait:heap_alloc_retry || bad gpu:vram_wait:heap_alloc_retry "$o $(cat "$T/vw.err")"
     else bad gpu:vram_budget:build failed; fi
   else echo '{"test":"gpu:vram_budget","skipped":"no VK_EXT_memory_budget"}'; fi
-  if cc -std=c11 -O2 -pthread tools/rigvk.c tests/gpu/driver_crash.c -Wl,--wrap=vkCreateComputePipelines -lvulkan -o "$T/rigvk_crash" && $R tests/gpu/driver_crash.rig -o "$T/driver_crash"; then
+  if cc -std=gnu11 -O2 -pthread tools/rigvk.c tests/gpu/driver_crash.c -Wl,--wrap=vkCreateComputePipelines -lvulkan -o "$T/rigvk_crash" && $R tests/gpu/driver_crash.rig -o "$T/driver_crash"; then
     o=$( (ulimit -c 0; RIGVK_PIPELINE_CACHE=off RIGVK_TEST_CRASH=1 timeout 30 "$T/driver_crash" "$T/rigvk_crash") 2>"$T/crash.err")
-    [ "$o" = status=-8 ] && [ "$(cat "$T/crash.err")" = '{"err":"rigvk_driver_crash","signal":11,"entry":"crashme"}' ] && ok gpu:driver_crash:reported || bad gpu:driver_crash:reported "$o $(cat "$T/crash.err")"
-    o=$(RIGVK_PIPELINE_CACHE=off timeout 30 "$T/driver_crash" "$T/rigvk_crash" 2>&1)
+    [ "$o" = status=-8 ] && grep -qxF '{"err":"rigvk_driver_crash","signal":11,"entry":"crashme"}' "$T/crash.err" && ok gpu:driver_crash:reported || bad gpu:driver_crash:reported "$o $(cat "$T/crash.err")"
+    o=$( (ulimit -c 0; RIGVK_PIPELINE_CACHE=off RIGVK_TEST_CRASH=crashme2 timeout 30 "$T/driver_crash" "$T/rigvk_crash" all) 2>"$T/crash.err")
+    [ "$o" = status=-8 ] && grep -qxF '{"err":"rigvk_driver_crash","signal":11,"entry":"crashme2"}' "$T/crash.err" && ok gpu:driver_crash:prepare_all || bad gpu:driver_crash:prepare_all "$o $(cat "$T/crash.err")"
+    o=$( (ulimit -c 0; RIGVK_PIPELINE_CACHE=off RIGVK_TEST_CRASH=1 RIGVK_TEST_CRASH_THREAD=1 timeout 30 "$T/driver_crash" "$T/rigvk_crash") 2>"$T/crash.err")
+    [ "$o" = status=-8 ] && grep -qxF '{"err":"rigvk_driver_crash","signal":11,"entry":"crashme"}' "$T/crash.err" && ok gpu:driver_crash:driver_thread || bad gpu:driver_crash:driver_thread "$o $(cat "$T/crash.err")"
+    o=$(RIGVK_PIPELINE_CACHE=off timeout 30 "$T/driver_crash" "$T/rigvk_crash" all 2>&1)
     [ "$o" = status=0 ] && ok gpu:driver_crash:no_crash_normal || bad gpu:driver_crash:no_crash_normal "$o"
+    o=$(RIGVK_PIPELINE_CACHE=off RIGVK_COMPILE_MAX_S=1 RIGVK_TEST_COMPILE_SLEEP_MS=3000 timeout 30 "$T/driver_crash" "$T/rigvk_crash" 2>"$T/crash.err")
+    [ "$o" = status=-9 ] && grep -qxE '\{"err":"rigvk_compile_limit","limit":"time","max_s":1,"elapsed_ms":1[0-9]{3},"entry":"crashme"\}' "$T/crash.err" && ok gpu:compile_limit:time || bad gpu:compile_limit:time "$o $(cat "$T/crash.err")"
+    o=$(RIGVK_PIPELINE_CACHE=off RIGVK_COMPILE_MAX_MB=256 RIGVK_TEST_COMPILE_ALLOC_MB=512 timeout 30 "$T/driver_crash" "$T/rigvk_crash" 2>"$T/crash.err")
+    [ "$o" = status=-9 ] && grep -qxE '\{"err":"rigvk_compile_limit","limit":"memory","max_mb":256,"rss_anon_mb":(25[7-9]|2[6-9][0-9]|[3-9][0-9]{2}),"entry":"crashme"\}' "$T/crash.err" && ok gpu:compile_limit:memory || bad gpu:compile_limit:memory "$o $(cat "$T/crash.err")"
+    o=$(RIGVK_PIPELINE_CACHE=off RIGVK_COMPILE_MAX_MB=256 RIGVK_COMPILE_MAX_S=5 RIGVK_TEST_COMPILE_SLEEP_MS=300 timeout 30 "$T/driver_crash" "$T/rigvk_crash" all 2>&1)
+    [ "$o" = status=0 ] && ok gpu:compile_limit:under || bad gpu:compile_limit:under "$o"
   else bad gpu:driver_crash:build failed; fi
   if cc tools/rigvk.c tests/gpu/texture_oom.c -Wl,--wrap=vkCreateImageView -lvulkan -o "$T/rigvk_texture_oom" &&
-     $R tests/gpu/texture_oom.rig -o "$T/texture_oom" && timeout 15 "$T/texture_oom" "$T/rigvk_texture_oom"; then ok gpu:texture_oom
+     $R tests/gpu/texture_oom.rig -o "$T/texture_oom" && (unset RIGVK_VRAM_WAIT_MS; timeout 15 "$T/texture_oom" "$T/rigvk_texture_oom"); then ok gpu:texture_oom
   else bad gpu:texture_oom failed; fi
   mkdir -p "$T/export"
   if cc -O1 tests/gpu/dmabuf_check.c -lvulkan -o "$T/dmabuf_check" && timeout 120 "$T/gpu_e2e_export" "$T/dmabuf_check" "$T/export" >"$T/export.out" && [ ! -s "$T/export.out" ]; then

@@ -92,6 +92,16 @@ static void import_env(uint64_t parent) {
     if (strchr(b + i, '=')) putenv(b + i);
 }
 static __thread const char *building;
+static const char *active_build[64];
+static uint64_t active_t0[64];
+static void fault_wake(uint64_t status) {
+  if (!shm) return;
+  __atomic_store_n((uint64_t *)(shm + C_STATUS), status, __ATOMIC_RELEASE);
+  __atomic_store_n((uint64_t *)(shm + C_FAULT), status, __ATOMIC_RELEASE);
+  if (active_seq) { __atomic_store_n((uint64_t *)(shm + C_DONE), (uint64_t)active_seq, __ATOMIC_RELEASE); syscall(SYS_futex, shm + C_DONE, FUTEX_WAKE, 0x7fffffff, 0, 0, 0); }
+  __atomic_store_n((uint64_t *)(shm + C_READY), (uint64_t)-1, __ATOMIC_RELEASE);
+  syscall(SYS_futex, shm + C_READY, FUTEX_WAKE, 0x7fffffff, 0, 0, 0);
+}
 static void put_s(char *b, size_t *n, size_t cap, const char *t) { while (*t && *n + 1 < cap) b[(*n)++] = *t++; }
 static void crash_handler(int sig) {
   char b[512];
@@ -100,28 +110,100 @@ static void crash_handler(int sig) {
   put_s(b, &n, sizeof b, "{\"err\":\"rigvk_driver_crash\",\"signal\":");
   put_s(b, &n, sizeof b, sig >= 10 ? d : d + 1);
   put_s(b, &n, sizeof b, ",\"entry\":");
-  if (building) { put_s(b, &n, sizeof b, "\""); for (const char *p = building; *p && n + 8 < sizeof b; p++) if (*p != '"' && *p != '\\') b[n++] = *p; put_s(b, &n, sizeof b, "\""); }
+  const char *e = building;
+  unsigned na = 0;
+  if (!e)
+    for (unsigned i = 0; i < 64; i++) {
+      const char *a = __atomic_load_n(&active_build[i], __ATOMIC_ACQUIRE);
+      if (a) { e = a; na++; }
+    }
+  if (na > 1) e = NULL;
+  if (e) { put_s(b, &n, sizeof b, "\""); for (const char *p = e; *p && n + 40 < sizeof b; p++) if (*p != '"' && *p != '\\') b[n++] = *p; put_s(b, &n, sizeof b, "\""); }
   else put_s(b, &n, sizeof b, "null");
+  if (na > 1) { char c[4] = {(char)('0' + na / 10 % 10), (char)('0' + na % 10), 0, 0}; put_s(b, &n, sizeof b, ",\"active\":"); put_s(b, &n, sizeof b, na >= 10 ? c : c + 1); }
   put_s(b, &n, sizeof b, "}\n");
   if (write(2, b, n) < 0) {}
-  if (shm) {
-    __atomic_store_n((uint64_t *)(shm + C_STATUS), (uint64_t)-8, __ATOMIC_RELEASE);
-    __atomic_store_n((uint64_t *)(shm + C_FAULT), (uint64_t)-8, __ATOMIC_RELEASE);
-    if (active_seq) { __atomic_store_n((uint64_t *)(shm + C_DONE), (uint64_t)active_seq, __ATOMIC_RELEASE); syscall(SYS_futex, shm + C_DONE, FUTEX_WAKE, 0x7fffffff, 0, 0, 0); }
-    __atomic_store_n((uint64_t *)(shm + C_READY), (uint64_t)-1, __ATOMIC_RELEASE);
-    syscall(SYS_futex, shm + C_READY, FUTEX_WAKE, 0x7fffffff, 0, 0, 0);
-  }
+  fault_wake((uint64_t)-8);
   signal(sig, SIG_DFL);
   raise(sig);
 }
-static void crash_guard(void) {
-  static char alt[65536];
-  stack_t ss = {.ss_sp = alt, .ss_size = sizeof alt};
+static void *alt_stack(void) {
+  stack_t cur;
+  if (!sigaltstack(NULL, &cur) && !(cur.ss_flags & SS_DISABLE)) return NULL;
+  void *p = malloc(65536);
+  stack_t ss = {.ss_sp = p, .ss_size = 65536};
+  if (p && sigaltstack(&ss, NULL)) { free(p); p = NULL; }
+  return p;
+}
+static void alt_stack_free(void *p) {
+  if (!p) return;
+  stack_t ss = {.ss_flags = SS_DISABLE};
   sigaltstack(&ss, NULL);
+  free(p);
+}
+static void crash_guard(void) {
+  alt_stack();
   struct sigaction sa = {.sa_handler = crash_handler, .sa_flags = SA_ONSTACK | SA_RESETHAND};
   sigemptyset(&sa.sa_mask);
   int sigs[] = {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT};
   for (unsigned i = 0; i < sizeof sigs / sizeof sigs[0]; i++) sigaction(sigs[i], &sa, NULL);
+}
+static uint64_t guard_mb, guard_ms;
+static uint64_t rss_anon_mb(void) {
+  char b[4096];
+  int fd = open("/proc/self/status", O_RDONLY | O_CLOEXEC);
+  if (fd < 0) return 0;
+  ssize_t n = read(fd, b, sizeof b - 1);
+  close(fd);
+  if (n <= 0) return 0;
+  b[n] = 0;
+  char *p = strstr(b, "RssAnon:");
+  return p ? strtoull(p + 8, NULL, 10) / 1024 : 0;
+}
+static void *guard_loop(void *arg) {
+  (void)arg;
+  for (;;) {
+    struct timespec ts = {0, 10000000L};
+    nanosleep(&ts, NULL);
+    const char *e = NULL, *oldest = NULL;
+    unsigned na = 0;
+    uint64_t now = now_us(), worst = 0;
+    for (unsigned i = 0; i < 64; i++) {
+      const char *a = __atomic_load_n(&active_build[i], __ATOMIC_ACQUIRE);
+      uint64_t t0 = __atomic_load_n(&active_t0[i], __ATOMIC_ACQUIRE);
+      if (!a || !t0) continue;
+      e = a; na++;
+      if (now > t0 && now - t0 >= worst) { worst = now - t0; oldest = a; }
+    }
+    if (!na) continue;
+    char b[512];
+    int n = 0;
+    if (guard_ms && worst / 1000 >= guard_ms)
+      n = snprintf(b, sizeof b, "{\"err\":\"rigvk_compile_limit\",\"limit\":\"time\",\"max_s\":%llu,\"elapsed_ms\":%llu,\"entry\":\"%s\"}\n",
+                   (unsigned long long)(guard_ms / 1000), (unsigned long long)(worst / 1000), oldest);
+    else if (guard_mb) {
+      uint64_t mb = rss_anon_mb();
+      if (mb > guard_mb) {
+        n = snprintf(b, sizeof b, "{\"err\":\"rigvk_compile_limit\",\"limit\":\"memory\",\"max_mb\":%llu,\"rss_anon_mb\":%llu,\"entry\":", (unsigned long long)guard_mb, (unsigned long long)mb);
+        if (na == 1) n += snprintf(b + n, sizeof b - n, "\"%s\"}\n", e);
+        else n += snprintf(b + n, sizeof b - n, "null,\"active\":%u}\n", na);
+      }
+    }
+    if (n <= 0) continue;
+    if (write(2, b, (size_t)n) < 0) {}
+    fault_wake((uint64_t)-9);
+    _exit(1);
+  }
+  return NULL;
+}
+static void compile_guard(void) {
+  const char *m = getenv("RIGVK_COMPILE_MAX_MB"), *s = getenv("RIGVK_COMPILE_MAX_S");
+  long long mb = m ? strtoll(m, NULL, 10) : 0, sec = s ? strtoll(s, NULL, 10) : 0;
+  guard_mb = mb > 0 ? (uint64_t)mb : 0;
+  guard_ms = sec > 0 ? (uint64_t)(sec > 86400 ? 86400 : sec) * 1000 : 0;
+  if (!guard_mb && !guard_ms) return;
+  pthread_t t;
+  if (!pthread_create(&t, NULL, guard_loop, NULL)) pthread_detach(t);
 }
 static void wake(uint32_t off) { syscall(SYS_futex, shm + off, FUTEX_WAKE, 0x7fffffff, 0, 0, 0); }
 static void wait_change(uint32_t off, uint32_t seen) { syscall(SYS_futex, shm + off, FUTEX_WAIT, seen, 0, 0, 0); }
@@ -208,34 +290,58 @@ static void free_texture(Texture *t) {
 }
 
 static int fits_budget_n(uint32_t mt, VkDeviceSize bytes, VkDeviceSize *nums) {
-  if (!memory_budget) return 1;
   VkPhysicalDeviceMemoryBudgetPropertiesEXT budget = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
-  VkPhysicalDeviceMemoryProperties2 mp = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2, .pNext = &budget};
+  VkPhysicalDeviceMemoryProperties2 mp = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2, .pNext = memory_budget ? &budget : NULL};
   vkGetPhysicalDeviceMemoryProperties2(pd, &mp);
-  uint32_t heap = mp.memoryProperties.memoryTypes[mt].heapIndex;
+  uint32_t heap = 0;
+  if (mt < mp.memoryProperties.memoryTypeCount) heap = mp.memoryProperties.memoryTypes[mt].heapIndex;
+  else
+    for (uint32_t i = 0; i < mp.memoryProperties.memoryHeapCount; ++i)
+      if ((mp.memoryProperties.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) && mp.memoryProperties.memoryHeaps[i].size > mp.memoryProperties.memoryHeaps[heap].size) heap = i;
   if (nums) { nums[0] = budget.heapBudget[heap]; nums[1] = budget.heapUsage[heap]; nums[2] = mp.memoryProperties.memoryHeaps[heap].size; }
+  if (!memory_budget) return 1;
   return budget.heapUsage[heap] <= budget.heapBudget[heap] && bytes <= budget.heapBudget[heap] - budget.heapUsage[heap];
 }
 static int fits_budget(uint32_t mt, VkDeviceSize bytes) { return fits_budget_n(mt, bytes, NULL); }
-static void wait_budget(uint32_t mt, VkDeviceSize bytes) {
+typedef struct { uint64_t t0, delay, limit, waited; } VWait;
+static void vw_init(VWait *v) {
   const char *e = getenv("RIGVK_VRAM_WAIT_MS");
   long long lim = e ? strtoll(e, NULL, 10) : 0;
-  uint64_t limit = lim < 0 ? 0 : lim > 3600000 ? 3600000 : (uint64_t)lim, t0 = now_us(), delay = 10, waited = 0;
+  *v = (VWait){.t0 = now_us(), .delay = 10, .limit = lim < 0 ? 0 : lim > 3600000 ? 3600000 : (uint64_t)lim};
+}
+static int vw_again(VWait *v) {
+  v->waited = (now_us() - v->t0) / 1000;
+  if (v->waited >= v->limit) return 0;
+  uint64_t d = v->delay < v->limit - v->waited ? v->delay : v->limit - v->waited;
+  struct timespec ts = {(time_t)(d / 1000), (long)(d % 1000) * 1000000L};
+  nanosleep(&ts, NULL);
+  v->delay = v->delay * 2 > 500 ? 500 : v->delay * 2;
+  return 1;
+}
+static void vw_done(const VWait *v, const char *what) { if (now_us() - v->t0 >= 1000) trace("vram_wait", what, v->t0); }
+static void oom_numbers(char *b, size_t n, uint32_t mt, VkDeviceSize asked, uint64_t waited) {
   VkDeviceSize nums[3] = {0, 0, 0};
-  while (!fits_budget_n(mt, bytes, nums)) {
-    waited = (now_us() - t0) / 1000;
-    if (waited >= limit) {
-      snprintf(vk_extra, sizeof vk_extra, ",\"asked\":%llu,\"budget\":%llu,\"in_use\":%llu,\"heap\":%llu,\"waited_ms\":%llu",
-               (unsigned long long)bytes, (unsigned long long)nums[0], (unsigned long long)nums[1], (unsigned long long)nums[2], (unsigned long long)waited);
+  fits_budget_n(mt, asked, nums);
+  snprintf(b, n, ",\"asked\":%llu,\"budget\":%llu,\"in_use\":%llu,\"heap\":%llu,\"waited_ms\":%llu",
+           (unsigned long long)asked, (unsigned long long)nums[0], (unsigned long long)nums[1], (unsigned long long)nums[2], (unsigned long long)waited);
+}
+#define VKM(call, mt, asked, also) do { VWait v_; vw_init(&v_); VkResult r_; \
+  while (((r_ = (call)) == VK_ERROR_OUT_OF_DEVICE_MEMORY || r_ == (also)) && vw_again(&v_)) {} \
+  if (r_ == VK_ERROR_OUT_OF_DEVICE_MEMORY || r_ == (also)) oom_numbers(vk_extra, sizeof vk_extra, (mt), (asked), v_.waited); \
+  if (r_ != VK_SUCCESS) { vkfail(#call, r_); } \
+  vw_done(&v_, #call); } while (0)
+static void wait_budget(uint32_t mt, VkDeviceSize bytes) {
+  VWait v;
+  vw_init(&v);
+  while (!fits_budget(mt, bytes))
+    if (!vw_again(&v)) {
+      oom_numbers(vk_extra, sizeof vk_extra, mt, bytes, v.waited);
       vkfail("vram_budget", VK_ERROR_OUT_OF_DEVICE_MEMORY);
     }
-    uint64_t d = delay < limit - waited ? delay : limit - waited;
-    struct timespec ts = {(time_t)(d / 1000), (long)(d % 1000) * 1000000L};
-    nanosleep(&ts, NULL);
-    delay = delay * 2 > 500 ? 500 : delay * 2;
-  }
-  if (now_us() - t0 >= 1000) trace("vram_wait", "", t0);
+  vw_done(&v, "");
 }
+static uint32_t oom_mt = UINT32_MAX;
+static VkDeviceSize oom_ask;
 
 static VkResult make_texture(Texture *t, int is2d, uint64_t w, uint64_t h, uint64_t d, uint64_t options) {
   uint32_t fmt = options & 255, levels = (options >> 8) & 255;
@@ -261,6 +367,7 @@ static VkResult make_texture(Texture *t, int is2d, uint64_t w, uint64_t h, uint6
   VkMemoryRequirements req;
   vkGetImageMemoryRequirements(dev, t->image, &req);
   uint32_t mt = find_mem(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+  oom_mt = mt; oom_ask = req.size;
   if (mt == UINT32_MAX || !fits_budget(mt, req.size)) return VK_ERROR_OUT_OF_DEVICE_MEMORY;
   VkMemoryAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = req.size, .memoryTypeIndex = mt};
   r = vkAllocateMemory(dev, &ai, NULL, &t->memory);
@@ -330,6 +437,7 @@ static VkResult make_export(Texture *t, uint64_t w, uint64_t h, uint64_t fourcc,
   VkMemoryRequirements req;
   vkGetImageMemoryRequirements(dev, t->image, &req);
   uint32_t mt = find_mem(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+  oom_mt = mt; oom_ask = req.size;
   if (mt == UINT32_MAX || !fits_budget(mt, req.size)) return VK_ERROR_OUT_OF_DEVICE_MEMORY;
   VkMemoryDedicatedAllocateInfo ded = {.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO, .image = t->image};
   VkExportMemoryAllocateInfo ex = {.sType = VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO, .pNext = &ded, .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT};
@@ -399,7 +507,7 @@ static void init_textures(void) {
   VK(vkCreateDescriptorPool(dev, &pi, NULL, &descriptor_pool));
   VkDescriptorSetAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, .descriptorPool = descriptor_pool, .descriptorSetCount = 1, .pSetLayouts = &set_layout};
   VK(vkAllocateDescriptorSets(dev, &ai, &descriptors));
-  for (int i = 0; i < 2; ++i) VK(make_texture(&dummy[i], i, 1, 1, 1, 0x103));
+  for (int i = 0; i < 2; ++i) VKM((free_texture(&dummy[i]), make_texture(&dummy[i], i, 1, 1, 1, 0x103)), oom_mt, oom_ask, VK_ERROR_OUT_OF_DEVICE_MEMORY);
   for (uint32_t i = 0; i < TEX_COUNT; ++i) bind_texture(i, &dummy[i >= TEX3_COUNT]);
 }
 
@@ -409,14 +517,25 @@ static int texture_request(int create) {
   Texture t = {0};
   if (create) {
     VkResult r;
-    if (create == 2) {
-      uint64_t n = *ctl(C_EXPORT_MODS);
-      r = n > MAX_EXPORT_MODS ? VK_ERROR_FORMAT_NOT_SUPPORTED : make_export(&t, *ctl(C_TEX_ARGS+8), *ctl(C_TEX_ARGS+16), *ctl(C_TEX_ARGS+24), ctl(C_EXPORT_MODS+8), n);
-    } else r = make_texture(&t, id >= TEX3_COUNT, *ctl(C_TEX_ARGS+8), *ctl(C_TEX_ARGS+16), *ctl(C_TEX_ARGS+24), *ctl(C_TEX_ARGS+32));
+    VWait v;
+    vw_init(&v);
+    for (;;) {
+      oom_mt = UINT32_MAX; oom_ask = 0;
+      if (create == 2) {
+        uint64_t n = *ctl(C_EXPORT_MODS);
+        r = n > MAX_EXPORT_MODS ? VK_ERROR_FORMAT_NOT_SUPPORTED : make_export(&t, *ctl(C_TEX_ARGS+8), *ctl(C_TEX_ARGS+16), *ctl(C_TEX_ARGS+24), ctl(C_EXPORT_MODS+8), n);
+      } else r = make_texture(&t, id >= TEX3_COUNT, *ctl(C_TEX_ARGS+8), *ctl(C_TEX_ARGS+16), *ctl(C_TEX_ARGS+24), *ctl(C_TEX_ARGS+32));
+      if (r != VK_ERROR_OUT_OF_DEVICE_MEMORY) break;
+      free_texture(&t);
+      if (!vw_again(&v)) break;
+    }
+    if (r == VK_SUCCESS) vw_done(&v, "texture");
     if (r != VK_SUCCESS) {
       if (r == VK_ERROR_DEVICE_LOST) vkfail("texture", r);
       free_texture(&t);
-      if (create != 2 || r != VK_ERROR_FORMAT_NOT_SUPPORTED) fprintf(stderr, "{\"err\":\"rigvk_texture\",\"result\":%d}\n", r);
+      char nums[256] = "";
+      if (r == VK_ERROR_OUT_OF_DEVICE_MEMORY) oom_numbers(nums, sizeof nums, oom_mt, oom_ask, v.waited);
+      if (create != 2 || r != VK_ERROR_FORMAT_NOT_SUPPORTED) fprintf(stderr, "{\"err\":\"rigvk_texture\",\"result\":%d%s}\n", r, nums);
       return r == VK_ERROR_OUT_OF_DEVICE_MEMORY || r == VK_ERROR_OUT_OF_HOST_MEMORY ? -3 : -1;
     }
   }
@@ -544,7 +663,7 @@ static void init_vulkan(void) {
   memory_budget = has_ext(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
   VkDeviceCreateInfo dci = {.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &f2, .queueCreateInfoCount = 1, .pQueueCreateInfos = &qci,
                             .enabledExtensionCount = next, .ppEnabledExtensionNames = exts};
-  VK(vkCreateDevice(pd, &dci, 0, &dev));
+  VKM(vkCreateDevice(pd, &dci, 0, &dev), UINT32_MAX, 0, VK_ERROR_INITIALIZATION_FAILED);
   vkGetDeviceQueue(dev, qf, 0, &queue);
   qfam = qf;
   if (sem_fd_ok) sem_fd_ok = !!(get_semaphore_fd = (PFN_vkGetSemaphoreFdKHR)vkGetDeviceProcAddr(dev, "vkGetSemaphoreFdKHR"));
@@ -587,7 +706,7 @@ static void init_vulkan(void) {
     uint32_t mt = find_mem(req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
     if (mt == UINT32_MAX) vkfail("no_host_visible_memory", VK_ERROR_OUT_OF_DEVICE_MEMORY);
     VkMemoryAllocateInfo mai = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .pNext = &flags, .allocationSize = req.size, .memoryTypeIndex = mt};
-    VK(vkAllocateMemory(dev, &mai, 0, &mem));
+    VKM(vkAllocateMemory(dev, &mai, 0, &mem), mt, req.size, VK_ERROR_OUT_OF_DEVICE_MEMORY);
   }
   VK(vkBindBufferMemory(dev, buf, mem, 0));
   if (copy_mode) VK(vkMapMemory(dev, mem, 0, heap_size, 0, &devmap));
@@ -611,7 +730,7 @@ static void init_vulkan(void) {
     if (mt == UINT32_MAX) vkfail("no_vram", VK_ERROR_OUT_OF_DEVICE_MEMORY);
     wait_budget(mt, req.size);
     VkMemoryAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .pNext = &flags, .allocationSize = req.size, .memoryTypeIndex = mt};
-    VK(vkAllocateMemory(dev, &ai, NULL, &vmem));
+    VKM(vkAllocateMemory(dev, &ai, NULL, &vmem), mt, req.size, VK_ERROR_OUT_OF_DEVICE_MEMORY);
     VK(vkBindBufferMemory(dev, vbuf, vmem, 0));
     bai.buffer = vbuf;
     *ctl(C_VRAM) = vkGetBufferDeviceAddress(dev, &bai);
@@ -633,7 +752,7 @@ static void init_vulkan(void) {
     uint32_t gmt = find_mem(greq.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
     if (gmt != UINT32_MAX) {
       VkMemoryAllocateInfo gai = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .pNext = &flags, .allocationSize = greq.size, .memoryTypeIndex = gmt};
-      VK(vkAllocateMemory(dev, &gai, NULL, &gcmem));
+      VKM(vkAllocateMemory(dev, &gai, NULL, &gcmem), gmt, greq.size, VK_ERROR_OUT_OF_DEVICE_MEMORY);
       VK(vkBindBufferMemory(dev, gcbuf, gcmem, 0));
       VK(vkMapMemory(dev, gcmem, 0, VK_WHOLE_SIZE, 0, (void **)&gcmap));
       VkBufferDeviceAddressInfo gba = {.sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO, .buffer = gcbuf};
@@ -889,9 +1008,16 @@ static void build_pipe(Pipe *P) {
   VkComputePipelineCreateInfo cpi = {.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, .layout = layout,
                                      .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_COMPUTE_BIT,
                                                .module = P->sm, .pName = P->name}};
+  unsigned slot = 64;
+  for (unsigned i = 0; i < 64 && slot == 64; i++) {
+    const char *z = NULL;
+    if (__atomic_compare_exchange_n(&active_build[i], &z, P->name, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) slot = i;
+  }
+  if (slot < 64) __atomic_store_n(&active_t0[slot], now_us() | 1, __ATOMIC_RELEASE);
   building = P->name;
   VK(vkCreateComputePipelines(dev, pcache, 1, &cpi, 0, &P->pipe));
   building = NULL;
+  if (slot < 64) { __atomic_store_n(&active_t0[slot], 0, __ATOMIC_RELEASE); __atomic_store_n(&active_build[slot], NULL, __ATOMIC_RELEASE); }
   trace("pipeline", P->name, t0);
 }
 
@@ -913,7 +1039,9 @@ typedef struct { size_t first, count, step; } BuildJob;
 
 static void *build_job(void *arg) {
   BuildJob *j = arg;
+  void *alt = alt_stack();
   for (size_t i = j->first; i < j->count; i += j->step) build_pipe(&pipes[i]);
+  alt_stack_free(alt);
   return NULL;
 }
 
@@ -1203,6 +1331,7 @@ int main(void) {
   heap_size = shm_size - heap_off;
   import_env(parent);
   crash_guard();
+  compile_guard();
   trace_time = getenv("RIGVK_TIME") != NULL;
   uint64_t t_init = now_us();
   init_vulkan();
