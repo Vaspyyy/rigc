@@ -239,7 +239,7 @@ err effect_violation
 err effect_violation_pure effect_violation
 err unknown_effect
 
-GPU_E2E="e2e_calls e2e_vram stencil e2e_fpops e2e_math e2e_cfg e2e_i32 e2e_trans e2e_vec4 e2e_atomics e2e_atomicf e2e_shared"
+GPU_E2E="e2e_calls e2e_vram stencil e2e_fpops e2e_math e2e_cfg e2e_i32 e2e_trans e2e_vec4 e2e_vec4ops e2e_atomics e2e_atomicf e2e_shared"
 GPU_VAL="dup_types tex_ops"
 grep -q "^fn gpu_tex_create" std/gpu.rig && GPU_E2E="$GPU_E2E e2e_tex"
 for k in kernels e2e $GPU_E2E $GPU_VAL; do
@@ -284,6 +284,9 @@ err call_sig_kernel_helper call_sig
 err kernel_sig
 err kernel_sig_vec4 kernel_sig
 err bad_lane bad_literal
+err bad_swizzle bad_literal
+err bad_shuffle bad_literal
+err vec4_type type_mismatch
 err kernel_cfg
 err call_sig_kernel call_sig
 
@@ -372,6 +375,13 @@ ops i32 '89 3b +\smov +DWORD PTR \[rbx\],edi' 'c7 43 04 ef cd ab 89 +\smov +DWOR
   'c4 e2 49 f7 c7 +\sshlx +eax,edi,esi' 'c4 e2 4b f7 c7 +\sshrx +eax,edi,esi' '6b c0 05 +\simul +eax,eax,0x5' '0f af c6 +\simul +eax,esi' \
   'c5 e2 2a db +\svcvtsi2ss +xmm3,xmm3,ebx' 'c5 e3 2a db +\svcvtsi2sd +xmm3,xmm3,ebx' 'c5 fb 2c f8 +\svcvttsd2si +edi,xmm0' 'c4 c1 7a 2c fc +\svcvttss2si +edi,xmm12'
 run f32x4 4 "$(python3 tools/vecref.py f32x4)"
+run vec4ops 5 "$(python3 tools/vecref.py vec4ops)"
+ops vec4ops 'c4 e3 79 21 c1 10 +\svinsertps +xmm0,xmm0,xmm1,0x10' 'c4 c3 79 04 c4 c9 +\svpermilps +xmm0,xmm12,0xc9' 'c4 c1 18 c6 c5 44 +\svshufps +xmm0,xmm12,xmm13,0x44' \
+  'c4 c1 10 c6 c4 1e +\svshufps +xmm0,xmm13,xmm12,0x1e' 'c4 c3 79 0c c7 0a +\svblendps +xmm0,xmm0,xmm15,0xa' 'c5 00 5c f8 +\svsubps +xmm15,xmm15,xmm0' \
+  'c4 e3 79 21 c0 08 +\svinsertps +xmm0,xmm0,xmm0,0x8' 'c4 41 02 51 ff +\svsqrtss +xmm15,xmm15,xmm15' 'c4 c1 18 5e c7 +\svdivps +xmm0,xmm12,xmm15' \
+  'c5 00 c2 f9 1e +\svcmpgt_oqps +xmm15,xmm15,xmm1' 'c4 c1 78 54 c7 +\svandps +xmm0,xmm0,xmm15' 'c4 62 71 b9 f9 +\svfmadd231ss +xmm15,xmm1,xmm1' \
+  'c5 fb 11 07 +\svmovsd +QWORD PTR \[rdi\],xmm0' 'c4 e3 79 17 47 08 02 +\svextractps +DWORD PTR \[rdi\+0x8\],xmm0,0x2' \
+  'c5 fb 10 47 04 +\svmovsd +xmm0,QWORD PTR \[rdi\+0x4\]' 'c4 e3 79 21 47 0c 20 +\svinsertps +xmm0,xmm0,DWORD PTR \[rdi\+0xc\],0x20'
 run reduce_dirty4 16
 run reduce_dirty8 8
 run div_self 1

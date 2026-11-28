@@ -1,0 +1,184 @@
+import "std/math.rig"
+import "std/vec.rig"
+import "lib/t.rig"
+
+fn rnd(%s: ptr) -> f32 {
+entry:
+  %v: i64 = load.i64 %s
+  %m: i64 = mul.i64 %v, 6364136223846793005:i64
+  %n: i64 = add.i64 %m, 1442695040888963407:i64
+  store.i64 %s, %n
+  %h: i64 = shr.i64 %n, 40:i64
+  %l: i64 = and.i64 %h, 65535:i64
+  %f: f32 = sitofp.f32 %l
+  %r: f32 = fma.f32 %f, 0.0001220703125:f32, -4.0:f32
+  ret %r
+}
+
+fn rv(%s: ptr) -> f32x4 {
+entry:
+  %x: f32 = call rnd(%s)
+  %y: f32 = call rnd(%s)
+  %z: f32 = call rnd(%s)
+  %w: f32 = call rnd(%s)
+  %v: f32x4 = vec4.f32x4 %x, %y, %z, %w
+  ret %v
+}
+
+fn ln(%m: ptr, %v: f32x4, %k: i64) -> f32 {
+entry:
+  store.f32x4 %m, %v
+  %o: i64 = mul.i64 %k, 4:i64
+  %p: ptr = ptradd.ptr %m, %o
+  %r: f32 = load.f32 %p
+  ret %r
+}
+
+fn bits(%x: f32) -> i64 {
+entry:
+  %b: i64 = bitcast.i64 %x
+  ret %b
+}
+
+fn len3s(%x: f32, %y: f32, %z: f32) -> f32 {
+entry:
+  %xx: f32 = mul.f32 %x, %x
+  %a: f32 = fma.f32 %y, %y, %xx
+  %b: f32 = fma.f32 %z, %z, %a
+  %r: f32 = sqrt.f32 %b
+  ret %r
+}
+
+fn box3s(%px: f32, %py: f32, %pz: f32, %bx: f32, %by: f32, %bz: f32) -> f32 {
+entry:
+  %ax: f32 = abs.f32 %px
+  %ay: f32 = abs.f32 %py
+  %az: f32 = abs.f32 %pz
+  %qx: f32 = sub.f32 %ax, %bx
+  %qy: f32 = sub.f32 %ay, %by
+  %qz: f32 = sub.f32 %az, %bz
+  %ox: f32 = max.f32 %qx, 0.0:f32
+  %oy: f32 = max.f32 %qy, 0.0:f32
+  %oz: f32 = max.f32 %qz, 0.0:f32
+  %out: f32 = call len3s(%ox, %oy, %oz)
+  %myz: f32 = max.f32 %qy, %qz
+  %m: f32 = max.f32 %qx, %myz
+  %in: f32 = min.f32 %m, 0.0:f32
+  %d: f32 = add.f32 %out, %in
+  ret %d
+}
+
+fn one(%st: ptr, %s: ptr, %m: ptr) -> void {
+entry:
+  %a: f32x4 = call rv(%s)
+  %b: f32x4 = call rv(%s)
+  %c: f32x4 = call rv(%s)
+  %t0: f32x4 = call rv(%s)
+  %q4: f32x4 = splat.f32x4 0.125:f32
+  %t1: f32x4 = mul.f32x4 %t0, %q4
+  %h: f32x4 = splat.f32x4 0.5:f32
+  %t: f32x4 = add.f32x4 %t1, %h
+  %vmix: f32x4 = call vec_mix(%a, %b, %t)
+  %lo: f32x4 = min.f32x4 %b, %c
+  %hi: f32x4 = max.f32x4 %b, %c
+  %vcl: f32x4 = call vec_clamp(%a, %lo, %hi)
+  %vfr: f32x4 = call vec_fract(%a)
+  %vsm: f32x4 = call vec_smoothstep(%lo, %hi, %a)
+  %vng: f32x4 = call vec_neg(%a)
+  %vrf: f32x4 = call vec_reflect(%a, %b)
+  %dab: f32 = dot3.f32 %a, %b
+  %kk: f32 = mul.f32 %dab, -2.0:f32
+  br lane(0:i64)
+lane(%k: i64):
+  %ak: f32 = call ln(%m, %a, %k)
+  %bk: f32 = call ln(%m, %b, %k)
+  %ck: f32 = call ln(%m, %c, %k)
+  %tk: f32 = call ln(%m, %t, %k)
+  %lk: f32 = call ln(%m, %lo, %k)
+  %hk: f32 = call ln(%m, %hi, %k)
+  %g1: f32 = call ln(%m, %vmix, %k)
+  %w1: f32 = call mix_f32(%ak, %bk, %tk)
+  %g1b: i64 = call bits(%g1)
+  %w1b: i64 = call bits(%w1)
+  call t_eq(%st, %g1b, %w1b, 1:i64)
+  %g2: f32 = call ln(%m, %vcl, %k)
+  %w2: f32 = call clamp_f32(%ak, %lk, %hk)
+  %g2b: i64 = call bits(%g2)
+  %w2b: i64 = call bits(%w2)
+  call t_eq(%st, %g2b, %w2b, 2:i64)
+  %g3: f32 = call ln(%m, %vfr, %k)
+  %w3: f32 = call fract_f32(%ak)
+  %g3b: i64 = call bits(%g3)
+  %w3b: i64 = call bits(%w3)
+  call t_eq(%st, %g3b, %w3b, 3:i64)
+  %g4: f32 = call ln(%m, %vsm, %k)
+  %w4: f32 = call smoothstep_f32(%lk, %hk, %ak)
+  %g4b: i64 = call bits(%g4)
+  %w4b: i64 = call bits(%w4)
+  call t_eq(%st, %g4b, %w4b, 4:i64)
+  %g5: f32 = call ln(%m, %vng, %k)
+  %g5b: i64 = call bits(%g5)
+  %a5b: i64 = call bits(%ak)
+  %w5b: i64 = xor.i64 %a5b, 0x80000000:i64
+  call t_eq(%st, %g5b, %w5b, 5:i64)
+  %g6: f32 = call ln(%m, %vrf, %k)
+  %w6: f32 = fma.f32 %kk, %bk, %ak
+  %g6b: i64 = call bits(%g6)
+  %w6b: i64 = call bits(%w6)
+  call t_eq(%st, %g6b, %w6b, 6:i64)
+  %k2: i64 = add.i64 %k, 1:i64
+  %km: bool = lt.i64 %k2, 4:i64
+  br %km, lane(%k2), scal
+scal:
+  %ax: f32 = extract.f32 %a, 0:i64
+  %ay: f32 = extract.f32 %a, 1:i64
+  %az: f32 = extract.f32 %a, 2:i64
+  %bx: f32 = extract.f32 %b, 0:i64
+  %by: f32 = extract.f32 %b, 1:i64
+  %bz: f32 = extract.f32 %b, 2:i64
+  %myz: f32 = max.f32 %ay, %az
+  %wmx: f32 = max.f32 %ax, %myz
+  %gmx: f32 = call vec_max3(%a)
+  %gmxb: i64 = call bits(%gmx)
+  %wmxb: i64 = call bits(%wmx)
+  call t_eq(%st, %gmxb, %wmxb, 7:i64)
+  %nyz: f32 = min.f32 %ay, %az
+  %wmn: f32 = min.f32 %ax, %nyz
+  %gmn: f32 = call vec_min3(%a)
+  %gmnb: i64 = call bits(%gmn)
+  %wmnb: i64 = call bits(%wmn)
+  call t_eq(%st, %gmnb, %wmnb, 8:i64)
+  %babs: f32x4 = abs.f32x4 %b
+  %bax: f32 = abs.f32 %bx
+  %bay: f32 = abs.f32 %by
+  %baz: f32 = abs.f32 %bz
+  %gbx: f32 = call vec_box3(%a, %babs)
+  %wbx: f32 = call box3s(%ax, %ay, %az, %bax, %bay, %baz)
+  %gbxb: i64 = call bits(%gbx)
+  %wbxb: i64 = call bits(%wbx)
+  call t_eq(%st, %gbxb, %wbxb, 9:i64)
+  %gl: f32 = length3.f32 %a
+  %wl: f32 = call len3s(%ax, %ay, %az)
+  %glb: i64 = call bits(%gl)
+  %wlb: i64 = call bits(%wl)
+  call t_eq(%st, %glb, %wlb, 10:i64)
+  ret
+}
+
+fn main() -> i64 {
+entry:
+  %st: ptr = alloca 8:i64
+  store.i64 %st, 0:i64
+  %s: ptr = alloca 8:i64
+  store.i64 %s, 12345:i64
+  %m: ptr = alloca 16:i64
+  br loop(0:i64)
+loop(%i: i64):
+  call one(%st, %s, %m)
+  %i2: i64 = add.i64 %i, 1:i64
+  %more: bool = lt.i64 %i2, 500:i64
+  br %more, loop(%i2), done
+done:
+  %r: i64 = load.i64 %st
+  ret %r
+}

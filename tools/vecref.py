@@ -295,6 +295,52 @@ def f32x4():
     pv(ar(lambda x, y: fop(x, y, '+'), Q, Q)); out.append('11223344')
     print('\n'.join(out))
 
+def vec4ops():
+    from fractions import Fraction as Fr
+    def f(b): return struct.unpack('<f', struct.pack('<I', b))[0]
+    def u(x):
+        if math.isnan(x): return 0x7fc00000
+        try: return struct.unpack('<I', struct.pack('<f', x))[0]
+        except OverflowError: return 0x7f800000 if x > 0 else 0xff800000
+    def rnd(q):
+        if q == 0: return 0
+        neg = q < 0; q = abs(q)
+        e = q.numerator.bit_length() - q.denominator.bit_length()
+        while Fr(2) ** e > q: e -= 1
+        while Fr(2) ** (e + 1) <= q: e += 1
+        e = max(e, -126)
+        m = q / Fr(2) ** (e - 23)
+        n = m.numerator // m.denominator; r = m - n
+        if r > Fr(1, 2) or (r == Fr(1, 2) and n & 1): n += 1
+        return u(-float(n) * 2.0 ** (e - 23) if neg else float(n) * 2.0 ** (e - 23))
+    def fin(*l): return all(not math.isnan(f(x)) and not math.isinf(f(x)) for x in l)
+    def mul(x, y): return u(f(x) * f(y))
+    def sub(x, y): return u(f(x) - f(y))
+    def div(x, y): return u(f(x) / f(y)) if f(y) != 0 else u(math.nan)
+    def fma(a, b, c): return rnd(Fr(f(a)) * Fr(f(b)) + Fr(f(c))) if fin(a, b, c) else u(f(a) * f(b) + f(c))
+    def sqrt(x): return u(math.nan) if math.isnan(f(x)) or f(x) < 0 else u(math.sqrt(f(x)))
+    def len3(v): return sqrt(fma(v[2], v[2], fma(v[1], v[1], mul(v[0], v[0]))))
+    def cross(a, b):
+        p = [1, 2, 0]
+        c = [sub(mul(b[p[i]], a[i]), mul(a[p[i]], b[i])) for i in range(3)]
+        return [c[1], c[2], c[0], 0]
+    def norm(v):
+        l = len3(v)
+        return [div(v[k], l) for k in range(3)] + [0] if not math.isnan(f(l)) and f(l) > 0 else [0] * 4
+    out = []
+    pv = lambda l: out.append(' '.join('%08x' % x for x in l))
+    P = [0x3f8ccccd, 0x40066666, 0xc0533333, 0x3dcccccd]; Q = [0x3fb33333, 0xbf19999a, 0x40a33333, 0x41200000]
+    Z = [0, 0x80000000, 0, 0x40a00000]; T = [0x40400000, 0x40800000, 0, 0x7fc00000]; N = [0x7fc00000, 0x3f800000, 0, 0]
+    pv([Q[1], P[2], u(1.25), u(7.5)])
+    L = lambda pat, a, b: [(b if c.isupper() else a)['xyzw'.index(c.lower())] for c in pat]
+    for pat in ['yzxw', 'wzyx', 'zzzz', 'xyzw', 'xyXY', 'ZWyx', 'xYzW', 'WZYX', 'wwXz', 'zyxw']: pv(L(pat, P, Q))
+    for a, b in [(P, Q), (T, Z), (N, P)]:
+        pv(cross(a, b)); pv(cross(a, a)); out.append('%08x' % len3(a)); pv(norm(a)); pv(norm(b))
+    pv(norm([0x7f000000, 0x7f000000, 0, 0]))
+    W = Q[:3] + [T[3]]
+    pv(W[1:] + [0]); pv(W)
+    print('\n'.join(out))
+
 
 def tex():
     M = 2**64 - 1
@@ -368,4 +414,4 @@ def tex():
     print('\n'.join(out))
 
 
-{'tex': tex, 'f32x4': f32x4, 'i32': i32, 'fpops': fpops, 'vecfp': vecfp, 'vecshift': vecshift, 'scalarfp': scalarfp}[sys.argv[1]]()
+{'vec4ops': vec4ops, 'tex': tex, 'f32x4': f32x4, 'i32': i32, 'fpops': fpops, 'vecfp': vecfp, 'vecshift': vecshift, 'scalarfp': scalarfp}[sys.argv[1]]()

@@ -1,0 +1,145 @@
+fn hexout(%v: i64, %nd: i64, %end: i64) -> void {
+entry:
+  %buf: ptr = alloca 32:i64
+  br dig(0:i64)
+dig(%k: i64):
+  %r: i64 = sub.i64 %nd, %k
+  %r1: i64 = sub.i64 %r, 1:i64
+  %sh: i64 = shl.i64 %r1, 2:i64
+  %s: i64 = shr.i64 %v, %sh
+  %d: i64 = and.i64 %s, 15:i64
+  %big: bool = gt.i64 %d, 9:i64
+  %adj: i64 = select.i64 %big, 87:i64, 48:i64
+  %c: i64 = add.i64 %d, %adj
+  %p: ptr = ptradd.ptr %buf, %k
+  store8.i64 %p, %c
+  %k2: i64 = add.i64 %k, 1:i64
+  %more: bool = lt.i64 %k2, %nd
+  br %more, dig(%k2), fin
+fin:
+  %pe: ptr = ptradd.ptr %buf, %nd
+  store8.i64 %pe, %end
+  %n1: i64 = add.i64 %nd, 1:i64
+  %wr: i64 = syscall 1:i64, 1:i64, %buf, %n1
+  ret
+}
+
+
+fn pv(%v: f32x4) -> void {
+entry:
+  %m: ptr = alloca 16:i64
+  store.f32x4 %m, %v
+  br l(0:i64)
+l(%i: i64):
+  %o: i64 = mul.i64 %i, 4:i64
+  %p: ptr = ptradd.ptr %m, %o
+  %b: i64 = load32.i64 %p
+  %i2: i64 = add.i64 %i, 1:i64
+  %last: bool = eq.i64 %i2, 4:i64
+  %end: i64 = select.i64 %last, 10:i64, 32:i64
+  call hexout(%b, 8:i64, %end)
+  br %last, d, l(%i2)
+d:
+  ret
+}
+
+fn p32(%v: f32) -> void {
+entry:
+  %b: i64 = bitcast.i64 %v
+  call hexout(%b, 8:i64, 10:i64)
+  ret
+}
+
+fn mk(%p: ptr, %a: i64, %b: i64, %c: i64, %d: i64) -> f32x4 {
+entry:
+  store32.i64 %p, %a
+  %p1: ptr = ptradd.ptr %p, 4:i64
+  store32.i64 %p1, %b
+  %p2: ptr = ptradd.ptr %p, 8:i64
+  store32.i64 %p2, %c
+  %p3: ptr = ptradd.ptr %p, 12:i64
+  store32.i64 %p3, %d
+  %v: f32x4 = load.f32x4 %p
+  ret %v
+}
+
+fn ctor(%x: f32, %y: f32, %z: f32) -> f32x4 {
+entry:
+  %v: f32x4 = vec4.f32x4 %x, %y, %z, 7.5:f32
+  ret %v
+}
+
+fn swz(%a: f32x4, %b: f32x4) -> void {
+entry:
+  %s0: f32x4 = swizzle.f32x4 %a, yzxw
+  call pv(%s0)
+  %s1: f32x4 = swizzle.f32x4 %a, wzyx
+  call pv(%s1)
+  %s2: f32x4 = swizzle.f32x4 %a, zzzz
+  call pv(%s2)
+  %s3: f32x4 = swizzle.f32x4 %a, xyzw
+  call pv(%s3)
+  %h0: f32x4 = shuffle.f32x4 %a, %b, xyXY
+  call pv(%h0)
+  %h1: f32x4 = shuffle.f32x4 %a, %b, ZWyx
+  call pv(%h1)
+  %h2: f32x4 = shuffle.f32x4 %a, %b, xYzW
+  call pv(%h2)
+  %h3: f32x4 = shuffle.f32x4 %a, %b, WZYX
+  call pv(%h3)
+  %h4: f32x4 = shuffle.f32x4 %a, %b, wwXz
+  call pv(%h4)
+  %h5: f32x4 = shuffle.f32x4 %a, %b, zyxw
+  call pv(%h5)
+  ret
+}
+
+fn geo(%a: f32x4, %b: f32x4) -> void {
+entry:
+  %c: f32x4 = cross3.f32x4 %a, %b
+  call pv(%c)
+  %cc: f32x4 = cross3.f32x4 %a, %a
+  call pv(%cc)
+  %l: f32 = length3.f32 %a
+  call p32(%l)
+  %n: f32x4 = normalize3.f32x4 %a
+  call pv(%n)
+  %nb: f32x4 = normalize3.f32x4 %b
+  call pv(%nb)
+  ret
+}
+
+fn ldst(%p: ptr, %v: f32x4) -> f32x4 {
+entry:
+  %q: ptr = ptradd.ptr %p, 4:i64
+  store3.f32x4 %p, %v
+  %r: f32x4 = load3.f32x4 %q
+  ret %r
+}
+
+fn main() -> i64 {
+entry:
+  %buf: ptr = alloca 64:i64
+  %p: f32x4 = call mk(%buf, 0x3f8ccccd:i64, 0x40066666:i64, 0xc0533333:i64, 0x3dcccccd:i64)
+  %q: f32x4 = call mk(%buf, 0x3fb33333:i64, 0xbf19999a:i64, 0x40a33333:i64, 0x41200000:i64)
+  %z: f32x4 = call mk(%buf, 0:i64, 0x80000000:i64, 0:i64, 0x40a00000:i64)
+  %t: f32x4 = call mk(%buf, 0x40400000:i64, 0x40800000:i64, 0:i64, 0x7fc00000:i64)
+  %nn: f32x4 = call mk(%buf, 0x7fc00000:i64, 0x3f800000:i64, 0:i64, 0:i64)
+  %x: f32 = extract.f32 %q, 1:i64
+  %y: f32 = extract.f32 %p, 2:i64
+  %v: f32x4 = call ctor(%x, %y, 1.25:f32)
+  call pv(%v)
+  call swz(%p, %q)
+  call geo(%p, %q)
+  call geo(%t, %z)
+  call geo(%nn, %p)
+  %big: f32x4 = call mk(%buf, 0x7f000000:i64, 0x7f000000:i64, 0:i64, 0:i64)
+  %nbig: f32x4 = normalize3.f32x4 %big
+  call pv(%nbig)
+  store.f32x4 %buf, %t
+  %r: f32x4 = call ldst(%buf, %q)
+  call pv(%r)
+  %w: f32x4 = load.f32x4 %buf
+  call pv(%w)
+  ret 5:i64
+}

@@ -94,6 +94,7 @@ for want in 'lock xadd +DWORD PTR \[r[a-z0-9]+\],r[a-z0-9]+d' 'lock cmpxchg +DWO
 done
 std tex "$(python3 tools/vecref.py tex)"
 std math_special "$(cat tests/std/math_special.want)"
+std vec ""
 std math_ops "$(printf '3f000000\n3f3504f3\n41200000\n3c1374bd\n7f800000\n0')"
 d=$(dis "$T/std_math_ops")
 for want in 'vsqrtss +xmm[0-9]+,xmm[0-9]+,xmm[0-9]+' 'vmovss +xmm15,DWORD PTR \[rip\+0x' 'vdivss +xmm[0-9]+,xmm15,xmm[0-9]+'; do

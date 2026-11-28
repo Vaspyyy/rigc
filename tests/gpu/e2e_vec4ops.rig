@@ -1,0 +1,161 @@
+import "std/gpu.rig"
+import "std/vec.rig"
+
+fn work(%in: ptr, %out: ptr, %i: i64) -> void {
+entry:
+  %io: i64 = mul.i64 %i, 24:i64
+  %pa: ptr = ptradd.ptr %in, %io
+  %pb: ptr = ptradd.ptr %pa, 12:i64
+  %a: f32x4 = load3.f32x4 %pa
+  %b: f32x4 = load3.f32x4 %pb
+  %h: f32x4 = shuffle.f32x4 %a, %b, xYzW
+  %sw: f32x4 = swizzle.f32x4 %a, zxyw
+  %s: f32x4 = add.f32x4 %h, %sw
+  %c: f32x4 = cross3.f32x4 %a, %b
+  %ax: f32 = extract.f32 %a, 0:i64
+  %by: f32 = extract.f32 %b, 1:i64
+  %cz: f32 = extract.f32 %c, 2:i64
+  %v: f32x4 = vec4.f32x4 %ax, %by, 2.0:f32, %cz
+  %n: f32x4 = normalize3.f32x4 %b
+  %l: f32 = length3.f32 %a
+  %oo: i64 = mul.i64 %i, 64:i64
+  %po: ptr = ptradd.ptr %out, %oo
+  storeu.f32x4 %po, %s
+  %p1: ptr = ptradd.ptr %po, 16:i64
+  store3.f32x4 %p1, %c
+  %p2: ptr = ptradd.ptr %po, 32:i64
+  storeu.f32x4 %p2, %v
+  %p3: ptr = ptradd.ptr %po, 48:i64
+  storeu.f32x4 %p3, %n
+  %lo: i64 = mul.i64 %i, 4:i64
+  %pl0: ptr = ptradd.ptr %out, 4096:i64
+  %pl: ptr = ptradd.ptr %pl0, %lo
+  store.f32 %pl, %l
+  %bx: f32 = call vec_box3(%a, %b)
+  %pb0: ptr = ptradd.ptr %pl, 256:i64
+  store.f32 %pb0, %bx
+  %rf: f32x4 = call vec_reflect(%a, %b)
+  %ro: i64 = mul.i64 %i, 16:i64
+  %pr0: ptr = ptradd.ptr %out, 4608:i64
+  %pr: ptr = ptradd.ptr %pr0, %ro
+  storeu.f32x4 %pr, %rf
+  ret
+}
+
+kernel fn vk(%in: ptr, %out: ptr, %n: i64) -> void {
+entry:
+  %i: i64 = global_id 0:i64
+  %ok: bool = lt.i64 %i, %n
+  br %ok, body, done
+body:
+  call work(%in, %out, %i)
+  br done
+done:
+  ret
+}
+
+fn near(%g: f32, %r: f32) -> bool {
+entry:
+  %d: f32 = sub.f32 %g, %r
+  %ad: f32 = abs.f32 %d
+  %ar: f32 = abs.f32 %r
+  %m: f32 = max.f32 %ar, 1.0:f32
+  %tol: f32 = mul.f32 %m, 0.000002:f32
+  %ok: bool = le.f32 %ad, %tol
+  ret %ok
+}
+
+fn main() -> i64 {
+entry:
+  %helper: ptr = str "build/rigvk\0"
+  %g: ptr = call gpu_open(%helper, 1048576:i64, 0:i64)
+  %null: bool = eq.ptr %g, 0:ptr
+  br %null, e10, loaded
+loaded:
+  %mod: ptr = spirv_module
+  %lr: i64 = call gpu_load(%g, %mod)
+  %heap: ptr = call gpu_heap(%g)
+  %out: ptr = ptradd.ptr %heap, 65536:i64
+  %ref: ptr = ptradd.ptr %heap, 131072:i64
+  br fill(0:i64)
+fill(%j: i64):
+  %jf: f32 = sitofp.f32 %j
+  %x: f32 = fma.f32 %jf, 0.137:f32, -2.21:f32
+  %y: f32 = fma.f32 %jf, -0.071:f32, 1.37:f32
+  %jo: i64 = mul.i64 %j, 4:i64
+  %pj: ptr = ptradd.ptr %heap, %jo
+  %sel: i64 = and.i64 %j, 1:i64
+  %odd: bool = eq.i64 %sel, 1:i64
+  %v: f32 = select.f32 %odd, %y, %x
+  %lo3: bool = ge.i64 %j, 3:i64
+  %hi6: bool = lt.i64 %j, 6:i64
+  %zr: bool = and.bool %lo3, %hi6
+  %v2: f32 = select.f32 %zr, 0.0:f32, %v
+  store.f32 %pj, %v2
+  %po: ptr = ptradd.ptr %out, %jo
+  store32.i64 %po, 0x11223344:i64
+  %pr: ptr = ptradd.ptr %ref, %jo
+  store32.i64 %pr, 0x11223344:i64
+  %j2: i64 = add.i64 %j, 1:i64
+  %fm: bool = lt.i64 %j2, 1408:i64
+  br %fm, fill(%j2), go
+go:
+  %pc: ptr = call gpu_pc(%g)
+  %din: ptr = call gpu_addr(%g, %heap)
+  %dout: ptr = call gpu_addr(%g, %out)
+  store.ptr %pc, %din
+  %pc1: ptr = ptradd.ptr %pc, 8:i64
+  store.ptr %pc1, %dout
+  %pc2: ptr = ptradd.ptr %pc, 16:i64
+  store.i64 %pc2, 64:i64
+  %name: ptr = str "vk\0"
+  %st: i64 = call gpu_dispatch(%g, %name, 1:i64, 1:i64, 1:i64)
+  %stok: bool = eq.i64 %st, 0:i64
+  br %stok, cpu(0:i64), e11
+cpu(%c: i64):
+  call work(%heap, %ref, %c)
+  %c2: i64 = add.i64 %c, 1:i64
+  %cm: bool = lt.i64 %c2, 64:i64
+  br %cm, cpu(%c2), check(0:i64)
+check(%k: i64):
+  %ko: i64 = mul.i64 %k, 4:i64
+  %pg: ptr = ptradd.ptr %out, %ko
+  %prr: ptr = ptradd.ptr %ref, %ko
+  %gb: i64 = load32.i64 %pg
+  %rb: i64 = load32.i64 %prr
+  %wi: i64 = and.i64 %k, 15:i64
+  %big0: bool = ge.i64 %k, 1024:i64
+  %big1: bool = lt.i64 %k, 1152:i64
+  %big: bool = and.bool %big0, %big1
+  %w12: bool = ge.i64 %wi, 12:i64
+  %w15: bool = lt.i64 %wi, 15:i64
+  %wap: bool = and.bool %w12, %w15
+  %approx: bool = or.bool %big, %wap
+  br %approx, apx(%k, %pg, %prr), exact(%k, %gb, %rb)
+exact(%k1: i64, %gb1: i64, %rb1: i64):
+  %eq: bool = eq.i64 %gb1, %rb1
+  br %eq, next(%k1), e12
+apx(%k3: i64, %pg3: ptr, %pr3: ptr):
+  %gf: f32 = load.f32 %pg3
+  %rf: f32 = load.f32 %pr3
+  %nr: bool = call near(%gf, %rf)
+  br %nr, next(%k3), e13
+next(%k4: i64):
+  %k5: i64 = add.i64 %k4, 1:i64
+  %km: bool = lt.i64 %k5, 1408:i64
+  br %km, check(%k5), fin
+fin:
+  call gpu_close(%g)
+  ret 0:i64
+e10:
+  ret 10:i64
+e11:
+  call gpu_close(%g)
+  ret 11:i64
+e12:
+  call gpu_close(%g)
+  ret 12:i64
+e13:
+  call gpu_close(%g)
+  ret 13:i64
+}

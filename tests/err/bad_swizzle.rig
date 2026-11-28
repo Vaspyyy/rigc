@@ -1,0 +1,6 @@
+fn main() -> i64 {
+entry:
+  %v: f32x4 = splat.f32x4 1.0:f32
+  %s: f32x4 = swizzle.f32x4 %v, xyZw
+  ret 0:i64
+}

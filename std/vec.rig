@@ -1,0 +1,106 @@
+fn vec_neg(%v: f32x4) -> f32x4
+  effects [pure, leaf]
+{
+entry:
+  %s: f32x4 = splat.f32x4 -0.0:f32
+  %r: f32x4 = xor.f32x4 %v, %s
+  ret %r
+}
+
+fn vec_mix(%a: f32x4, %b: f32x4, %t: f32x4) -> f32x4
+  effects [pure, leaf]
+{
+entry:
+  %m1: f32x4 = splat.f32x4 -1.0:f32
+  %nt: f32x4 = mul.f32x4 %t, %m1
+  %u: f32x4 = fma.f32x4 %nt, %a, %a
+  %r: f32x4 = fma.f32x4 %t, %b, %u
+  ret %r
+}
+
+fn vec_clamp(%x: f32x4, %lo: f32x4, %hi: f32x4) -> f32x4
+  effects [pure, leaf]
+{
+entry:
+  %a: f32x4 = max.f32x4 %x, %lo
+  %r: f32x4 = min.f32x4 %a, %hi
+  ret %r
+}
+
+fn vec_fract(%x: f32x4) -> f32x4
+  effects [pure, leaf]
+{
+entry:
+  %f: f32x4 = floor.f32x4 %x
+  %r: f32x4 = sub.f32x4 %x, %f
+  ret %r
+}
+
+fn vec_smoothstep(%e0: f32x4, %e1: f32x4, %x: f32x4) -> f32x4
+  effects [pure, leaf]
+{
+entry:
+  %num: f32x4 = sub.f32x4 %x, %e0
+  %den: f32x4 = sub.f32x4 %e1, %e0
+  %q: f32x4 = div.f32x4 %num, %den
+  %z: f32x4 = splat.f32x4 0.0:f32
+  %one: f32x4 = splat.f32x4 1.0:f32
+  %q0: f32x4 = max.f32x4 %q, %z
+  %t: f32x4 = min.f32x4 %q0, %one
+  %m2: f32x4 = splat.f32x4 -2.0:f32
+  %three: f32x4 = splat.f32x4 3.0:f32
+  %k: f32x4 = fma.f32x4 %t, %m2, %three
+  %tt: f32x4 = mul.f32x4 %t, %t
+  %r: f32x4 = mul.f32x4 %tt, %k
+  ret %r
+}
+
+fn vec_max3(%v: f32x4) -> f32
+  effects [pure, leaf]
+{
+entry:
+  %y: f32x4 = swizzle.f32x4 %v, yyyy
+  %z: f32x4 = swizzle.f32x4 %v, zzzz
+  %yz: f32x4 = max.f32x4 %y, %z
+  %m: f32x4 = max.f32x4 %v, %yz
+  %r: f32 = extract.f32 %m, 0:i64
+  ret %r
+}
+
+fn vec_min3(%v: f32x4) -> f32
+  effects [pure, leaf]
+{
+entry:
+  %y: f32x4 = swizzle.f32x4 %v, yyyy
+  %z: f32x4 = swizzle.f32x4 %v, zzzz
+  %yz: f32x4 = min.f32x4 %y, %z
+  %m: f32x4 = min.f32x4 %v, %yz
+  %r: f32 = extract.f32 %m, 0:i64
+  ret %r
+}
+
+fn vec_box3(%p: f32x4, %b: f32x4) -> f32
+  effects [pure]
+{
+entry:
+  %ap: f32x4 = abs.f32x4 %p
+  %q: f32x4 = sub.f32x4 %ap, %b
+  %z: f32x4 = splat.f32x4 0.0:f32
+  %o: f32x4 = max.f32x4 %q, %z
+  %out: f32 = length3.f32 %o
+  %m: f32 = call vec_max3(%q)
+  %in: f32 = min.f32 %m, 0.0:f32
+  %d: f32 = add.f32 %out, %in
+  ret %d
+}
+
+fn vec_reflect(%d: f32x4, %n: f32x4) -> f32x4
+  effects [pure, leaf]
+{
+entry:
+  %dn: f32 = dot3.f32 %d, %n
+  %k: f32 = mul.f32 %dn, -2.0:f32
+  %kv: f32x4 = splat.f32x4 %k
+  %r: f32x4 = fma.f32x4 %kv, %n, %d
+  ret %r
+}

@@ -97,7 +97,7 @@ enum { TX_S3, TX_S2, TX_L3, TX_L2, TX_W3, TX_W2 };
 static const char *const tx_names[] = {"tex3d", "tex2d", "imgload3d", "imgload2d", "imgstore3d", "imgstore2d"};
 static const u8 tx_na[] = {3, 3, 4, 3, 5, 4};
 enum { LD_LOAD, LD_STORE, LD_ADD, LD_MIN, LD_MAX };
-enum { VL_EXTRACT, VL_INSERT, VL_DOT3, VL_DOT4 };
+enum { VL_EXTRACT, VL_INSERT, VL_DOT3, VL_DOT4, VL_SHUF, VL_SWZ, VL_CROSS, VL_LEN3, VL_NORM3, VL_VEC4 };
 enum { A_ADD, A_CAS, A_LOAD, A_STORE, A_MIN, A_MAX, A_XCHG };
 enum { E_SYS = 1, E_ALLOC = 2, E_WRITE = 4, E_IND = 8, E_CALL = 16 };
 enum { D_PURE = 1, D_NOSYS = 2, D_NOALLOC = 4, D_LEAF = 8 };
@@ -667,6 +667,14 @@ static void op_init(void) {
     op_reg("insert", "f32x4", KW_VLANE, VL_INSERT, TV4, TV4);
     op_reg("dot3", "f32", KW_VLANE, VL_DOT3, TV4, TF32);
     op_reg("dot4", "f32", KW_VLANE, VL_DOT4, TV4, TF32);
+    op_reg("shuffle", "f32x4", KW_VLANE, VL_SHUF, TV4, TV4);
+    op_reg("swizzle", "f32x4", KW_VLANE, VL_SWZ, TV4, TV4);
+    op_reg("cross3", "f32x4", KW_VLANE, VL_CROSS, TV4, TV4);
+    op_reg("length3", "f32", KW_VLANE, VL_LEN3, TV4, TF32);
+    op_reg("normalize3", "f32x4", KW_VLANE, VL_NORM3, TV4, TV4);
+    op_reg("vec4", "f32x4", KW_VLANE, VL_VEC4, TF32, TV4);
+    op_reg("load3", "f32x4", KW_LOAD, 5, TV4, TV4);
+    op_reg("store3", "f32x4", KW_STORE, 5, TV4, TV);
     for (int j = 0; j < 6; j++) { op_reg("min", tname[mm[j]], KW_BIN, B_MIN, mm[j], mm[j]); op_reg("max", tname[mm[j]], KW_BIN, B_MAX, mm[j], mm[j]); }
     for (int j = 0; j < 4; j++) op_reg(fb[j], "f32x8", KW_BIN, fbs[j], TV8, TV8);
     for (int j = 0; j < 5; j++) op_reg(fc[j], "f32x8", KW_BIN, fcs[j], TV8, TV8);
@@ -1220,7 +1228,7 @@ static u32 fcall_named(u32 ns, u32 nn, u8 kind) {
   *PUSH(w->fcalls, w->nfc, w->cfc) = fc;
   return w->nfc - 1;
 }
-static const u8 nx_of[] = {0, 0, 1, 4, 2};
+static const u8 nx_of[] = {0, 0, 1, 4, 2, 3};
 INL int hexd(u8 c) { return (u8)(c - '0') < 10 ? c - '0' : (u8)((c | 0x20) - 'a') < 6 ? (c | 0x20) - 'a' + 10 : -1; }
 static u32 parse_str_lit(void) {
   u32 s = TKS;
@@ -1430,12 +1438,60 @@ static void parse_def(void) {
     break;
   }
   case KW_VLANE: {
+    if (o->sub == VL_VEC4) {
+      Opnd e4[4];
+      for (int k = 0; k < 4; k++) {
+        e4[k] = operand();
+        if (k < 3) comma(e4[k]);
+        else nocomma(e4[k]);
+        need(e4[k], TF32);
+      }
+      u32 cur = val_new(TV4, 0, 0, NONE);
+      *x = mk(O_CAST, TV4);
+      x->sub = K_SPLAT;
+      x->a = e4[0].id;
+      x->dst = cur;
+      w->vals[cur].def = w->nins++;
+      for (u32 k = 1; k < 4; k++) {
+        x = ins_slot();
+        *x = mk(O_VLANE, TV4);
+        x->sub = VL_INSERT;
+        x->a = cur;
+        x->b = e4[k].id;
+        x->aux = k;
+        w->vals[cur].nuse++;
+        if (k == 3) break;
+        cur = val_new(TV4, 0, 0, NONE);
+        x->dst = cur;
+        w->vals[cur].def = w->nins++;
+      }
+      break;
+    }
     Opnd a = operand();
-    comma(a);
+    int one = o->sub == VL_LEN3 || o->sub == VL_NORM3;
+    if (one) nocomma(a);
+    else comma(a);
     need(a, TV4);
     x->op = O_VLANE;
     x->sub = o->sub;
     x->a = a.id;
+    if (one) break;
+    if (o->sub == VL_SHUF || o->sub == VL_SWZ) {
+      int two = o->sub == VL_SHUF;
+      if (two) { Opnd b = operand(); comma(b); need(b, TV4); x->b = b.id; }
+      x->sub = VL_SHUF;
+      u32 ps = TKS, pe = TKE, pat = 0;
+      int ok = pe - ps == 4;
+      for (u32 k = 0; ok && k < 4; k++) {
+        u8 c = src[ps + k], l = c == 'x' ? 0 : c == 'y' ? 1 : c == 'z' ? 2 : c == 'w' ? 3 : two && c == 'X' ? 4 : two && c == 'Y' ? 5 : two && c == 'Z' ? 6 : two && c == 'W' ? 7 : 8;
+        if (l > 7) ok = 0;
+        pat |= (u32)l << (3 * k);
+      }
+      if (!ok) fail("bad_literal", ps, pe, two ? "4 lanes: xyzw = first operand, XYZW = second" : "4 lanes of xyzw");
+      tp += 2;
+      x->aux = pat;
+      break;
+    }
     if (o->sub == VL_EXTRACT || o->sub == VL_INSERT) {
       if (o->sub == VL_INSERT) { Opnd v = operand(); comma(v); need(v, TF32); x->b = v.id; }
       Opnd l = operand();
@@ -3092,7 +3148,54 @@ static void emit_vlane(Ins *x) {
     vdst_end(D, T, TF32);
     return;
   }
-  Od B = god(x->b);
+  if (x->sub == VL_SHUF) {
+    Od B = x->b == NONE ? A : god(x->b);
+    u8 ia = 0, ib = 0, mb = 0, T = D->reg >= 0 ? (u8)D->reg : VTMP;
+    for (u32 k = 0; k < 4; k++) {
+      u32 l = (x->aux >> (3 * k)) & 7;
+      if (l & 4) { mb |= (u8)(1u << k); ib |= (u8)((l & 3) << (2 * k)); }
+      else ia |= (u8)(l << (2 * k));
+    }
+    if (mb == 0 || mb == 15) {
+      Od S = mb ? B : A;
+      u8 im = mb ? ib : ia;
+      if (im == 0xE4) vld(T, orm(S), TV4);
+      else { vx(1, 3, 0, 0, 0, 0x04, T, orm(S)); e8(im); }
+    } else if ((mb == 12 && A.k == OD_REG) || (mb == 3 && B.k == OD_REG)) {
+      Od L = mb == 12 ? A : B, H = mb == 12 ? B : A;
+      vx(0, 1, 0, 0, L.r, 0xC6, T, orm(H));
+      e8(mb == 12 ? (u8)((ia & 0x0F) | (ib & 0xF0)) : (u8)((ib & 0x0F) | (ia & 0xF0)));
+    } else {
+      vx(1, 3, 0, 0, 0, 0x04, VTMP, orm(B));
+      e8(ib);
+      if (D->reg < 0) T = tmp_vec2();
+      vx(1, 3, 0, 0, 0, 0x04, T, orm(A));
+      e8(ia);
+      vx(1, 3, 0, 0, T, 0x0C, T, RR(VTMP));
+      e8(mb);
+    }
+    vdst_end(D, T, TV4);
+    return;
+  }
+  if (x->sub == VL_CROSS) {
+    Od B = god(x->b);
+    u8 T = D->reg >= 0 && !(A.k == OD_REG && A.r == D->reg) && !(B.k == OD_REG && B.r == D->reg) ? (u8)D->reg : tmp_vec2();
+    vx(1, 3, 0, 0, 0, 0x04, VTMP, orm(B));
+    e8(0xC9);
+    vx(1, 3, 0, 0, 0, 0x04, T, orm(A));
+    e8(0xC9);
+    vx(0, 1, 0, 0, T, 0x59, T, orm(B));
+    vx(0, 1, 0, 0, VTMP, 0x59, VTMP, orm(A));
+    vx(0, 1, 0, 0, VTMP, 0x5C, VTMP, RR(T));
+    vx(1, 3, 0, 0, 0, 0x04, T, RR(VTMP));
+    e8(0xC9);
+    vx(1, 3, 0, 0, T, 0x21, T, RR(T));
+    e8(0x08);
+    if (D->reg < 0) vst(SL(D->off), T, TV4);
+    else if (T != D->reg) vld((u8)D->reg, RR(T), TV4);
+    return;
+  }
+  Od B = x->sub == VL_LEN3 || x->sub == VL_NORM3 ? A : god(x->b);
   if (x->sub == VL_INSERT) {
     u8 T = D->reg >= 0 && !(B.k == OD_REG && B.r == D->reg && !(A.k == OD_REG && A.r == D->reg)) ? (u8)D->reg : tmp_vec2();
     if (B.k == OD_IMM) { vload_od(VTMP, B, TF32); B.k = OD_REG; B.r = VTMP; }
@@ -3103,16 +3206,33 @@ static void emit_vlane(Ins *x) {
     else if (T != D->reg) vld((u8)D->reg, RR(T), TV4);
     return;
   }
-  u8 n = x->sub == VL_DOT3 ? 3 : 4, ta = tmp_vec2(), tb = tmp_vec2();
+  u8 n = x->sub == VL_DOT4 ? 4 : 3, ta = tmp_vec2(), tb = tmp_vec2();
   u8 ar = A.k == OD_REG ? A.r : (vld(ta, SL(A.off), TV4), ta);
   if (B.k == OD_REG) vx(2, 1, 0, 0, ar, 0x59, VTMP, RR(B.r));
   else vx(2, 1, 0, 0, ar, 0x59, VTMP, SL(B.off));
   for (u8 k = 1; k < n; k++) {
     vx(1, 3, 0, 0, 0, 0x04, ta, RR(ar));
     e8(k);
-    if (B.k == OD_REG) { vx(1, 3, 0, 0, 0, 0x04, tb, RR(B.r)); e8(k); vx(1, 2, 0, 0, ta, 0xB9, VTMP, RR(tb)); }
+    if (B.k == OD_REG && A.k == OD_REG && A.r == B.r) vx(1, 2, 0, 0, ta, 0xB9, VTMP, RR(ta));
+    else if (B.k == OD_REG) { vx(1, 3, 0, 0, 0, 0x04, tb, RR(B.r)); e8(k); vx(1, 2, 0, 0, ta, 0xB9, VTMP, RR(tb)); }
     else vx(1, 2, 0, 0, ta, 0xB9, VTMP, SL(B.off + 4u * k));
     if (ar == ta && k + 1 < n) vld(ta, SL(A.off), TV4);
+  }
+  if (x->sub == VL_LEN3 || x->sub == VL_NORM3) vx(2, 1, 0, 0, VTMP, 0x51, VTMP, RR(VTMP));
+  if (x->sub == VL_NORM3) {
+    u8 T = D->reg >= 0 ? (u8)D->reg : tb;
+    vx(1, 3, 0, 0, 0, 0x04, VTMP, RR(VTMP));
+    e8(0);
+    if (A.k == OD_REG) vx(0, 1, 0, 0, A.r, 0x5E, T, RR(VTMP));
+    else { vld(T, SL(A.off), TV4); vx(0, 1, 0, 0, T, 0x5E, T, RR(VTMP)); }
+    vx(0, 1, 0, 0, ta, 0x57, ta, RR(ta));
+    vx(0, 1, 0, 0, VTMP, 0xC2, VTMP, RR(ta));
+    e8(0x1E);
+    vx(0, 1, 0, 0, T, 0x54, T, RR(VTMP));
+    vx(1, 3, 0, 0, T, 0x21, T, RR(T));
+    e8(0x08);
+    vdst_end(D, T, TV4);
+    return;
   }
   if (D->reg < 0) vst(SL(D->off), VTMP, TF32);
   else vld((u8)D->reg, RR(VTMP), TF32);
@@ -3360,7 +3480,12 @@ static void emit_ins(Ins *x, u32 next) {
     if (!isvec(x->t)) { u8 T = gdst(D); if (x->nx == 1) rx(0, 0x1B6, T, m); else if (x->nx == 2) rx(0, 0x1B7, T, m); else rx(x->nx != 4 && x->t != TI32, 0x8B, T, m); gdst_end(D, T); }
     else {
       u8 T = D->reg >= 0 ? (u8)D->reg : VTMP;
-      if (ispk(x->t)) vx(0, 1, 0, x->t == TV8, 0, (x->fl & F_UNAL) ? 0x10 : 0x28, T, m);
+      if (x->nx == 3) {
+        vld(T, m, TF);
+        m.disp += 8;
+        vx(1, 3, 0, 0, T, 0x21, T, m);
+        e8(0x20);
+      } else if (ispk(x->t)) vx(0, 1, 0, x->t == TV8, 0, (x->fl & F_UNAL) ? 0x10 : 0x28, T, m);
       else if (isivec(x->t)) vx((x->fl & F_UNAL) ? 2 : 1, 1, 0, 1, 0, 0x6F, T, m);
       else vld(T, m, x->t);
       vdst_end(D, T, x->t);
@@ -3373,6 +3498,12 @@ static void emit_ins(Ins *x, u32 next) {
     if (x->fl & F_RMW) {
       if ((S->fl & VF_CONST) && (i64)S->bits == (i32)(i64)S->bits) alu_ri(alu_dg[x->sub], m, (i32)S->bits);
       else rx(1, alu_rm[x->sub] - 2u, greg(x->b), m);
+    } else if (x->nx == 3) {
+      u8 r = S->reg >= 0 ? (u8)S->reg : (vld(VTMP, SL(S->off), TV4), VTMP);
+      vst(m, r, TF);
+      m.disp += 8;
+      vx(1, 3, 0, 0, 0, 0x17, r, m);
+      e8(2);
     } else if (x->nx) {
       if (S->fl & VF_CONST) {
         if (x->nx == 1) { rx(0, 0xC6, 0, m); e8((u8)S->bits); }
@@ -4690,7 +4821,7 @@ static int kernel_ok(const Ins *x) {
   switch (x->op) {
   case O_BIN: case O_CMP: case O_FMA: return !is256(x->t);
   case O_CAST: return (x->sub < K_SPLATB && x->sub != K_SPLAT) || (x->sub == K_SPLAT && x->t == TV4) || ((x->sub == K_SQRT || isround(x->sub) || x->sub == K_ABS) && !is256(x->t)) || x->sub >= K_SITOFP32;
-  case O_LOAD: case O_STORE: return (!(x->fl & F_UNAL) || x->t == TV4) && !x->pf && ((!x->nx && (x->t == TI || x->t == TP || x->t == TF || x->t == TF32 || x->t == TI32 || x->t == TV4)) || (x->nx == 4 && x->t == TI) || (x->op == O_LOAD && x->nx && x->t == TI));
+  case O_LOAD: case O_STORE: return (!(x->fl & F_UNAL) || x->t == TV4) && !x->pf && ((!x->nx && (x->t == TI || x->t == TP || x->t == TF || x->t == TF32 || x->t == TI32 || x->t == TV4)) || (x->nx == 4 && x->t == TI) || (x->nx == 3 && x->t == TV4) || (x->op == O_LOAD && x->nx && x->t == TI));
   case O_SEL: return !is256(x->t);
   case O_PTRADD: case O_BR: case O_BRC: case O_RET: case O_GID: case O_CALL: case O_VLANE: case O_LDS: case O_BARRIER: case O_TEX: return 1;
   case O_ATOM: return x->t == TI32 || (x->t == TF32 && x->sub == A_ADD);
@@ -5032,7 +5163,8 @@ static int emit_spirv_try(u32 gi) {
     Blk *B = &blks[rpo[k]];
     for (u32 i = B->first; i < B->last; i++) {
       Ins *x = &ins[i];
-      if ((x->op == O_LOAD || x->op == O_STORE) && (x->nx == 4 || (x->op == O_LOAD && x->nx))) {
+      if ((x->op == O_LOAD || x->op == O_STORE) && x->nx == 3) sptr(st_psb, 5349, TF32);
+      else if ((x->op == O_LOAD || x->op == O_STORE) && (x->nx == 4 || (x->op == O_LOAD && x->nx))) {
         if (!st_psb32) { st_psb32 = sid(); sop(SB_TYPES, 32, 4); spw(SB_TYPES, st_psb32); spw(SB_TYPES, 5349); spw(SB_TYPES, st_u32); }
       } else if ((x->op == O_LOAD || x->op == O_STORE) && x->t == TI32) {
         if (!st_psb32) { st_psb32 = sid(); sop(SB_TYPES, 32, 4); spw(SB_TYPES, st_psb32); spw(SB_TYPES, 5349); spw(SB_TYPES, st_u32); }
@@ -5233,19 +5365,47 @@ static int emit_spirv_try(u32 gi) {
       case O_VLANE:
         if (x->sub == VL_EXTRACT) { sop(F0, 81, 5); spw(F0, st_f32); spw(F0, d); spw(F0, VOP(x->a)); spw(F0, x->aux); }
         else if (x->sub == VL_INSERT) { sop(F0, 82, 6); spw(F0, st_v4); spw(F0, d); spw(F0, VOP(x->b)); spw(F0, VOP(x->a)); spw(F0, x->aux); }
-        else {
-          u32 n = x->sub == VL_DOT3 ? 3 : 4, ea[4], eb[4], acc = sid();
+        else if (x->sub == VL_SHUF) {
+          sop(F0, 79, 9); spw(F0, st_v4); spw(F0, d); spw(F0, VOP(x->a)); spw(F0, x->b == NONE ? VOP(x->a) : VOP(x->b));
+          for (u32 k = 0; k < 4; k++) spw(F0, (x->aux >> (3 * k)) & 7);
+        } else if (x->sub == VL_CROSS) {
+          u32 sa = sid(), sb2 = sid(), t1 = sid(), t2 = sid(), c = sid(), z = svconst(&sc_v4z, st_v4, sconst_raw(st_f32, 0, 0, 0));
+          sop(F0, 79, 9); spw(F0, st_v4); spw(F0, sa); spw(F0, VOP(x->a)); spw(F0, VOP(x->a)); spw(F0, 1); spw(F0, 2); spw(F0, 0); spw(F0, 3);
+          sop(F0, 79, 9); spw(F0, st_v4); spw(F0, sb2); spw(F0, VOP(x->b)); spw(F0, VOP(x->b)); spw(F0, 1); spw(F0, 2); spw(F0, 0); spw(F0, 3);
+          sop(F0, 133, 5); spw(F0, st_v4); spw(F0, t1); spw(F0, VOP(x->a)); spw(F0, sb2);
+          sop(F0, 133, 5); spw(F0, st_v4); spw(F0, t2); spw(F0, sa); spw(F0, VOP(x->b));
+          sop(F0, 131, 5); spw(F0, st_v4); spw(F0, c); spw(F0, t1); spw(F0, t2);
+          sop(SB_DEC, 71, 3); spw(SB_DEC, t1); spw(SB_DEC, 42);
+          sop(SB_DEC, 71, 3); spw(SB_DEC, t2); spw(SB_DEC, 42);
+          sop(SB_DEC, 71, 3); spw(SB_DEC, c); spw(SB_DEC, 42);
+          sop(F0, 79, 9); spw(F0, st_v4); spw(F0, d); spw(F0, c); spw(F0, z); spw(F0, 1); spw(F0, 2); spw(F0, 0); spw(F0, 4);
+        } else {
+          u32 n = x->sub == VL_DOT4 ? 4 : 3, ea[4], eb[4], acc = sid(), dot = x->sub == VL_DOT3 || x->sub == VL_DOT4 ? d : sid();
+          u32 bv = x->sub == VL_DOT3 || x->sub == VL_DOT4 ? VOP(x->b) : VOP(x->a);
           for (u32 k = 0; k < n; k++) {
             ea[k] = sid(); eb[k] = sid();
             sop(F0, 81, 5); spw(F0, st_f32); spw(F0, ea[k]); spw(F0, VOP(x->a)); spw(F0, k);
-            sop(F0, 81, 5); spw(F0, st_f32); spw(F0, eb[k]); spw(F0, VOP(x->b)); spw(F0, k);
+            sop(F0, 81, 5); spw(F0, st_f32); spw(F0, eb[k]); spw(F0, bv); spw(F0, k);
           }
           sop(F0, 133, 5); spw(F0, st_f32); spw(F0, acc); spw(F0, ea[0]); spw(F0, eb[0]);
           sop(SB_DEC, 71, 3); spw(SB_DEC, acc); spw(SB_DEC, 42);
           for (u32 k = 1; k < n; k++) {
-            u32 nx = k + 1 == n ? d : sid();
+            u32 nx = k + 1 == n ? dot : sid();
             sop(F0, 12, 8); spw(F0, st_f32); spw(F0, nx); spw(F0, st_glsl); spw(F0, 50); spw(F0, ea[k]); spw(F0, eb[k]); spw(F0, acc);
             acc = nx;
+          }
+          if (x->sub == VL_LEN3 || x->sub == VL_NORM3) {
+            u32 l = x->sub == VL_LEN3 ? d : sid();
+            sop(F0, 12, 6); spw(F0, st_f32); spw(F0, l); spw(F0, st_glsl); spw(F0, 31); spw(F0, dot);
+            if (x->sub == VL_NORM3) {
+              u32 lv = sid(), q = sid(), cnd = sid(), sl = sid(), z = svconst(&sc_v4z, st_v4, sconst_raw(st_f32, 0, 0, 0)), zf = sconst_raw(st_f32, 0, 0, 0);
+              sop(F0, 80, 7); spw(F0, st_v4); spw(F0, lv); spw(F0, l); spw(F0, l); spw(F0, l); spw(F0, l);
+              sop(F0, 136, 5); spw(F0, st_v4); spw(F0, q); spw(F0, VOP(x->a)); spw(F0, lv);
+              sop(SB_DEC, 71, 3); spw(SB_DEC, q); spw(SB_DEC, 42);
+              sop(F0, 186, 5); spw(F0, st_bool); spw(F0, cnd); spw(F0, l); spw(F0, zf);
+              sop(F0, 169, 6); spw(F0, st_v4); spw(F0, sl); spw(F0, cnd); spw(F0, q); spw(F0, z);
+              sop(F0, 79, 9); spw(F0, st_v4); spw(F0, d); spw(F0, sl); spw(F0, z); spw(F0, 0); spw(F0, 1); spw(F0, 2); spw(F0, 4);
+            }
           }
         }
         break;
@@ -5262,6 +5422,22 @@ static int emit_spirv_try(u32 gi) {
           sop(F0, 113, 4); spw(F0, st_u64); spw(F0, t64); spw(F0, t32);
           sop(F0, 194, 5); spw(F0, st_u64); spw(F0, sv); spw(F0, t64); spw(F0, sh);
           sop(F0, 199, 5); spw(F0, st_u64); spw(F0, d); spw(F0, sv); spw(F0, sconst(TI, x->nx == 1 ? 0xff : 0xffff));
+          break;
+        }
+        if (x->nx == 3) {
+          u32 pt = sptr(st_psb, 5349, TF32), e3[3];
+          for (u32 k = 0; k < 3; k++) {
+            u32 ad = VOP(x->a), pk = k ? sid() : pid;
+            if (k) { ad = sid(); sop(F0, 128, 5); spw(F0, st_u64); spw(F0, ad); spw(F0, VOP(x->a)); spw(F0, sconst(TI, 4 * k)); }
+            sop(F0, 120, 4); spw(F0, pt); spw(F0, pk); spw(F0, ad);
+            e3[k] = sid();
+            if (x->op == O_LOAD) { sop(F0, 61, 6); spw(F0, st_f32); spw(F0, e3[k]); spw(F0, pk); spw(F0, 2); spw(F0, 4); }
+            else {
+              sop(F0, 81, 5); spw(F0, st_f32); spw(F0, e3[k]); spw(F0, VOP(x->b)); spw(F0, k);
+              sop(F0, 62, 5); spw(F0, pk); spw(F0, e3[k]); spw(F0, 2); spw(F0, 4);
+            }
+          }
+          if (x->op == O_LOAD) { sop(F0, 80, 7); spw(F0, st_v4); spw(F0, d); spw(F0, e3[0]); spw(F0, e3[1]); spw(F0, e3[2]); spw(F0, sconst_raw(st_f32, 0, 0, 0)); }
           break;
         }
         if (x->nx == 4) {

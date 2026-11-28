@@ -77,7 +77,7 @@ entry:
 - `i32` exists (wrapping 32-bit int, native on the GPU: prefer it over i64 in kernels for hashes and counters); convert with `sext.i64` / `zext.i64` / `trunc.i32`. No u8 / i16 scalars: `load8` / `load16.i64` zero-extend.
 - `str "..."` adds no NUL: write `\0` yourself when a syscall wants a C string.
 - Maths: `import "std/math.rig"` for `sin_f32 cos_f32 tan_f32 asin_f32 acos_f32 atan_f32 atan2_f32 exp_f32 exp2_f32 log_f32 log2_f32 pow_f32 fract_f32 clamp_f32 mix_f32 smoothstep_f32` (f32, ~1-2 ulp, callable from CPU code and from `kernel fn`s). There is no f64 math library. In kernels prefer the op words `sin.f32 %x` ... `pow.f32 %x, %y` (fast GPU hardware; on the CPU they call the std/math.rig fn, so import it): ~1e-6 apart from the std versions.
-- 3D vectors: `f32x4` (xmm on the CPU, vec4 on the GPU): `splat.f32x4`, `insert.f32x4 %v, %x, 1:i64`, `extract.f32 %v, 2:i64`, `dot3.f32`, `add/mul/fma/min/max.f32x4`; pass and return them like scalars. Not as `kernel fn` params (pass through memory).
+- 3D vectors: `f32x4` (xmm on the CPU, vec4 on the GPU): `vec4.f32x4 %x, %y, %z, %w`, `splat.f32x4`, `insert.f32x4 %v, %x, 1:i64`, `extract.f32 %v, 2:i64`, `swizzle.f32x4 %v, yzxw`, `shuffle.f32x4 %a, %b, xyXY` (uppercase = second operand), `dot3.f32`, `cross3.f32x4`, `length3.f32`, `normalize3.f32x4` (zero vector -> zero), `add/mul/fma/min/max.f32x4`, `load3/store3.f32x4` (exactly 12 bytes: packed xyz); helpers `vec_mix vec_clamp vec_smoothstep vec_box3 vec_reflect ...` in `std/vec.rig`. Pass and return them like scalars. Not as `kernel fn` params (pass through memory).
 - Textures: `tex3d.f32x4 %slot, %uvw, %lod`, `imgload3d.f32x4`, `imgstore3d.f32x4` (and 2D twins) in kernels; the GPU side is set up with std/gpu.rig `gpu_tex_*`, the CPU side (for shared helpers and tests) needs `import "std/tex.rig"` + `tex_cpu_init`/`tex_cpu_bind`/`tex_cpu_mip`.
 - `alloca` is static per instruction (same address on every loop iteration), not a fresh allocation.
 - `load` / `store.f32x8` (and int vectors) need 32B alignment; use `loadu` / `storeu` otherwise. No vector literals: use `splat`.
@@ -87,4 +87,4 @@ entry:
 
 ## When rig lacks something
 
-rig is young; missing pieces are listed as "Debt" under the slices in CLAUDE.md (for example f64x4, shuffles, scalar i32). If your app needs one, add it to rigc itself, with the oracle test its Rule 0 requires, pushed to rigc main, instead of a slow workaround. That is how `bswap.i64` arrived for yozora's MKV parser.
+rig is young; missing pieces are listed as "Debt" under the slices in CLAUDE.md (for example f64x4, 256-bit shuffles, unsigned ints). If your app needs one, add it to rigc itself, with the oracle test its Rule 0 requires, pushed to rigc main, instead of a slow workaround. That is how `bswap.i64` arrived for yozora's MKV parser.
