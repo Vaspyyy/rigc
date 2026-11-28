@@ -1,0 +1,117 @@
+soa Pt[4] { x: f64, y: f64 }
+
+fn fill(%p: ptr, %n: i64) -> void {
+entry:
+  %z: bool = gt.i64 %n, 0:i64
+  br %z, loop(0:i64), done
+loop(%i: i64):
+  %o: i64 = shl.i64 %i, 3:i64
+  %q: ptr = ptradd.ptr %p, %o
+  %v: i64 = add.i64 %i, 7:i64
+  store.i64 %q, %v
+  %i2: i64 = add.i64 %i, 1:i64
+  %more: bool = lt.i64 %i2, %n
+  br %more, loop(%i2), done
+done:
+  ret
+}
+
+fn sum(%p: ptr, %n: i64) -> i64 {
+entry:
+  br loop(0:i64, 0:i64)
+loop(%i: i64, %s: i64):
+  %more: bool = lt.i64 %i, %n
+  br %more, body(%i, %s), done(%s)
+body(%i1: i64, %s1: i64):
+  %o: i64 = shl.i64 %i1, 3:i64
+  %q: ptr = ptradd.ptr %p, %o
+  %v: i64 = load.i64 %q
+  %s2: i64 = add.i64 %s1, %v
+  %i2: i64 = add.i64 %i1, 1:i64
+  br loop(%i2, %s2)
+done(%r: i64):
+  ret %r
+}
+
+fn smash(%n: i64) -> i64 {
+entry:
+  %buf: ptr = alloca 100:i64
+  %w: i64 = shr.i64 %n, 3:i64
+  call fill(%buf, %w)
+  %r: i64 = call sum(%buf, %w)
+  ret %r
+}
+
+fn ibuf(%n: i64) -> i64 @inline {
+entry:
+  %ib: ptr = alloca 64:i64
+  call fill(%ib, %n)
+  %r: i64 = call sum(%ib, %n)
+  ret %r
+}
+
+fn early(%k: i64) -> i64 {
+entry:
+  %z: bool = eq.i64 %k, 0:i64
+  br %z, quick, slow
+quick:
+  ret 1:i64
+slow:
+  %a: ptr = alloca 24:i64
+  call fill(%a, 3:i64)
+  %r: i64 = call sum(%a, 3:i64)
+  ret %r
+}
+
+fn main(%argc: i64, %argv: ptr, %envp: ptr) -> i64 {
+entry:
+  %st: ptr = alloca 256:i64
+  %pt: ptr = alloca Pt
+  %one: bool = gt.i64 %argc, 1:i64
+  br %one, arg, normal
+normal:
+  call fill(%st, 32:i64)
+  %s1: i64 = call sum(%st, 32:i64)
+  %n2: i64 = sizeof Pt
+  %w2: i64 = shr.i64 %n2, 3:i64
+  call fill(%pt, %w2)
+  %s2: i64 = call sum(%pt, %w2)
+  %s3: i64 = call smash(100:i64)
+  %s4: i64 = call ibuf(8:i64)
+  %s5: i64 = call early(0:i64)
+  %s6: i64 = call early(1:i64)
+  %t1: i64 = add.i64 %s1, %s2
+  %t2: i64 = add.i64 %t1, %s3
+  %t3: i64 = add.i64 %t2, %s4
+  %t4: i64 = add.i64 %t3, %s5
+  %t5: i64 = add.i64 %t4, %s6
+  %ok: bool = eq.i64 %t5, 1211:i64
+  %rc: i64 = select.i64 %ok, 0:i64, 1:i64
+  ret %rc
+arg:
+  %a1p: ptr = ptradd.ptr %argv, 8:i64
+  %a1: ptr = load.ptr %a1p
+  %c: i64 = load8.i64 %a1
+  %m: i64 = sub.i64 %c, 48:i64
+  %is1: bool = eq.i64 %m, 1:i64
+  br %is1, over_st, arg2(%m)
+over_st:
+  call fill(%st, 40:i64)
+  ret 0:i64
+arg2(%m2: i64):
+  %is2: bool = eq.i64 %m2, 2:i64
+  br %is2, byte_st, arg3(%m2)
+byte_st:
+  %e: ptr = ptradd.ptr %st, 256:i64
+  store8.i64 %e, 1:i64
+  ret 0:i64
+arg3(%m3: i64):
+  %is3: bool = eq.i64 %m3, 3:i64
+  br %is3, callee, inl
+callee:
+  %r3: i64 = call smash(104:i64)
+  ret 0:i64
+inl:
+  %r4: i64 = call ibuf(9:i64)
+  ret 0:i64
+}

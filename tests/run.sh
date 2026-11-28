@@ -10,17 +10,17 @@ bad() { echo "{\"test\":\"$1\",\"ok\":false,\"got\":\"$2\"}"; fail=1; }
 
 run() {
   name=$1 want=$2 wantout=${3-}
-  if ! $R "tests/rig/$name.rig" -o "$T/$name" 2>"$T/$name.err"; then bad "$name:compile" "$(cat "$T/$name.err")"; return; fi
+  if ! $R "tests/rig/$name.rig" -o "$T/$name" ${RF-} 2>"$T/$name.err"; then bad "$name:compile" "$(cat "$T/$name.err")"; return; fi
   got=$("$T/$name"); code=$?
   [ "$code" = "$want" ] && ok "$name:exit" || bad "$name:exit" "$code"
   [ -z "$wantout" ] || { [ "$got" = "$wantout" ] && ok "$name:stdout" || bad "$name:stdout" "$got"; }
   rm -f "$T/$name.cache"
-  $R "tests/rig/$name.rig" -o "$T/c1_$name" --cache "$T/$name.cache" 2>/dev/null && $R "tests/rig/$name.rig" -o "$T/c2_$name" --cache "$T/$name.cache" --threads 3 --chunk 1 2>/dev/null \
-    && $R "tests/rig/$name.rig" -o "$T/c3_$name" --threads 2 --chunk 1 2>/dev/null \
+  $R "tests/rig/$name.rig" -o "$T/c1_$name" ${RF-} --cache "$T/$name.cache" 2>/dev/null && $R "tests/rig/$name.rig" -o "$T/c2_$name" ${RF-} --cache "$T/$name.cache" --threads 3 --chunk 1 2>/dev/null \
+    && $R "tests/rig/$name.rig" -o "$T/c3_$name" ${RF-} --threads 2 --chunk 1 2>/dev/null \
     && cmp -s "$T/$name" "$T/c1_$name" && cmp -s "$T/c3_$name" "$T/c2_$name" && ok "$name:cache" || bad "$name:cache" "cached output differs"
   for regs in 0 1 2 3 6; do
     for th in 1 3; do
-      if $R "tests/rig/$name.rig" -o "$T/s_$name" --regs $regs --threads $th --chunk 1 2>"$T/s_$name.err"; then
+      if $R "tests/rig/$name.rig" -o "$T/s_$name" ${RF-} --regs $regs --threads $th --chunk 1 2>"$T/s_$name.err"; then
         got2=$("$T/s_$name"); c2=$?
         [ "$c2" = "$want" ] && [ "$got2" = "$got" ] && ok "$name:regs$regs:t$th" || bad "$name:regs$regs:t$th" "$c2"
       else bad "$name:regs$regs:t$th" "$(cat "$T/s_$name.err")"; fi
@@ -245,6 +245,22 @@ $R tests/rig/check_body_fail.rig -o "$T/nocheck" --no-contracts && "$T/nocheck";
 [ "$c" = 254 ] && ok contract:no_contracts_check || bad contract:no_contracts_check "exit $c"
 $R tests/rig/contract_ens_fail.rig -o "$T/nocontracts" --no-contracts && "$T/nocontracts"; c=$?
 [ "$c" = 251 ] && ok contract:no_contracts || bad contract:no_contracts "exit $c"
+
+RF=--stack-guard; run stack_guard 0; RF=
+ops stack_guard '49 83 e3 c0 +\sand +r11,0xffffffffffffffc0' '49 c7 83 00 01 00 00 +\smov +QWORD PTR \[r11\+0x100\],0xffffffffa5a5a5a5' \
+  '49 81 bb 00 01 00 00 +\scmp +QWORD PTR \[r11\+0x100\],0xffffffffa5a5a5a5'
+for f in "--threads 1" "--regs 0 --threads 3 --chunk 1"; do
+  $R tests/rig/stack_guard.rig -o "$T/sg_v" --stack-guard $f 2>/dev/null || bad "stack_guard:smash:compile:$f" "compile"
+  for m in 1:main:%st 2:main:%st 3:smash:%buf 4:main:%ib; do
+    a=${m%%:*}; r=${m#*:}; fn=${r%%:*}; al=${r#*:}
+    e=$("$T/sg_v" $a 2>&1 >/dev/null); c=$?
+    [ "$c" = 134 ] && [ "$e" = "{\"err\":\"stack_smash\",\"fn\":\"$fn\",\"alloca\":\"$al\"}" ] && ok "stack_guard:smash$a:$f" || bad "stack_guard:smash$a:$f" "$c $e"
+  done
+done
+$R tests/rig/stack_guard.rig -o "$T/sg_off" && nops sg_off 'a5 a5 a5 a5'
+rm -f "$T/sg.cache"
+$R tests/rig/stack_guard.rig -o "$T/sg_c0" --cache "$T/sg.cache" && $R tests/rig/stack_guard.rig -o "$T/sg_c1" --cache "$T/sg.cache" --stack-guard \
+  && cmp -s "$T/sg_c0" "$T/sg_off" && cmp -s "$T/sg_c1" "$T/stack_guard" && ok "stack_guard:cache_key" || bad "stack_guard:cache_key" "cache mixed guarded and unguarded code"
 map=$($R tests/rig/contracts.rig --map)
 echo "$map" | grep -q '"name":"safe_div"[^}]*"effects":\["pure","no_syscall","no_alloc","leaf"\],"does":\[\],"require":1,"ensure":1' && ok map:effects || bad map:effects "$map"
 echo "$map" | grep -q '"name":"main"[^}]*"does":\["call"\]' && ok map:does || bad map:does "$map"
@@ -314,7 +330,7 @@ else echo '{"test":"spirv_val","skipped":"spirv-val not installed"}'; fi
 gpu_res=""; tier_failed=""
 if [ -n "$gpu_q" ] && [ -z "${RIGVK_GPU_SLOT_RESERVATION-}" ] && { [ -n "${RIGVK_GPU_SLOT_DIR-}" ] || [ -n "${XDG_RUNTIME_DIR-}" ]; } && [ -f /usr/include/vulkan/vulkan.h ] && make -s build/rigvk >/dev/null 2>&1; then
   rm -f "$T/tier.slot"
-  RIGVK_GPU_SLOTS=$gpu_q RIGVK_GPU_SLOT_WAIT_MS=${RIGVK_GPU_SLOT_WAIT_MS:-600000} build/rigvk --slot --ctx "${RIGVK_TEST_TIER_CTX:-4}" --vram-mb "${RIGVK_TEST_TIER_VRAM_MB:-3072}" -- \
+  RIGVK_GPU_SLOTS=$gpu_q RIGVK_GPU_SLOT_WAIT_MS=${RIGVK_GPU_SLOT_WAIT_MS:-3600000} build/rigvk --slot --ctx "${RIGVK_TEST_TIER_CTX:-4}" --vram-mb "${RIGVK_TEST_TIER_VRAM_MB:-256}" -- \
     sh -c 'echo "$RIGVK_GPU_SLOT_RESERVATION $RIGVK_GPU_SLOT_DIR" > "$1.tmp" && mv "$1.tmp" "$1" && while kill -0 "$2" 2>/dev/null; do sleep 1; done' sh "$T/tier.slot" $$ 2>"$T/tier.err" </dev/null >/dev/null & gpu_res=$!
   trap 'kill -TERM $gpu_res 2>/dev/null' EXIT
   trap 'kill -TERM $gpu_res 2>/dev/null; exit 130' INT TERM HUP

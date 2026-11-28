@@ -89,6 +89,8 @@ static const u8 sys_regs[7] = {RAX, RDI, RSI, RDX, R10, R8, R9};
 #define VC_CALLER 0x0FFFu
 #define VC_CALLEE 0x7000u
 #define VTMP 15
+#define SG_N 32u
+#define SG_PAT 0xA5A5A5A5u
 static const u8 gp_order[14] = {RAX, RCX, RDX, RSI, RDI, R8, R9, R10, RBX, RBP, R12, R13, R14, R15};
 static const u8 gp_callee_list[6] = {RBX, RBP, R12, R13, R14, R15};
 
@@ -213,7 +215,7 @@ typedef struct W {
   K16 key;
   u32 *rpo, *rn, *lay;
   u32 nr;
-  u32 frame, spill, vsave_off, alloca_off, csmask, vcsmask, spadj;
+  u32 frame, spill, vsave_off, alloca_off, csmask, vcsmask, spadj, nsg, *sgi, *sgl;
   u8 *fbuf;
   u32 *labels, *lorder;
   u32 nlabels, nbound, clabels;
@@ -267,7 +269,7 @@ typedef struct {
   u32 cmask, cache_on;
   K16 env;
   const u8 *spv_blob;
-  u32 spv_blob_n, nkern, contracts_on, nfiles, profile;
+  u32 spv_blob_n, nkern, contracts_on, nfiles, profile, sguard;
   const char *spirv_path, *inpath;
   struct SrcFile *files;
   FnRec *kfns;
@@ -2142,7 +2144,9 @@ static void parse_def(void) {
     x->op = O_ALLOCA;
     w->eff |= E_ALLOC;
     x->aux = w->alloca_cur;
-    w->alloca_cur += (u32)bytes + 63;
+    x->aux2 = (u32)bytes;
+    x->disp = (i32)s;
+    w->alloca_cur += (u32)bytes + 63 + (g.sguard ? SG_N : 0);
     break;
   }
   case KW_SIZEOF: {
@@ -3642,8 +3646,54 @@ static void emit_jump(u32 e, u32 next) {
   if (E->blk != next) jmp_l(E->blk);
 }
 
+static void sg_addr(const Ins *x) {
+  rx(1, 0x8D, R11, MB(RSP, (i32)(w->alloca_off + x->aux + 63 + w->spadj)));
+  alu_ri(4, RR(R11), -64);
+}
+static void sg_fill(void) {
+  for (u32 k = 0; k < w->nsg; k++) {
+    const Ins *x = &w->ins[w->sgi[k]];
+    sg_addr(x);
+    for (u32 j = 0; j < SG_N; j += 8) { rx(1, 0xC7, 0, MB(R11, (i32)(x->aux2 + j))); e32(SG_PAT); }
+  }
+}
+static void sg_check(void) {
+  for (u32 k = 0; k < w->nsg; k++) {
+    const Ins *x = &w->ins[w->sgi[k]];
+    sg_addr(x);
+    for (u32 j = 0; j < SG_N; j += 8) { rx(1, 0x81, 7, MB(R11, (i32)(x->aux2 + j))); e32(SG_PAT); jcc_l(5, w->sgl[k]); }
+  }
+}
+static void sg_traps(void) {
+  for (u32 k = 0; k < w->nsg; k++) {
+    const Ins *x = &w->ins[w->sgi[k]];
+    bind(w->sgl[k]);
+    char msg[256];
+    Bw b = {msg, msg + sizeof msg};
+    bs(&b, "{\"err\":\"stack_smash\",\"fn\":\"");
+    for (u32 i = 0; i < w->fname_n && i < 64; i++) *b.p++ = (char)src[w->fname_s + i];
+    bs(&b, "\",\"alloca\":\"");
+    for (u32 i = (u32)x->disp; i < (u32)x->disp + 64 && src[i] != ':' && src[i] > 0x20; i++) {
+      if (src[i] == '\\' || src[i] == '"') *b.p++ = '\\';
+      *b.p++ = (char)src[i];
+    }
+    bs(&b, "\"}\n");
+    u32 n = (u32)(b.p - msg);
+    movimm(RAX, 1);
+    movimm(RDI, 2);
+    e8(0x48); e8(0x8D); e8(0x35); e32(19);
+    e8(0xBA); e32(n);
+    e8(0x0F); e8(0x05);
+    e8(0xB8); e32(231);
+    e8(0xBF); e32(134);
+    e8(0x0F); e8(0x05);
+    memcpy(cp, msg, n);
+    cp += n;
+  }
+}
 static void emit_epilogue(void) {
   if (w->noframe) { e8(0xC3); return; }
+  if (w->nsg) sg_check();
   u32 k = 0;
   for (u32 m = w->vcsmask; m; m &= m - 1) vx(0, 1, 0, 1, 0, 0x10, (u8)__builtin_ctz(m), MB(RSP, (i32)(w->vsave_off + 32 * k++)));
   if (w->frame) alu_ri(0, RR(RSP), (i32)w->frame);
@@ -4358,6 +4408,7 @@ static void emit_prologue(void) {
   if (w->frame) alu_ri(5, RR(RSP), (i32)w->frame);
   u32 k = 0;
   for (u32 m = w->vcsmask; m; m &= m - 1) vx(0, 1, 0, 1, 0, 0x11, (u8)__builtin_ctz(m), MB(RSP, (i32)(w->vsave_off + 32 * k++)));
+  if (w->nsg) sg_fill();
   Loc d[MAXP], s[MAXP];
   u32 n = 0, gi = 0, vi = 0;
   for (u32 i = 0; i < w->np; i++) {
@@ -4412,6 +4463,14 @@ static void emit_fn(void) {
   w->alloca_off = w->spill + 32 * nvs;
   w->frame = (w->alloca_off + w->alloca_cur + 7) & ~7u;
   u64 cap = (u64)w->nins * 128 + (u64)(w->nxargs + w->nbpar + w->np) * 72 + 1024;
+  w->nsg = 0;
+  if (g.sguard) {
+    u32 na = 0, nret = 0;
+    for (u32 i = 0; i < w->nins; i++) { na += w->ins[i].op == O_ALLOCA; nret += w->ins[i].op == O_RET; }
+    w->sgi = TA(u32, na + 1);
+    for (u32 i = 0; i < w->nins; i++) if (w->ins[i].op == O_ALLOCA) w->sgi[w->nsg++] = i;
+    cap += (u64)na * ((u64)(nret + 1) * 64 + 400);
+  }
   w->fbuf = ra(&w->tmp, cap, 64);
   cp = w->fbuf;
   w->clabels = w->nblks + 16;
@@ -4421,6 +4480,10 @@ static void emit_fn(void) {
   w->nbound = 0;
   for (u32 i = 0; i < w->nblks; i++) w->labels[i] = NONE;
   w->cbrs = 2 * w->nedges + 16;
+  if (w->nsg) {
+    w->sgl = TA(u32, w->nsg);
+    for (u32 k = 0; k < w->nsg; k++) w->sgl[k] = new_label();
+  }
   w->brs = TA(Br, w->cbrs);
   w->nbrs = 0;
   w->cpool = w->cpfix = 8;
@@ -4458,6 +4521,7 @@ static void emit_fn(void) {
       emit_ins(x, next);
     }
   }
+  if (w->nsg) sg_traps();
   ASSERT((u64)(cp - w->fbuf) <= cap, "fbuf");
 }
 
@@ -7845,6 +7909,7 @@ int rigc_main(long *sp) {
     else if (streq(argv[i], "--lits")) lits = 1;
     else if (streq(argv[i], "--no-relax")) g.relax = 0;
     else if (streq(argv[i], "--no-shrink")) g.shrink = 0;
+    else if (streq(argv[i], "--stack-guard")) g.sguard = 1;
     else if (streq(argv[i], "--profile-json")) g.profile = 1;
     else if (streq(argv[i], "--no-contracts")) g.contracts_on = 0;
     else if (streq(argv[i], "--spirv") && i + 1 < argc) g.spirv_path = argv[++i];
@@ -7979,7 +8044,7 @@ int rigc_main(long *sp) {
       }
   }
   if (g.cache_path) {
-    g.env = (K16){RIGC_VERSION ^ (u64)g.regs_gp << 32, g.regs_vec | (u64)g.relax << 32 | (u64)g.shrink << 33 | (u64)g.contracts_on << 34};
+    g.env = (K16){RIGC_VERSION ^ (u64)g.regs_gp << 32, g.regs_vec | (u64)g.relax << 32 | (u64)g.shrink << 33 | (u64)g.contracts_on << 34 | (u64)g.sguard << 35};
     for (u32 i = 0; i < g.nitems; i++)
       if (g.items[i].kind == 1 || g.items[i].kind == 3 || g.items[i].kind == 4 || g.items[i].inl) g.env = hash_text(src + g.items[i].s, g.items[i].e - g.items[i].s, g.env);
     if (g.spv_blob) g.env = hash_text(g.spv_blob, g.spv_blob_n, g.env);
