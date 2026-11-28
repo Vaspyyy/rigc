@@ -41,24 +41,34 @@ entry:
   br %bad, out, second
 second:
   %want2: bool = ne.i64 %two, 0:i64
-  br %want2, open2, held(0:ptr)
+  br %want2, open2, held(0:ptr, 0:bool)
 open2:
   %gp2: ptr = alloca 8:i64
   %st2: i64 = call gpu_open_checked(%helper, 1048576:i64, %vram, 0:i64, %gp2)
   %s2: ptr = str "open2 st=\0"
   call say(%w, %s2, %st2)
   %g2: ptr = load.ptr %gp2
-  br held(%g2)
-held(%h2: ptr):
+  %early: bool = eq.i64 %two, 2:i64
+  br %early, drop1, held(%g2, 0:bool)
+drop1:
+  call gpu_close(%g)
+  %s4: ptr = str "closed1 \0"
+  call say(%w, %s4, 0:i64)
+  br held(%g2, 1:bool)
+held(%h2: ptr, %gone1: bool):
   %ns: i64 = mul.i64 %hold, 1000000:i64
   call time_sleep_ns(%ns)
   %has2: bool = ne.ptr %h2, 0:ptr
-  br %has2, close2, close1
-close2:
+  br %has2, close2(%gone1), close1(%gone1)
+close2(%c2gone: bool):
   call gpu_close(%h2)
-  br close1
-close1:
+  br close1(%c2gone)
+close1(%c1gone: bool):
+  br %c1gone, closed, really1
+really1:
   call gpu_close(%g)
+  br closed
+closed:
   %s3: ptr = str "closed \0"
   call say(%w, %s3, 0:i64)
   br out

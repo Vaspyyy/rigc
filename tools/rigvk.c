@@ -2182,8 +2182,12 @@ static int slot_alive(int dfd, const char *name) {
   return alive;
 }
 typedef struct { long used; int owner; long ahead; } SlotScan;
+enum { SLOT_OWNERS = 256 };
+static char slot_keys[SLOT_OWNERS][512];
+static long slot_w[SLOT_OWNERS];
 static void slot_scan(int dfd, const char *key, uint64_t ticket, SlotScan *s) {
   memset(s, 0, sizeof *s);
+  int no = 0;
   int d2 = openat(dfd, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
   DIR *d = d2 >= 0 ? fdopendir(d2) : NULL;
   if (!d) { if (d2 >= 0) close(d2); slot_fail("dir_read", ""); }
@@ -2204,10 +2208,19 @@ static void slot_scan(int dfd, const char *key, uint64_t ticket, SlotScan *s) {
     char *sp = strchr(b, ' '), *nl = strchr(b, '\n');
     if (!sp || !nl) continue;
     *nl = 0;
-    s->used += strtol(b, NULL, 10);
+    long w = strtol(b, NULL, 10);
     if (!strcmp(sp + 1, key)) s->owner = 1;
+    int k = 0;
+    while (k < no && strcmp(slot_keys[k], sp + 1)) ++k;
+    if (k == no) {
+      if (no == SLOT_OWNERS) { s->used += w; continue; }
+      snprintf(slot_keys[no], sizeof slot_keys[no], "%s", sp + 1);
+      slot_w[no++] = 0;
+    }
+    if (w > slot_w[k]) slot_w[k] = w;
   }
   closedir(d);
+  for (int k = 0; k < no; ++k) s->used += slot_w[k];
 }
 static int slot_lock(int dfd) {
   int fd = openat(dfd, "lock", O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
@@ -2269,10 +2282,9 @@ static void slot_take(void) {
   for (;;) {
     lk = slot_lock(dfd);
     slot_scan(dfd, key, ticket, &sc);
-    long take = sc.owner ? 0 : weight;
     if (sc.owner || (!sc.ahead && sc.used + weight <= total)) {
       snprintf(hn, sizeof hn, "h-%d-%llu", (int)getpid(), (unsigned long long)now_us());
-      snprintf(body, sizeof body, "%ld %s\n", take, key);
+      snprintf(body, sizeof body, "%ld %s\n", weight, key);
       slot_fd = slot_file(dfd, hn, body);
       unlinkat(dfd, qn, 0);
       close(qf);

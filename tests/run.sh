@@ -298,9 +298,9 @@ if command -v spirv-val >/dev/null; then
   done
 else echo '{"test":"spirv_val","skipped":"spirv-val not installed"}'; fi
 VI=""; gpu_hw=0
-ls /dev/nvidia0 /dev/dri/renderD* >/dev/null 2>&1 && gpu_hw=1
+{ [ -e /dev/nvidia0 ] || ls /dev/dri/renderD* >/dev/null 2>&1; } && gpu_hw=1
 if [ -f /usr/include/vulkan/vulkan.h ] && command -v vulkaninfo >/dev/null; then
-  for _ in $(seq 30); do VI=$(vulkaninfo 2>/dev/null) && break; VI=""; sleep 2; done
+  for _ in $(seq 30); do VI=$(timeout 20 vulkaninfo 2>/dev/null) && break; VI=""; sleep 2; done
 fi
 if [ -n "$VI" ] && make -s build/rigvk >/dev/null 2>&1; then
   fails=0
@@ -386,6 +386,11 @@ closed 0" ] && [ ! -e "$D" ] && ok gpu:slots:unset_untouched || bad gpu:slots:un
     [ "$o" = "open st=0
 open2 st=0
 closed 0" ] && ok gpu:slots:same_owner_two_sessions || bad gpu:slots:same_owner_two_sessions "$o"
+    D=$T/slots_join; rm -rf "$D"
+    RIGVK_GPU_SLOTS=1 RIGVK_GPU_SLOT_DIR="$D" "$SH" $RV 2500 0 2 > "$T/sl.a" 2>&1 & apid=$!
+    for _ in $(seq 300); do grep -q closed1 "$T/sl.a" && break; sleep 0.1; done
+    o=$(RIGVK_GPU_SLOTS=1 RIGVK_GPU_SLOT_WAIT_MS=500 RIGVK_GPU_SLOT_DIR="$D" timeout 60 "$SH" $RV 0 0 0 2>"$T/sl.err"); wait $apid
+    [ "$(tr '\n' ' ' < "$T/sl.a")" = "open st=0 open2 st=0 closed1 0 closed 0 " ] && [ "$o" = "open st=-3" ] && grep -q '"reason":"timeout"' "$T/sl.err" && ok gpu:slots:joined_session_keeps_units || bad gpu:slots:joined_session_keeps_units "$(tr '\n' ' ' < "$T/sl.a") / $o $(cat "$T/sl.err")"
     D=$T/slots_fifo; rm -rf "$D" "$T/sl.order"
     ( RIGVK_GPU_SLOTS=3 RIGVK_GPU_SLOT_WEIGHT=2 RIGVK_GPU_SLOT_DIR="$D" timeout 60 "$SH" $RV 2500 0 0 2>&1 | sed -u 's/^/A /' >> "$T/sl.order" ) &
     slot_wait_open "$T/sl.order"
@@ -395,7 +400,7 @@ closed 0" ] && ok gpu:slots:same_owner_two_sessions || bad gpu:slots:same_owner_
     wait
     [ "$(tr '\n' ' ' < "$T/sl.order")" = "A open st=0 A closed 0 B open st=0 B closed 0 C open st=0 C closed 0 " ] && ok gpu:slots:fifo_no_overtake || bad gpu:slots:fifo_no_overtake "$(tr '\n' ' ' < "$T/sl.order")"
     D=$T/slots_kill; rm -rf "$D"
-    RIGVK_GPU_SLOTS=1 RIGVK_GPU_SLOT_DIR="$D" timeout 60 "$SH" $RV 30000 0 0 > "$T/sl.a" 2>&1 & apid=$!
+    RIGVK_GPU_SLOTS=1 RIGVK_GPU_SLOT_DIR="$D" "$SH" $RV 30000 0 0 > "$T/sl.a" 2>&1 & apid=$!
     slot_wait_open "$T/sl.a"
     t0=$(date +%s)
     RIGVK_GPU_SLOTS=1 RIGVK_GPU_SLOT_WAIT_MS=20000 RIGVK_GPU_SLOT_DIR="$D" timeout 60 "$SH" $RV 0 0 0 > "$T/sl.b" 2>&1 & bpid=$!
@@ -404,7 +409,7 @@ closed 0" ] && ok gpu:slots:same_owner_two_sessions || bad gpu:slots:same_owner_
     D=$T/slots_qkill; rm -rf "$D"
     RIGVK_GPU_SLOTS=1 RIGVK_GPU_SLOT_DIR="$D" timeout 60 "$SH" $RV 2000 0 0 > "$T/sl.a" 2>&1 & apid=$!
     slot_wait_open "$T/sl.a"
-    RIGVK_GPU_SLOTS=1 RIGVK_GPU_SLOT_DIR="$D" timeout 60 "$SH" $RV 0 0 0 > "$T/sl.b" 2>&1 & bpid=$!
+    RIGVK_GPU_SLOTS=1 RIGVK_GPU_SLOT_DIR="$D" "$SH" $RV 0 0 0 > "$T/sl.b" 2>&1 & bpid=$!
     sleep 0.5; pre=$(cat "$T/sl.b"); kill -9 $bpid; wait $bpid 2>/dev/null
     o=$(RIGVK_GPU_SLOTS=1 RIGVK_GPU_SLOT_WAIT_MS=20000 RIGVK_GPU_SLOT_DIR="$D" timeout 60 "$SH" $RV 0 0 0 2>&1); wait $apid
     [ -z "$pre" ] && [ "$(echo "$o" | head -1)" = "open st=0" ] && [ "$(head -1 "$T/sl.a")" = "open st=0" ] && ok gpu:slots:dead_waiter_skipped || bad gpu:slots:dead_waiter_skipped "pre=$pre $o"
