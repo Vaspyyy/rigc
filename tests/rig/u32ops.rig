@@ -1,0 +1,207 @@
+fn hexout(%v: i64, %nd: i64, %end: i64) -> void {
+entry:
+  %buf: ptr = alloca 32:i64
+  br dig(0:i64)
+dig(%k: i64):
+  %r: i64 = sub.i64 %nd, %k
+  %r1: i64 = sub.i64 %r, 1:i64
+  %sh: i64 = shl.i64 %r1, 2:i64
+  %s: i64 = shr.i64 %v, %sh
+  %d: i64 = and.i64 %s, 15:i64
+  %big: bool = gt.i64 %d, 9:i64
+  %adj: i64 = select.i64 %big, 87:i64, 48:i64
+  %c: i64 = add.i64 %d, %adj
+  %p: ptr = ptradd.ptr %buf, %k
+  store8.i64 %p, %c
+  %k2: i64 = add.i64 %k, 1:i64
+  %more: bool = lt.i64 %k2, %nd
+  br %more, dig(%k2), fin
+fin:
+  %pe: ptr = ptradd.ptr %buf, %nd
+  store8.i64 %pe, %end
+  %n1: i64 = add.i64 %nd, 1:i64
+  %wr: i64 = syscall 1:i64, 1:i64, %buf, %n1
+  ret
+}
+
+fn pair32(%a: i32, %b: i32) -> void {
+entry:
+  %c0: bool = ult.i32 %a, %b
+  %c1: bool = ule.i32 %a, %b
+  %c2: bool = ugt.i32 %a, %b
+  %c3: bool = uge.i32 %a, %b
+  %m0: i64 = zext.i64 %c0
+  %b1: i64 = zext.i64 %c1
+  %m1: i64 = shl.i64 %b1, 1:i64
+  %b2: i64 = zext.i64 %c2
+  %m2: i64 = shl.i64 %b2, 2:i64
+  %b3: i64 = zext.i64 %c3
+  %m3: i64 = shl.i64 %b3, 3:i64
+  %o1: i64 = or.i64 %m0, %m1
+  %o2: i64 = or.i64 %o1, %m2
+  %m: i64 = or.i64 %o2, %m3
+  %z: bool = eq.i32 %b, 0:i32
+  br %z, nodiv(%m), div(%m)
+nodiv(%mn: i64):
+  call hexout(%mn, 1:i64, 10:i64)
+  ret
+div(%md: i64):
+  call hexout(%md, 1:i64, 32:i64)
+  %q: i32 = udiv.i32 %a, %b
+  %r: i32 = urem.i32 %a, %b
+  %qq: i64 = zext.i64 %q
+  %rr: i64 = zext.i64 %r
+  call hexout(%qq, 8:i64, 32:i64)
+  call hexout(%rr, 8:i64, 10:i64)
+  ret
+}
+
+fn pair64(%a: i64, %b: i64) -> void {
+entry:
+  %c0: bool = ult.i64 %a, %b
+  %c1: bool = ule.i64 %a, %b
+  %c2: bool = ugt.i64 %a, %b
+  %c3: bool = uge.i64 %a, %b
+  %m0: i64 = zext.i64 %c0
+  %b1: i64 = zext.i64 %c1
+  %m1: i64 = shl.i64 %b1, 1:i64
+  %b2: i64 = zext.i64 %c2
+  %m2: i64 = shl.i64 %b2, 2:i64
+  %b3: i64 = zext.i64 %c3
+  %m3: i64 = shl.i64 %b3, 3:i64
+  %o1: i64 = or.i64 %m0, %m1
+  %o2: i64 = or.i64 %o1, %m2
+  %m: i64 = or.i64 %o2, %m3
+  %z: bool = eq.i64 %b, 0:i64
+  br %z, nodiv(%m), div(%m)
+nodiv(%mn: i64):
+  call hexout(%mn, 1:i64, 10:i64)
+  ret
+div(%md: i64):
+  call hexout(%md, 1:i64, 32:i64)
+  %q: i64 = udiv.i64 %a, %b
+  %r: i64 = urem.i64 %a, %b
+  call hexout(%q, 16:i64, 32:i64)
+  call hexout(%r, 16:i64, 10:i64)
+  ret
+}
+
+fn umax(%a: i32, %b: i32) -> i32 {
+entry:
+  %g: bool = ugt.i32 %a, %b
+  br %g, ra, rb
+ra:
+  ret %a
+rb:
+  ret %b
+}
+
+fn umin64(%a: i64, %b: i64) -> i64 {
+entry:
+  %g: bool = ult.i64 %a, %b
+  br %g, ra, rb
+ra:
+  ret %a
+rb:
+  ret %b
+}
+
+fn fused(%p: ptr, %n: i64, %lim: i32) -> i64 {
+entry:
+  br loop(0:i64, 0:i32, 0:i64)
+loop(%i: i64, %acc: i32, %cnt: i64):
+  %o: i64 = mul.i64 %i, 4:i64
+  %q: ptr = ptradd.ptr %p, %o
+  %v: i32 = load.i32 %q
+  %acc2: i32 = add.i32 %acc, %v
+  %w: i32 = load.i32 %q
+  %x: i32 = xor.i32 %w, %acc2
+  %u: i32 = load.i32 %q
+  %small: bool = ult.i32 %u, %lim
+  %inc: i64 = zext.i64 %small
+  %cnt2: i64 = add.i64 %cnt, %inc
+  %y: i32 = load.i32 %q
+  %acc3: i32 = sub.i32 %x, %y
+  %i2: i64 = add.i64 %i, 1:i64
+  %more: bool = lt.i64 %i2, %n
+  br %more, loop(%i2, %acc3, %cnt2), done
+done:
+  %a64: i64 = zext.i64 %acc3
+  %s: i64 = shl.i64 %cnt2, 32:i64
+  %r: i64 = or.i64 %a64, %s
+  ret %r
+}
+
+fn main() -> i64 {
+entry:
+  %t: ptr = alloca 64:i64
+  store.i32 %t, 0:i32
+  %t1: ptr = ptradd.ptr %t, 4:i64
+  store.i32 %t1, 1:i32
+  %t2: ptr = ptradd.ptr %t, 8:i64
+  store.i32 %t2, 7:i32
+  %t3: ptr = ptradd.ptr %t, 12:i64
+  store.i32 %t3, 0x7fffffff:i32
+  %t4: ptr = ptradd.ptr %t, 16:i64
+  store.i32 %t4, 0x80000000:i32
+  %t5: ptr = ptradd.ptr %t, 20:i64
+  store.i32 %t5, 0xfffffff9:i32
+  %t6: ptr = ptradd.ptr %t, 24:i64
+  store.i32 %t6, 0xffffffff:i32
+  %t7: ptr = ptradd.ptr %t, 28:i64
+  store.i32 %t7, 0x12345678:i32
+  %u: ptr = alloca 64:i64
+  store.i64 %u, 0:i64
+  %u1: ptr = ptradd.ptr %u, 8:i64
+  store.i64 %u1, 1:i64
+  %u2: ptr = ptradd.ptr %u, 16:i64
+  store.i64 %u2, 7:i64
+  %u3: ptr = ptradd.ptr %u, 24:i64
+  store.i64 %u3, 0x7fffffffffffffff:i64
+  %u4: ptr = ptradd.ptr %u, 32:i64
+  store.i64 %u4, -9223372036854775808:i64
+  %u5: ptr = ptradd.ptr %u, 40:i64
+  store.i64 %u5, -7:i64
+  %u6: ptr = ptradd.ptr %u, 48:i64
+  store.i64 %u6, -1:i64
+  %u7: ptr = ptradd.ptr %u, 56:i64
+  store.i64 %u7, 0x123456789abcdef0:i64
+  br l32(0:i64)
+l32(%k: i64):
+  %ia: i64 = shr.i64 %k, 3:i64
+  %ib: i64 = and.i64 %k, 7:i64
+  %oa: i64 = mul.i64 %ia, 4:i64
+  %ob: i64 = mul.i64 %ib, 4:i64
+  %pa: ptr = ptradd.ptr %t, %oa
+  %pb: ptr = ptradd.ptr %t, %ob
+  %a: i32 = load.i32 %pa
+  %b: i32 = load.i32 %pb
+  call pair32(%a, %b)
+  %k2: i64 = add.i64 %k, 1:i64
+  %km: bool = lt.i64 %k2, 64:i64
+  br %km, l32(%k2), l64s
+l64s:
+  br l64(0:i64)
+l64(%j: i64):
+  %ja: i64 = shr.i64 %j, 3:i64
+  %jb: i64 = and.i64 %j, 7:i64
+  %qa: i64 = mul.i64 %ja, 8:i64
+  %qb: i64 = mul.i64 %jb, 8:i64
+  %ra: ptr = ptradd.ptr %u, %qa
+  %rb: ptr = ptradd.ptr %u, %qb
+  %a6: i64 = load.i64 %ra
+  %b6: i64 = load.i64 %rb
+  call pair64(%a6, %b6)
+  %j2: i64 = add.i64 %j, 1:i64
+  %jm: bool = lt.i64 %j2, 64:i64
+  br %jm, l64(%j2), tail
+tail:
+  %x1: i32 = call umax(0x80000000:i32, 5:i32)
+  %x1e: i64 = zext.i64 %x1
+  call hexout(%x1e, 8:i64, 10:i64)
+  %x2: i64 = call umin64(-1:i64, 5:i64)
+  call hexout(%x2, 16:i64, 10:i64)
+  %f: i64 = call fused(%t, 8:i64, 0x80000000:i32)
+  call hexout(%f, 16:i64, 10:i64)
+  ret 6:i64
+}

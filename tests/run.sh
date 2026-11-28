@@ -239,7 +239,7 @@ err effect_violation
 err effect_violation_pure effect_violation
 err unknown_effect
 
-GPU_E2E="e2e_calls e2e_vram stencil e2e_fpops e2e_math e2e_cfg e2e_i32 e2e_trans e2e_vec4 e2e_vec4ops e2e_atomics e2e_atomicf e2e_shared"
+GPU_E2E="e2e_calls e2e_vram stencil e2e_fpops e2e_math e2e_cfg e2e_i32 e2e_trans e2e_vec4 e2e_vec4ops e2e_uns e2e_atomics e2e_atomicf e2e_shared"
 GPU_VAL="dup_types tex_ops"
 grep -q "^fn gpu_tex_create" std/gpu.rig && GPU_E2E="$GPU_E2E e2e_tex"
 for k in kernels e2e $GPU_E2E $GPU_VAL; do
@@ -382,6 +382,10 @@ ops vec4ops 'c4 e3 79 21 c1 10 +\svinsertps +xmm0,xmm0,xmm1,0x10' 'c4 c3 79 04 c
   'c5 00 c2 f9 1e +\svcmpgt_oqps +xmm15,xmm15,xmm1' 'c4 c1 78 54 c7 +\svandps +xmm0,xmm0,xmm15' 'c4 62 71 b9 f9 +\svfmadd231ss +xmm15,xmm1,xmm1' \
   'c5 fb 11 07 +\svmovsd +QWORD PTR \[rdi\],xmm0' 'c4 e3 79 17 47 08 02 +\svextractps +DWORD PTR \[rdi\+0x8\],xmm0,0x2' \
   'c5 fb 10 47 04 +\svmovsd +xmm0,QWORD PTR \[rdi\+0x4\]' 'c4 e3 79 21 47 0c 20 +\svinsertps +xmm0,xmm0,DWORD PTR \[rdi\+0xc\],0x20'
+run u32ops 6 "$(python3 tools/vecref.py u32ops)"
+ops u32ops '41 0f 92 c2 +\ssetb +r10b' '41 0f 96 c1 +\ssetbe +r9b' '41 0f 97 c0 +\sseta +r8b' '40 0f 93 c7 +\ssetae +dil' '31 d2 +\sxor +edx,edx' \
+  'f7 f5 +\sdiv +ebp' '48 f7 f5 +\sdiv +rbp' '76 01 +\sjbe ' '73 01 +\sjae ' '46 03 0c 97 +\sadd +r9d,DWORD PTR \[rdi\+r10\*4\]' \
+  '46 33 0c 97 +\sxor +r9d,DWORD PTR \[rdi\+r10\*4\]' '42 39 14 97 +\scmp +DWORD PTR \[rdi\+r10\*4\],edx' '46 2b 0c 97 +\ssub +r9d,DWORD PTR \[rdi\+r10\*4\]'
 run reduce_dirty4 16
 run reduce_dirty8 8
 run div_self 1

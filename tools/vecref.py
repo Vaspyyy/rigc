@@ -341,6 +341,27 @@ def vec4ops():
     pv(W[1:] + [0]); pv(W)
     print('\n'.join(out))
 
+def u32ops():
+    out = []
+    def pairs(vals, nd):
+        M = 2 ** (4 * nd) - 1
+        for a in vals:
+            for b in vals:
+                m = (a < b) | (a <= b) << 1 | (a > b) << 2 | (a >= b) << 3
+                out.append('%x' % m if b == 0 else '%x %0*x %0*x' % (m, nd, a // b, nd, a % b))
+    T = [0, 1, 7, 0x7fffffff, 0x80000000, 0xfffffff9, 0xffffffff, 0x12345678]
+    U = [0, 1, 7, 2**63 - 1, 2**63, 2**64 - 7, 2**64 - 1, 0x123456789abcdef0]
+    pairs(T, 8); pairs(U, 16)
+    out.append('%08x' % max(0x80000000, 5)); out.append('%016x' % min(2**64 - 1, 5))
+    acc, cnt = 0, 0
+    for v in T:
+        acc2 = (acc + v) & 0xffffffff
+        x = v ^ acc2
+        cnt += v < 0x80000000
+        acc = (x - v) & 0xffffffff
+    out.append('%016x' % (acc | cnt << 32))
+    print('\n'.join(out))
+
 
 def tex():
     M = 2**64 - 1
@@ -414,4 +435,4 @@ def tex():
     print('\n'.join(out))
 
 
-{'vec4ops': vec4ops, 'tex': tex, 'f32x4': f32x4, 'i32': i32, 'fpops': fpops, 'vecfp': vecfp, 'vecshift': vecshift, 'scalarfp': scalarfp}[sys.argv[1]]()
+{'u32ops': u32ops, 'vec4ops': vec4ops, 'tex': tex, 'f32x4': f32x4, 'i32': i32, 'fpops': fpops, 'vecfp': vecfp, 'vecshift': vecshift, 'scalarfp': scalarfp}[sys.argv[1]]()

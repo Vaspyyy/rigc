@@ -115,7 +115,7 @@ INL int isround(u8 k) { return k == K_FLOOR || (k >= K_CEIL && k <= K_ROUND); }
 INL int isfs(u8 t) { return t == TF || t == TF32; }
 enum { KW_NONE, KW_BIN, KW_CMP, KW_CAST, KW_FMA, KW_LOAD, KW_STORE, KW_PTRADD, KW_CALL, KW_SYS, KW_ALLOCA, KW_SIZEOF, KW_FIELD, KW_STR,
        KW_BR, KW_BRP, KW_RET, KW_ICALL, KW_SPAWN, KW_FNADDR, KW_ATOM, KW_ASTORE, KW_FENCE, KW_GID, KW_SPVMOD, KW_SEL, KW_VLANE, KW_LDS, KW_LDSST, KW_BARRIER, KW_TEX, KW_TEXST };
-enum { F_FUSE = 1, F_MEM = 2, F_RMW = 4, F_UNAL = 8 };
+enum { F_FUSE = 1, F_MEM = 2, F_RMW = 4, F_UNAL = 8, F_UNS = 16 };
 enum { VF_CONST = 1, VF_REDUCE = 2 };
 enum { PH_READ, PH_SCAN, PH_LEX, PH_PARSE, PH_ANALYZE, PH_CODEGEN, PH_LINK, PH_WRITE, NPH };
 static const char *const phname[] = {"read", "scan", "lex", "parse", "analyze", "codegen", "link", "write"};
@@ -632,6 +632,14 @@ static void op_init(void) {
   static const u8 ft[] = {TF, TF32, TV8, TV4}, lt[] = {TB, TI, TF, TP, TF32, TV8, TU8, TI8, TI32, TV4}, iv[] = {TU8, TI8}, st[] = {TI, TP, TB, TF, TF32, TI32};
   for (u8 i = 0; i < 11; i++) { op_reg(ib[i], "i64", KW_BIN, i, TI, TI); op_reg(ib[i], "i32", KW_BIN, i, TI32, TI32); }
   for (u8 i = 0; i < 6; i++) op_reg(cm[i], "i32", KW_CMP, i, TI32, TB);
+  {
+    static const char *const ucm[] = {"ult", "ule", "ugt", "uge"};
+    for (u8 i = 0; i < 4; i++) { op_reg(ucm[i], "i32", KW_CMP, (u8)((C_LT + i) | 0x80), TI32, TB); op_reg(ucm[i], "i64", KW_CMP, (u8)((C_LT + i) | 0x80), TI, TB); }
+    op_reg("udiv", "i32", KW_BIN, B_DIV | 0x80, TI32, TI32);
+    op_reg("urem", "i32", KW_BIN, B_REM | 0x80, TI32, TI32);
+    op_reg("udiv", "i64", KW_BIN, B_DIV | 0x80, TI, TI);
+    op_reg("urem", "i64", KW_BIN, B_REM | 0x80, TI, TI);
+  }
   op_reg("sext", "i64", KW_CAST, K_SEXT, TI32, TI);
   op_reg("trunc", "i32", KW_CAST, K_TRUNC32, TI, TI32);
   op_reg("fptosi", "i32", KW_CAST, K_F32TOI32, TF32, TI32);
@@ -1360,7 +1368,8 @@ static void parse_def(void) {
       if (!(w->vals[b.id].fl & VF_CONST)) fail("bad_literal", b.s, b.e, "i64 literal shift count (or an i32x8 per-lane count)");
     } else need(b, o->t);
     x->op = o->kw == KW_BIN ? O_BIN : O_CMP;
-    x->sub = o->sub;
+    x->sub = o->sub & 0x7F;
+    if (o->sub & 0x80) x->fl |= F_UNS;
     x->t = o->t;
     x->a = a.id;
     x->b = b.id;
@@ -2077,7 +2086,7 @@ static void prep(void) {
         ep++;
         break;
       case O_BIN:
-        if (!na || x->a == x->b || x->t == TI32) break;
+        if (!na || x->a == x->b) break;
         if (!isvec(x->t) && (x->sub == B_DIV || x->sub == B_REM || x->sub > B_XOR)) break;
         if (isvec(x->t) && x->sub >= B_SHL && x->sub <= B_SAR && w->vals[x->b].type != TI8) break;
         if (fusable(x->b, ep, lep)) { do_fuse(x, x->b, 1, lep); x->b = NONE; }
@@ -2091,7 +2100,7 @@ static void prep(void) {
         else if (fusable(x->a, ep, lep)) { u32 a = x->a; x->a = x->b; do_fuse(x, a, 1, lep); x->b = NONE; }
         break;
       case O_CMP:
-        if (!na || isfs(x->t) || x->t == TI32 || x->a == x->b) break;
+        if (!na || isfs(x->t) || x->a == x->b) break;
         if (fusable(x->b, ep, lep)) { do_fuse(x, x->b, 1, lep); x->b = NONE; }
         else if (fusable(x->a, ep, lep)) { do_fuse(x, x->a, 0, lep); x->a = NONE; }
         break;
@@ -2893,10 +2902,11 @@ static void bin_div(Ins *x) {
   Od A = god(x->a), B = god(x->b);
   ASSERT(!(A.k == OD_REG && (A.r == RDX)) && !(B.k == OD_REG && (B.r == RAX || B.r == RDX)), "div regs");
   gload_od(RAX, A);
-  e8(0x48);
-  e8(0x99);
-  if (B.k == OD_IMM) { u8 r = tmp_gp(); movimm(r, B.imm); rx(1, 0xF7, 7, RR(r)); }
-  else rx(1, 0xF7, 7, orm(B));
+  u8 dg = x->fl & F_UNS ? 6 : 7;
+  if (dg == 6) rx(0, 0x31, RDX, RR(RDX));
+  else { e8(0x48); e8(0x99); }
+  if (B.k == OD_IMM) { u8 r = tmp_gp(); movimm(r, B.imm); rx(1, 0xF7, dg, RR(r)); }
+  else rx(1, 0xF7, dg, orm(B));
   gdst_end(D, x->sub == B_DIV ? RAX : RDX);
 }
 
@@ -2930,14 +2940,16 @@ static void bin_i32(Ins *x) {
   static const u8 dg[] = {[B_SHL] = 4, [B_SHR] = 5, [B_SAR] = 7}, pp[] = {[B_SHL] = 1, [B_SHR] = 3, [B_SAR] = 2};
   Val *D = &w->vals[x->dst];
   u8 sub = x->sub;
-  Od A = god(x->a), B = god(x->b);
+  Od A = god(x->a), B = (x->fl & F_MEM) ? mem_od(x) : god(x->b);
   if (A.k == OD_IMM && B.k == OD_IMM && sub != B_DIV && sub != B_REM) { u8 T = gdst(D); movimm(T, fold32(sub, (u32)A.imm, (u32)B.imm)); gdst_end(D, T); return; }
   if (sub == B_DIV || sub == B_REM) {
     ASSERT(!(A.k == OD_REG && (A.r == RDX)) && !(B.k == OD_REG && (B.r == RAX || B.r == RDX)), "div regs");
     gload32(RAX, A);
-    e8(0x99);
-    if (B.k == OD_IMM) { u8 r = tmp_gp(); movimm(r, (u32)B.imm); rx(0, 0xF7, 7, RR(r)); }
-    else rx(0, 0xF7, 7, orm(B));
+    u8 dg = x->fl & F_UNS ? 6 : 7;
+    if (dg == 6) rx(0, 0x31, RDX, RR(RDX));
+    else e8(0x99);
+    if (B.k == OD_IMM) { u8 r = tmp_gp(); movimm(r, (u32)B.imm); rx(0, 0xF7, dg, RR(r)); }
+    else rx(0, 0xF7, dg, orm(B));
     gdst_end(D, sub == B_DIV ? RAX : RDX);
     return;
   }
@@ -2962,6 +2974,7 @@ static void bin_i32(Ins *x) {
     if (sub != B_SUB) { Od t = A; A = B; B = t; }
     else { rx(0, 0xF7, 3, RR(T)); alu32(B_ADD, T, A); gdst_end(D, T); return; }
   }
+  if (B.k == OD_MEM && (B.m.base == (i8)T || B.m.idx == (i8)T) && !(A.k == OD_REG && A.r == T)) T = tmp_gp();
   gload32(T, A);
   alu32(sub, T, B);
   gdst_end(D, T);
@@ -3017,9 +3030,11 @@ static void emit_fma(Ins *x) {
 }
 
 static u8 cmp_flags(Ins *c) {
-  static const u8 cc[] = {4, 5, 0xC, 0xE, 0xF, 0xD}, sw[] = {4, 5, 0xF, 0xD, 0xC, 0xE};
+  static const u8 scc[] = {4, 5, 0xC, 0xE, 0xF, 0xD}, ssw[] = {4, 5, 0xF, 0xD, 0xC, 0xE}, ucc[] = {4, 5, 2, 6, 7, 3}, usw[] = {4, 5, 7, 3, 2, 6};
+  const u8 *cc = c->fl & F_UNS ? ucc : scc, *sw = c->fl & F_UNS ? usw : ssw;
   if (c->t == TI32) {
-    Od A = god(c->a), B = god(c->b);
+    Od A = (c->fl & F_MEM) && c->mslot == 0 ? mem_od(c) : god(c->a);
+    Od B = (c->fl & F_MEM) && c->mslot == 1 ? mem_od(c) : god(c->b);
     int swapped = 0;
     if (A.k == OD_IMM && B.k != OD_IMM) { Od t = A; A = B; B = t; swapped = 1; }
     if (A.k == OD_IMM) { u8 r = tmp_gp(); movimm(r, (u32)A.imm); A.k = OD_REG; A.r = r; }
@@ -4510,7 +4525,7 @@ static void unroll_block(u32 l) {
   if (w->edges[e1].blk != l || exitb == l) bad_unroll(l, "block ending in br %more, self(...), exit(...)");
   Val *V = w->vals;
   u32 c = T.a, ci = V[c].def;
-  if ((V[c].fl & VF_CONST) || ci == NONE || ci < f0 || ci >= l0 || w->ins[ci].op != O_CMP || w->ins[ci].t != TI || w->ins[ci].sub != C_LT || V[c].nuse != 1)
+  if ((V[c].fl & VF_CONST) || ci == NONE || ci < f0 || ci >= l0 || w->ins[ci].op != O_CMP || w->ins[ci].t != TI || w->ins[ci].sub != C_LT || (w->ins[ci].fl & F_UNS) || V[c].nuse != 1)
     bad_unroll(l, "%more: bool = lt.i64 %next, %bound used only by the br");
   u32 i2 = w->ins[ci].a, bound = w->ins[ci].b, di = V[i2].def;
   if ((V[i2].fl & VF_CONST) || di == NONE || di < f0 || di >= l0 || w->ins[di].op != O_BIN || w->ins[di].t != TI || w->ins[di].sub != B_ADD)
@@ -5236,6 +5251,10 @@ static int emit_spirv_try(u32 gi) {
           sop(F0, 12, 7); spw(F0, sty(x->t)); spw(F0, d); spw(F0, st_glsl); spw(F0, x->sub == B_MIN ? 37 : 40); spw(F0, VOP(x->a)); spw(F0, VOP(x->b));
           break;
         }
+        if ((x->fl & F_UNS) && (x->sub == B_DIV || x->sub == B_REM)) {
+          sop(F0, x->sub == B_DIV ? 134 : 137, 5); spw(F0, sty(x->t)); spw(F0, d); spw(F0, VOP(x->a)); spw(F0, VOP(x->b));
+          break;
+        }
         if (x->sub == B_REM && !isvec(x->t)) {
           u32 q = sid(), m = sid();
           sop(F0, 135, 5); spw(F0, sty(x->t)); spw(F0, q); spw(F0, VOP(x->a)); spw(F0, VOP(x->b));
@@ -5249,8 +5268,8 @@ static int emit_spirv_try(u32 gi) {
         break;
       }
       case O_CMP: {
-        static const u32 iop[] = {170, 171, 177, 179, 173, 175}, fop[] = {180, 183, 184, 188, 186, 190}, bop[] = {164, 165};
-        u32 op = x->t == TB ? bop[x->sub] : isvec(x->t) ? fop[x->sub] : iop[x->sub];
+        static const u32 iop[] = {170, 171, 177, 179, 173, 175}, uop[] = {170, 171, 176, 178, 172, 174}, fop[] = {180, 183, 184, 188, 186, 190}, bop[] = {164, 165};
+        u32 op = x->t == TB ? bop[x->sub] : isvec(x->t) ? fop[x->sub] : (x->fl & F_UNS) ? uop[x->sub] : iop[x->sub];
         sop(F0, op, 5); spw(F0, st_bool); spw(F0, d); spw(F0, VOP(x->a)); spw(F0, VOP(x->b));
         break;
       }
