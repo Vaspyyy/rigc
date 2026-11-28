@@ -87,7 +87,7 @@ rhs      = OP "." TYPE opnd "," opnd | "fma." VT opnd "," opnd "," opnd | CAST "
          | "call" NAME "(" args? ")" | "icall" opnd(ptr) "(" args? ")" | "syscall" opnd ("," opnd)*
          | "atomic_add.i64" p "," v | "atomic_cas.i64" p "," expected "," new | "atomic_load.i64" p   (all return old/current i64)
          | "global_id" 0|1|2:i64 (kernel only) | "spirv_module" (ptr to [u64 nbytes][SPIR-V words] of all kernels)
-         | "select." T opnd(bool) "," a "," b   (T = i64|ptr|bool on CPU via test+cmov; kernels also f32|f64 via OpSelect)
+         | "select." T opnd(bool) "," a "," b   (T = i64|ptr|bool via test+cmov; f32|f64 via mov+neg+vmovq xmm15 mask + vblendvps/vblendvpd (branchless); kernels OpSelect)
          | "select." VT8 opnd(VT8 mask) "," a "," b   (VT8 = f32x8|i32x8; per lane: mask sign bit ? a : b; vblendvps dst, b, a, mask; not in kernels)
          | "fnaddr" NAME | "spawn" NAME "," opnd(stack_top ptr) "," opnd(arg ptr) "," opnd(tid_word ptr)
          | "alloca" (LITERAL:i64 | SOANAME) | "sizeof" SOANAME | "field" SOANAME "." FIELD "," opnd(ptr) | "str" "\"...\""
@@ -97,20 +97,25 @@ opnd     = "%"NAME | LITERAL ":" TYPE
 TYPE     = i64 | f64 | f32 | f32x8 | u8x32 | i32x8 | ptr | bool | void        VT = f64 | f32 | f32x8
 OP       = add sub mul div rem and or xor shl shr sar (i64) | and or xor (bool) | add sub mul div min max (f64 f32 f32x8)
          | add sub and or xor andn eq gt min max (u8x32) | add sub mul and or xor andn eq gt min max shl shr sar (i32x8)   (vector eq/gt -> same vector type, lanes all-ones/zero)
-         | and or xor andn eq lt le gt ge (f32x8)   (compares -> f32x8 lane mask all-ones/zero, ordered quiet: NaN -> false; no ne)
-         | eq ne lt le gt ge (i64, f64; eq ne also bool, ptr) -> bool
+         | and or xor andn eq ne lt le gt ge (f32x8)   (compares -> f32x8 lane mask all-ones/zero, ordered quiet: NaN -> false, except ne = unordered: NaN -> true, vcmpps imm 0x04)
+         | eq ne lt le gt ge (i64, f64, f32; eq ne also bool, ptr) -> bool   (f64/f32: vucomisd/vucomiss; NaN -> false except ne -> true; lt/le/gt/ge fuse with br, eq/ne do not)
            andn a, b = ~a & b. min/max: f32x8/f64/f32 = vminps/vmaxps/vminsd/vmaxsd/vminss/vmaxss (x86: NaN in either operand or min(+0,-0) -> b; never
            commuted), i32x8 signed vpminsd/vpmaxsd, u8x32 unsigned vpminub/vpmaxub. No min/max for i64.
            i32x8 shifts: count = i64 LITERAL (vpslld/vpsrld/vpsrad imm8, ymm source only; literal clamped to 255 as unsigned, so -1 -> 255)
            or i32x8 per-lane count (vpsllvd/vpsrlvd/vpsravd). Counts >= 32 (unsigned): shl/shr -> 0, sar -> sign fill. Non-literal i64 count -> bad_literal.
-CAST     = sitofp.f64(i64) fptosi.i64(f64) zext.i64(bool) fpext.f64(f32) fptrunc.f32(f64)
+CAST     = sitofp.f64(i64) sitofp.f32(i64) fptosi.i64(f64 | f32) zext.i64(bool) fpext.f64(f32) fptrunc.f32(f64)
+           (sitofp.f32 = vcvtsi2ss, one rounding to nearest even, not via f64; fptosi.i64 truncates, vcvttsd2si/vcvttss2si, NaN/out of range -> 0x8000000000000000 on the CPU, undefined on the GPU)
+           bitcast.i64(f32 | f64) bitcast.f32(i64) bitcast.f64(i64)   (bits unchanged: f32 -> low 32 bits, upper 32 zero (vmovd); f64 <-> i64 all 64 bits (vmovq); bitcast.f32 takes the low 32 bits)
+           abs.{f32x8,f64,f32} (clears the sign bit, also of NaN: vpslld/vpsllq 1 then vpsrld/vpsrlq 1, no constant) ceil trunc round .{f32x8,f64,f32} (vroundps/sd/ss imm 10 / 11 / 8;
+           round = nearest, ties to even: round(2.5) = 2, round(-0.5) = -0.0; GPU uses GLSL RoundEven, never GLSL Round) 
+           fptosi.i64 and bitcast.i64 are the only ops whose source type comes from the operand (the result type cannot tell f32 from f64).
            splat.f32x8(f32) splat.u8x32(i64 low byte) splat.i32x8(i64 low 32) inttoptr.ptr(i64) ptrtoint.i64(ptr)
            movemask.i64(u8x32: bit i = top bit of byte i) popcnt.i64 tzcnt.i64 lzcnt.i64 (i64; tzcnt/lzcnt of 0 = 64)
            bswap.i64(i64: byte order reversed; reg -> `bswap r64`, a single-use `load.i64` in the same block or a spilled operand -> `movbe r64, m64` (Zen 3 has MOVBE), constant folded; not in kernels)
            sqrt.{f32x8,f64,f32} (vsqrtps/sd/ss; sqrt(-x) = default NaN) floor.{f32x8,f64,f32} (vroundps/sd/ss imm 9: floor, no precision exception; floor(-0.5) = -0.0)
            fptosi.i32x8(f32x8: truncating vcvttps2dq; NaN/out of range -> 0x80000000) sitofp.f32x8(i32x8: vcvtdq2ps, round to nearest even)
            bitcast.i32x8(f32x8) bitcast.f32x8(i32x8) (same bits, plain register move or none)
-           The result type in the op word picks the variant (fptosi.i32x8 vs fptosi.i64). Kernels: sqrt/floor (and min/max) of f32/f64 only.
+           The result type in the op word picks the variant (fptosi.i32x8 vs fptosi.i64). Kernels: sqrt/floor/ceil/trunc/round/abs (and min/max) of f32/f64 only (not f32x8).
 ```
 - Values must be defined textually before use and dominate every use. `soa` may be declared anywhere. Entry block has no params. Every block ends in `br`/`ret`; no fallthrough. Max 16 block params / edge args.
 - `fma.T a, b, c` = a*b + c. `load/store.f32x8` = aligned (`vmovaps`), `loadu/storeu.f32x8` = unaligned. `load/store` of `i64 ptr bool` move 8 bytes.
@@ -150,7 +155,7 @@ CAST     = sitofp.f64(i64) fptosi.i64(f64) zext.i64(bool) fpext.f64(f32) fptrunc
 2. [x] Typed SSA parser + i64/f64 arithmetic, blocks, branches, calls. `fib(35)` runs native. `rigc --map`.
    - Debt: `perf_budget`, `mod` not parsed yet.
 3. [x] Pointers, slices, `soa`, `f32x8` with VEX `vmovaps`/`vfmadd231ps`. Zero legacy SSE in objdump.
-   - Debt: no i32/u32/u8 scalar types (use load8/load32 + shifts); no f64x4; no u8x32 shifts, no shuffles; no scalar f32 compares (f32x8 compares exist); no u8x32 select (vpblendvb); no constant folding of the new vector/float ops; slices = ptr + i64 by convention; soa capacity is compile-time only.
+   - Debt: no i32/u32/u8 scalar types (use load8/load32 + shifts); no f64x4; no u8x32 shifts, no shuffles; no u8x32 select (vpblendvb); no constant folding of the new vector/float ops; slices = ptr + i64 by convention; soa capacity is compile-time only.
 4. [x] 100k-LOC synthetic generator + per-phase timings JSON in microseconds.
    - `tools/gen.py LINES SEED [hints]` simulates every fn in Python and bakes the expected hash into `main`; binary exits 0 iff compiler output matches.
 4b. [x] Speed pass: no-libc build, AVX2 lexer, strict layout, new backend (addressing modes, fusion, custom ABI, shrink-wrap), threads, `--cache`, `@inline`, `@unroll`/`@reduce`, `br.prob`, `@prefetch`, `align`.
@@ -169,7 +174,7 @@ CAST     = sitofp.f64(i64) fptosi.i64(f64) zext.i64(bool) fpext.f64(f32) fptrunc
      Control block (mmap'd 4 KiB): 0 fd, 8 ring ptr, 16 sqes ptr, 24 sq_entries, 256.. io_uring_params (sq_off at 296.., cq_off at 336..).
    - [x] 5d GPU (headless RTX 3070 tests; original dispatch also verified on lavapipe):
      - `kernel fn` -> SPIR-V 1.5 (Vulkan 1.2), PhysicalStorageBuffer64: a kernel `ptr` is a GPU buffer device address, so ptradd/load/store work like CPU code. Params arrive as push constants, 8 bytes per param in order (max 16 = 128 B). Types: i64, ptr, f32, f64 (bool only as values).
-     - Kernel subset: int/bool/f32/f64 ops, cmp, casts (no splat/movemask/popcnt/tzcnt/lzcnt), fma (GLSL Fma), sqrt/floor/min/max of f32/f64 (GLSL.std.450 Sqrt 31, Floor 8, FMin 37, FMax 40; NaN results are undefined on the GPU, unlike the CPU rule), load/store.{i64,ptr,f32,f64} (aligned), load32/store32.i64 (u32 in GPU memory, OpUConvert to/from u64), select (OpSelect), ptradd, global_id, call, br, ret. No 256-bit types. No icall/syscalls/alloca/atomics/vectors/contracts on kernels (`not_in_kernel`, span = the op word, `expected` names the fn).
+     - Kernel subset: int/bool/f32/f64 ops, cmp, casts (no splat/movemask/popcnt/tzcnt/lzcnt), fma (GLSL Fma), sqrt/floor/min/max of f32/f64 (GLSL.std.450 Sqrt 31, Floor 8, FMin 37, FMax 40; NaN results are undefined on the GPU, unlike the CPU rule), load/store.{i64,ptr,f32,f64} (aligned), load32/store32.i64 (u32 in GPU memory, OpUConvert to/from u64), select (OpSelect), ptradd, global_id, call, br, ret, f32 compares (OpFOrd*, ne = OpFUnordNotEqual), abs/ceil/trunc/round (GLSL FAbs 4, Ceil 9, Trunc 3, RoundEven 2), sitofp.f32/fptosi.i64(f32) (OpConvertSToF/FToS), bitcast f32/f64 <-> i64 (OpBitcast, + OpUConvert for f32), load8/load16.i64 (emulated: aligned 32-bit load of the word holding the byte, shift, mask; load16 needs a 2-byte aligned address; store8/store16 stay CPU-only because a word read-modify-write would race with neighbour lanes). Kernel params: up to 16 of any kernel type (push constants), not the CPU 6+8 limit. GPU float ops are not bit-exact on odd inputs (denormals may flush to zero, NaN payloads/signs may change): compare GPU vs CPU only on normal values; pure bitcasts and integer ops are exact. No 256-bit types. No icall/syscalls/alloca/atomics/vectors/contracts on kernels (`not_in_kernel`, span = the op word, `expected` names the fn).
      - Calls: a kernel (or a fn it calls) can `call` any ordinary fn whose body is kernel-legal; each called fn becomes one SPIR-V function (OpFunction/OpFunctionParameter/OpFunctionCall, OpReturnValue), compiled once however often it is called, and is still compiled for the CPU as usual, so one source runs on both (compare GPU against CPU results; drivers may contract mul+add into fma). Called fns: params/result i64|ptr|bool|f32|f64|void (else `not_in_kernel`); no `global_id` (`kernel_only`: pass it as a param); `@inline` is ignored on the GPU (plain function call; the driver inlines). Their `require`/`ensure` clauses are skipped on the GPU (not checked, not computed: there is no way to report a failure); they still run in the CPU build, so test contracts there. Recursion through fns called from kernels (direct or mutual) -> `kernel_recursion` at the call that closes the cycle. Calling a kernel -> `call_sig`; unknown fn -> `undef_fn`; mismatched args/result -> `call_sig`. Early `ret` inside a branch is fine (each such selection gets its own OpUnreachable merge block); a `ret` inside a loop body counts as a second loop exit (`kernel_cfg`), so leave loops through one exit block.
      - Structured CFG is derived automatically: block params -> OpPhi; loop = header with exactly one back edge (latch = continue target) and exactly one exit block (= loop merge); other conditional branches get OpSelectionMerge at the immediate post-dominator unless they break/continue. Violations -> `kernel_cfg` with a hint (e.g. "add a separate join block" when two constructs would share a merge).
      - `rigc f.rig --spirv out.spv` writes the module (main optional then). Every kernel test is validated with `spirv-val --target-env vulkan1.2`.

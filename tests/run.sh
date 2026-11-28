@@ -239,7 +239,7 @@ err effect_violation
 err effect_violation_pure effect_violation
 err unknown_effect
 
-GPU_E2E="e2e_calls e2e_vram stencil"
+GPU_E2E="e2e_calls e2e_vram stencil e2e_fpops"
 for k in kernels e2e $GPU_E2E; do
   if $R "tests/gpu/$k.rig" -o "$T/gpu_$k" --spirv "$T/$k.spv" 2>"$T/$k.err" && [ "$(head -c 4 "$T/$k.spv" | od -An -tx1 | tr -d ' ')" = "03022307" ]; then ok "spirv:$k:magic"
   else bad "spirv:$k:magic" "$(head -3 "$T/$k.err")"; fi
@@ -313,7 +313,6 @@ done
 ops argsmain 'mov +rdi,QWORD PTR \[rsp\]' 'lea +rsi,\[rsp\+0x8\]' 'lea +rdx,\[rsi\+rdi\*8\+0x8\]' 'cmovne +r[a-z0-9]+,r[a-z0-9]+'
 $R tests/rig/argsmain.rig --map | grep -q '"name":"main","params":\["i64","ptr","ptr"\],"ret":"i64"' && ok map:argsmain || bad map:argsmain "$($R tests/rig/argsmain.rig --map)"
 err bad_op_type_vec bad_op_type
-err select_f64_cpu bad_op_type
 err vec_literal bad_literal
 err main_sig
 err not_in_kernel_popcnt not_in_kernel
@@ -329,7 +328,7 @@ $R tests/rig/mem16.rig -o "$T/mem16_r0" --regs 0 2>/dev/null; d=$(dis "$T/mem16_
 echo "$d" | grep -qE '66 41 89 03 +\smov +WORD PTR \[r11\],ax' && ok mem16:regs0:store16_spilled || bad mem16:regs0:store16_spilled missing
 echo "$d" | grep -qE 'push +ax' && bad mem16:regs0:no_push16 present || ok mem16:regs0:no_push16
 err bad_escape bad_literal
-err not_in_kernel_load16 not_in_kernel
+err not_in_kernel_store16 not_in_kernel
 
 Y='ymm[0-9]+'
 run vecfp 7 "$(python3 tools/vecref.py vecfp)"
@@ -357,6 +356,22 @@ for want in 'vpslld +ymm15,ymm15,0x21' 'vpsrad +ymm15,ymm15,0xff' 'vpsllvd +ymm1
   echo "$d" | grep -qE "$want" && ok "vecshift:regs0:op:$want" || bad "vecshift:regs0:op:$want" missing
 done
 echo "$d" | grep -qE 'vps(ll|rl|ra)d +ymm[0-9]+,(\(bad\)|YMMWORD)' && bad vecshift:regs0:imm_shift_reg_only "memory form" || ok vecshift:regs0:imm_shift_reg_only
+run fpops 9 "$(python3 tools/vecref.py fpops)"
+ops fpops 'c5 f8 2e c1 +\svucomiss +xmm0,xmm1' 'vblendvps +xmm[0-9]+,xmm[0-9]+,xmm[0-9]+,xmm15' 'vblendvpd +xmm[0-9]+,xmm[0-9]+,xmm[0-9]+,xmm15' 'neg +r11' 'vmovq +xmm15,r11' \
+  'c4 c3 19 0b c4 0a +\svroundsd +xmm0,xmm12,xmm12,0xa' 'vroundsd +xmm[0-9]+,xmm[0-9]+,xmm[0-9]+,0xb' 'vroundsd +xmm[0-9]+,xmm[0-9]+,xmm[0-9]+,0x8' \
+  'vroundss +xmm[0-9]+,xmm[0-9]+,xmm[0-9]+,0xa' 'vroundss +xmm[0-9]+,xmm[0-9]+,xmm[0-9]+,0xb' 'vroundss +xmm[0-9]+,xmm[0-9]+,xmm[0-9]+,0x8' \
+  'vroundps +ymm[0-9]+,ymm[0-9]+,0xa' 'vroundps +ymm[0-9]+,ymm[0-9]+,0xb' 'vroundps +ymm[0-9]+,ymm[0-9]+,0x8' \
+  'c4 c1 79 73 f4 01 +\svpsllq +xmm0,xmm12,0x1' 'c5 f9 73 d0 01 +\svpsrlq +xmm0,xmm0,0x1' 'vpslld +xmm[0-9]+,xmm[0-9]+,0x1' 'vpsrld +xmm[0-9]+,xmm[0-9]+,0x1' \
+  'vpslld +ymm[0-9]+,ymm[0-9]+,0x1' 'vpsrld +ymm[0-9]+,ymm[0-9]+,0x1' 'c4 c1 1c c2 c5 04 +\svcmpneqps +ymm0,ymm12,ymm13' \
+  'c4 e1 fa 2a c7 +\svcvtsi2ss +xmm0,xmm0,rdi' 'vcvttss2si +r[a-z0-9]+,xmm[0-9]+' 'c5 f9 7e c7 +\svmovd +edi,xmm0' 'c5 f9 6e c7 +\svmovd +xmm0,edi' \
+  'c4 e1 f9 7e c7 +\svmovq +rdi,xmm0' 'c4 e1 f9 6e c7 +\svmovq +xmm0,rdi'
+d=$(dis "$T/fpops")
+echo "$d" | grep -A1 vucomiss | grep -qE '\sj(be|b) ' && ok fpops:f32_br_fused || bad fpops:f32_br_fused "no jb/jbe right after vucomiss"
+$R tests/rig/fpops.rig -o "$T/fpops_r0" --regs 0 && d=$(dis "$T/fpops_r0")
+for want in 'vucomiss +xmm15,DWORD PTR \[rsp' 'vcvttss2si +r11,DWORD PTR \[rsp\+0x8\]' 'vcvtsi2ss +xmm15,xmm15,QWORD PTR \[rsp\]' 'vmovd +xmm15,DWORD PTR \[rsp\]' \
+  'vroundss +xmm15,xmm15,DWORD PTR \[rsp\],0xa' 'vroundps +ymm15,YMMWORD PTR \[rsp\],0xb' 'vcmpneqps +ymm15,ymm15,YMMWORD PTR \[rsp\+0x20\]'; do
+  echo "$d" | grep -qE "$want" && ok "fpops:regs0:op:$want" || bad "fpops:regs0:op:$want" missing
+done
 run scalarfp 5 "$(python3 tools/vecref.py scalarfp)"
 ops scalarfp 'vminsd +xmm0,xmm0,xmm1' 'vmaxsd +xmm0,xmm0,xmm1' 'vminss +xmm0,xmm0,xmm1' 'vmaxss +xmm0,xmm0,xmm1' 'vsqrtsd +xmm0,xmm0,xmm0' 'vsqrtss +xmm0,xmm0,xmm0' \
   'c4 e3 79 0b c0 09 +\svroundsd +xmm0,xmm0,xmm0,0x9' 'c4 e3 79 0a c0 09 +\svroundss +xmm0,xmm0,xmm0,0x9' 'vminsd +xmm0,xmm0,QWORD PTR \[rdi\]' \
@@ -370,7 +385,6 @@ err shift_count_type type_mismatch
 err shift_count_var bad_literal
 err vsel_bool_mask type_mismatch
 err vsel_mask_type type_mismatch
-err fcmp_vec_ne bad_op_type
 err min_i64 bad_op_type
 err not_in_kernel_vmath not_in_kernel
 err not_in_kernel_vsel not_in_kernel

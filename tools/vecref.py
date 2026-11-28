@@ -91,4 +91,64 @@ def scalarfp():
     for k,v in L: print('%016x'%v if k=='d' else '%08x'%v)
 
 
-{'vecfp': vecfp, 'vecshift': vecshift, 'scalarfp': scalarfp}[sys.argv[1]]()
+def fpops():
+    import fractions
+    M64 = 2**64 - 1
+    def f32(b): return struct.unpack('<f', struct.pack('<I', b))[0]
+    def b32(x): return struct.unpack('<I', struct.pack('<f', x))[0]
+    def f64(b): return struct.unpack('<d', struct.pack('<Q', b))[0]
+    def b64(x): return struct.unpack('<Q', struct.pack('<d', x))[0]
+    out = []
+    P = [(0x3fc00000,0x40200000),(0x40200000,0x3fc00000),(0x40000000,0x40000000),(0x7fc00000,0x3f800000),(0x3f800000,0x7fc00000),(0x80000000,0)]
+    for a, b in P:
+        x, y = f32(a), f32(b); un = math.isnan(x) or math.isnan(y)
+        r = [not un and x == y, un or x != y, not un and x < y, not un and x <= y, not un and x > y, not un and x >= y]
+        m = sum(int(v) << k for k, v in enumerate(r))
+        out += ['%02x' % m] * 2
+    out += ['3fc00000', 'c0800000', '40200000', 'c0800000', '3ff8000000000000', '4010000000000000', '4010000000000000', 'c010000000000000']
+    def rnd(v, mode, sign):
+        if math.isinf(v): return v
+        r = {'c': math.ceil, 't': math.trunc, 'r': lambda z: round(z)}[mode](v)
+        return math.copysign(float(r), -1.0 if sign else 1.0) if r == 0 else float(r)
+    def ops(b, bits):
+        neg = b >> (bits - 1); exp = (b >> (bits - (9 if bits == 32 else 12))) & (0xff if bits == 32 else 0x7ff)
+        mant = b & ((1 << (23 if bits == 32 else 52)) - 1); quiet = 1 << (22 if bits == 32 else 51)
+        isn = exp == (0xff if bits == 32 else 0x7ff) and mant
+        res = [b & ((1 << (bits - 1)) - 1)]
+        v = f32(b) if bits == 32 else f64(b)
+        for mode in 'ctr':
+            if isn: res.append(b | quiet)
+            else:
+                r = rnd(v, mode, neg)
+                res.append(b32(r) if bits == 32 else b64(r))
+        return res
+    V64 = [0xc004000000000000,0xbff8000000000000,0xbfe0000000000000,0x3fe0000000000000,0x3ff8000000000000,0x4004000000000000,0x8000000000000000,0xfff8000000000000,0x7e37e43c8800759c,0xc00d99999999999a]
+    V32 = [0xc0200000,0xbfc00000,0xbf000000,0x3f000000,0x3fc00000,0x40200000,0x80000000,0xffc00000,0x4b800001,0xc06ccccd]
+    for b in V64: out += ['%016x' % r for r in ops(b, 64)]
+    for b in V32: out += ['%08x' % r for r in ops(b, 32)]
+    VV = [0xc0200000,0xbfc00000,0xbf000000,0x3f000000,0x3fc00000,0x40200000,0x80000000,0xffc00000]
+    WW = [0xc0200000,0,0xbf000000,0x7fc00000,0x3fc00000,0x40000000,0,0x7fc00000]
+    lanes = [ops(b, 32) for b in VV]
+    for k in range(4): out.append(' '.join('%08x' % l[k] for l in lanes))
+    ne = []
+    for a, b in zip(VV, WW):
+        x, y = f32(a), f32(b)
+        ne.append(0xffffffff if math.isnan(x) or math.isnan(y) or x != y else 0)
+    out.append(' '.join('%08x' % v for v in ne))
+    def i2f(i):
+        m = abs(i)
+        if m >= 1 << 24:
+            sh = m.bit_length() - 24; q = m >> sh; r = m & ((1 << sh) - 1); h = 1 << (sh - 1)
+            if r > h or (r == h and q & 1): q += 1
+            m = q << sh
+        return b32(math.copysign(float(m), -1.0 if i < 0 else 1.0)) if m else 0
+    for i in [0, -1, 16777217, 0x1000001000000001, -9223372036854775807, 123456789]: out.append('%08x' % i2f(i))
+    for b in [0x3ff33333, 0xbff33333, 0x60ad78ec, 0x7fc00000, 0xdf000000, 0x4f000000]:
+        v = f32(b)
+        if math.isnan(v) or not -2**63 <= math.trunc(v) < 2**63: out.append('8000000000000000')
+        else: out.append('%016x' % (math.trunc(v) & M64))
+    out += ['3f800000', '%016x' % b32(1.5), '%016x' % b64(-2.0), '40490fdb']
+    print('\n'.join(out))
+
+
+{'fpops': fpops, 'vecfp': vecfp, 'vecshift': vecshift, 'scalarfp': scalarfp}[sys.argv[1]]()

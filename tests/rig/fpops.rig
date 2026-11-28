@@ -1,0 +1,416 @@
+fn hexout(%v: i64, %nd: i64, %end: i64) -> void {
+entry:
+  %buf: ptr = alloca 32:i64
+  br dig(0:i64)
+dig(%k: i64):
+  %r: i64 = sub.i64 %nd, %k
+  %r1: i64 = sub.i64 %r, 1:i64
+  %sh: i64 = shl.i64 %r1, 2:i64
+  %s: i64 = shr.i64 %v, %sh
+  %d: i64 = and.i64 %s, 15:i64
+  %big: bool = gt.i64 %d, 9:i64
+  %adj: i64 = select.i64 %big, 87:i64, 48:i64
+  %c: i64 = add.i64 %d, %adj
+  %p: ptr = ptradd.ptr %buf, %k
+  store8.i64 %p, %c
+  %k2: i64 = add.i64 %k, 1:i64
+  %more: bool = lt.i64 %k2, %nd
+  br %more, dig(%k2), fin
+fin:
+  %pe: ptr = ptradd.ptr %buf, %nd
+  store8.i64 %pe, %end
+  %n1: i64 = add.i64 %nd, 1:i64
+  %wr: i64 = syscall 1:i64, 1:i64, %buf, %n1
+  ret
+}
+
+
+fn p64(%v: f64) -> void {
+entry:
+  %b: i64 = bitcast.i64 %v
+  call hexout(%b, 16:i64, 10:i64)
+  ret
+}
+
+fn p32(%v: f32) -> void {
+entry:
+  %b: i64 = bitcast.i64 %v
+  call hexout(%b, 8:i64, 10:i64)
+  ret
+}
+
+fn f32of(%b: i64) -> f32 {
+entry:
+  %r: f32 = bitcast.f32 %b
+  ret %r
+}
+
+fn f64of(%b: i64) -> f64 {
+entry:
+  %r: f64 = bitcast.f64 %b
+  ret %r
+}
+
+fn cmp6(%a: f32, %b: f32) -> i64 {
+entry:
+  %c0: bool = eq.f32 %a, %b
+  %c1: bool = ne.f32 %a, %b
+  %c2: bool = lt.f32 %a, %b
+  %c3: bool = le.f32 %a, %b
+  %c4: bool = gt.f32 %a, %b
+  %c5: bool = ge.f32 %a, %b
+  %z0: i64 = zext.i64 %c0
+  %z1: i64 = zext.i64 %c1
+  %z2: i64 = zext.i64 %c2
+  %z3: i64 = zext.i64 %c3
+  %z4: i64 = zext.i64 %c4
+  %z5: i64 = zext.i64 %c5
+  %s1: i64 = shl.i64 %z1, 1:i64
+  %s2: i64 = shl.i64 %z2, 2:i64
+  %s3: i64 = shl.i64 %z3, 3:i64
+  %s4: i64 = shl.i64 %z4, 4:i64
+  %s5: i64 = shl.i64 %z5, 5:i64
+  %r1: i64 = or.i64 %z0, %s1
+  %r2: i64 = or.i64 %r1, %s2
+  %r3: i64 = or.i64 %r2, %s3
+  %r4: i64 = or.i64 %r3, %s4
+  %r5: i64 = or.i64 %r4, %s5
+  ret %r5
+}
+
+fn breq(%a: f32, %b: f32) -> i64 {
+entry:
+  %c: bool = eq.f32 %a, %b
+  br %c, yes, no
+yes:
+  ret 1:i64
+no:
+  ret 0:i64
+}
+
+fn brne(%a: f32, %b: f32) -> i64 {
+entry:
+  %c: bool = ne.f32 %a, %b
+  br %c, yes, no
+yes:
+  ret 1:i64
+no:
+  ret 0:i64
+}
+
+fn brlt(%a: f32, %b: f32) -> i64 {
+entry:
+  %c: bool = lt.f32 %a, %b
+  br %c, yes, no
+yes:
+  ret 1:i64
+no:
+  ret 0:i64
+}
+
+fn brle(%a: f32, %b: f32) -> i64 {
+entry:
+  %c: bool = le.f32 %a, %b
+  br %c, yes, no
+yes:
+  ret 1:i64
+no:
+  ret 0:i64
+}
+
+fn brgt(%a: f32, %b: f32) -> i64 {
+entry:
+  %c: bool = gt.f32 %a, %b
+  br %c, yes, no
+yes:
+  ret 1:i64
+no:
+  ret 0:i64
+}
+
+fn brge(%a: f32, %b: f32) -> i64 {
+entry:
+  %c: bool = ge.f32 %a, %b
+  br %c, yes, no
+yes:
+  ret 1:i64
+no:
+  ret 0:i64
+}
+
+fn brall(%a: f32, %b: f32) -> i64 {
+entry:
+  %y0: i64 = call breq(%a, %b)
+  %y1: i64 = call brne(%a, %b)
+  %y2: i64 = call brlt(%a, %b)
+  %y3: i64 = call brle(%a, %b)
+  %y4: i64 = call brgt(%a, %b)
+  %y5: i64 = call brge(%a, %b)
+  %s1: i64 = shl.i64 %y1, 1:i64
+  %s2: i64 = shl.i64 %y2, 2:i64
+  %s3: i64 = shl.i64 %y3, 3:i64
+  %s4: i64 = shl.i64 %y4, 4:i64
+  %s5: i64 = shl.i64 %y5, 5:i64
+  %r1: i64 = or.i64 %y0, %s1
+  %r2: i64 = or.i64 %r1, %s2
+  %r3: i64 = or.i64 %r2, %s3
+  %r4: i64 = or.i64 %r3, %s4
+  %r5: i64 = or.i64 %r4, %s5
+  ret %r5
+}
+
+fn sel32(%c: bool, %a: f32, %b: f32) -> f32 {
+entry:
+  %r: f32 = select.f32 %c, %a, %b
+  ret %r
+}
+
+fn sel64(%c: bool, %a: f64, %b: f64) -> f64 {
+entry:
+  %r: f64 = select.f64 %c, %a, %b
+  ret %r
+}
+
+fn sel32k(%c: bool, %a: f32) -> f32 {
+entry:
+  %r: f32 = select.f32 %c, 2.5:f32, %a
+  ret %r
+}
+
+fn sel64k(%c: bool, %a: f64) -> f64 {
+entry:
+  %r: f64 = select.f64 %c, %a, -4.0:f64
+  ret %r
+}
+
+fn r64(%x: f64) -> void {
+entry:
+  %a: f64 = abs.f64 %x
+  call p64(%a)
+  %c: f64 = ceil.f64 %x
+  call p64(%c)
+  %t: f64 = trunc.f64 %x
+  call p64(%t)
+  %r: f64 = round.f64 %x
+  call p64(%r)
+  ret
+}
+
+fn r32(%x: f32) -> void {
+entry:
+  %a: f32 = abs.f32 %x
+  call p32(%a)
+  %c: f32 = ceil.f32 %x
+  call p32(%c)
+  %t: f32 = trunc.f32 %x
+  call p32(%t)
+  %r: f32 = round.f32 %x
+  call p32(%r)
+  ret
+}
+
+fn pv(%v: f32x8) -> void {
+entry:
+  %m: ptr = alloca 32:i64
+  store.f32x8 %m, %v
+  br l(0:i64)
+l(%i: i64):
+  %o: i64 = mul.i64 %i, 4:i64
+  %p: ptr = ptradd.ptr %m, %o
+  %b: i64 = load32.i64 %p
+  %i2: i64 = add.i64 %i, 1:i64
+  %last: bool = eq.i64 %i2, 8:i64
+  %end: i64 = select.i64 %last, 10:i64, 32:i64
+  call hexout(%b, 8:i64, %end)
+  br %last, d, l(%i2)
+d:
+  ret
+}
+
+fn rv(%v: f32x8, %w: f32x8) -> void {
+entry:
+  %a: f32x8 = abs.f32x8 %v
+  call pv(%a)
+  %c: f32x8 = ceil.f32x8 %v
+  call pv(%c)
+  %t: f32x8 = trunc.f32x8 %v
+  call pv(%t)
+  %r: f32x8 = round.f32x8 %v
+  call pv(%r)
+  %n: f32x8 = ne.f32x8 %v, %w
+  call pv(%n)
+  ret
+}
+
+fn s2f(%i: i64) -> void {
+entry:
+  %f: f32 = sitofp.f32 %i
+  call p32(%f)
+  ret
+}
+
+fn f2s(%b: i64) -> void {
+entry:
+  %f: f32 = bitcast.f32 %b
+  %i: i64 = fptosi.i64 %f
+  call hexout(%i, 16:i64, 10:i64)
+  ret
+}
+
+fn main() -> i64 {
+entry:
+  %a1: f32 = call f32of(0x3fc00000:i64)
+  %b1: f32 = call f32of(0x40200000:i64)
+  %m1: i64 = call cmp6(%a1, %b1)
+  call hexout(%m1, 2:i64, 10:i64)
+  %n1: i64 = call brall(%a1, %b1)
+  call hexout(%n1, 2:i64, 10:i64)
+  %a2: f32 = call f32of(0x40200000:i64)
+  %b2: f32 = call f32of(0x3fc00000:i64)
+  %m2: i64 = call cmp6(%a2, %b2)
+  call hexout(%m2, 2:i64, 10:i64)
+  %n2: i64 = call brall(%a2, %b2)
+  call hexout(%n2, 2:i64, 10:i64)
+  %a3: f32 = call f32of(0x40000000:i64)
+  %b3: f32 = call f32of(0x40000000:i64)
+  %m3: i64 = call cmp6(%a3, %b3)
+  call hexout(%m3, 2:i64, 10:i64)
+  %n3: i64 = call brall(%a3, %b3)
+  call hexout(%n3, 2:i64, 10:i64)
+  %a4: f32 = call f32of(0x7fc00000:i64)
+  %b4: f32 = call f32of(0x3f800000:i64)
+  %m4: i64 = call cmp6(%a4, %b4)
+  call hexout(%m4, 2:i64, 10:i64)
+  %n4: i64 = call brall(%a4, %b4)
+  call hexout(%n4, 2:i64, 10:i64)
+  %a5: f32 = call f32of(0x3f800000:i64)
+  %b5: f32 = call f32of(0x7fc00000:i64)
+  %m5: i64 = call cmp6(%a5, %b5)
+  call hexout(%m5, 2:i64, 10:i64)
+  %n5: i64 = call brall(%a5, %b5)
+  call hexout(%n5, 2:i64, 10:i64)
+  %a6: f32 = call f32of(0x80000000:i64)
+  %b6: f32 = call f32of(0x0:i64)
+  %m6: i64 = call cmp6(%a6, %b6)
+  call hexout(%m6, 2:i64, 10:i64)
+  %n6: i64 = call brall(%a6, %b6)
+  call hexout(%n6, 2:i64, 10:i64)
+  %x1: f32 = call f32of(0x3fc00000:i64)
+  %x2: f32 = call f32of(0xc0800000:i64)
+  %s1: f32 = call sel32(1:bool, %x1, %x2)
+  call p32(%s1)
+  %s2: f32 = call sel32(0:bool, %x1, %x2)
+  call p32(%s2)
+  %s3: f32 = call sel32k(1:bool, %x2)
+  call p32(%s3)
+  %s4: f32 = call sel32k(0:bool, %x2)
+  call p32(%s4)
+  %y1: f64 = call f64of(0x3ff8000000000000:i64)
+  %y2: f64 = call f64of(0x4010000000000000:i64)
+  %s5: f64 = call sel64(1:bool, %y1, %y2)
+  call p64(%s5)
+  %s6: f64 = call sel64(0:bool, %y1, %y2)
+  call p64(%s6)
+  %s7: f64 = call sel64k(1:bool, %y2)
+  call p64(%s7)
+  %s8: f64 = call sel64k(0:bool, %y2)
+  call p64(%s8)
+  %d7: f64 = call f64of(0xc004000000000000:i64)
+  call r64(%d7)
+  %d8: f64 = call f64of(0xbff8000000000000:i64)
+  call r64(%d8)
+  %d9: f64 = call f64of(0xbfe0000000000000:i64)
+  call r64(%d9)
+  %d10: f64 = call f64of(0x3fe0000000000000:i64)
+  call r64(%d10)
+  %d11: f64 = call f64of(0x3ff8000000000000:i64)
+  call r64(%d11)
+  %d12: f64 = call f64of(0x4004000000000000:i64)
+  call r64(%d12)
+  %d13: f64 = call f64of(0x8000000000000000:i64)
+  call r64(%d13)
+  %d14: f64 = call f64of(0xfff8000000000000:i64)
+  call r64(%d14)
+  %d15: f64 = call f64of(0x7e37e43c8800759c:i64)
+  call r64(%d15)
+  %d16: f64 = call f64of(0xc00d99999999999a:i64)
+  call r64(%d16)
+  %e17: f32 = call f32of(0xc0200000:i64)
+  call r32(%e17)
+  %e18: f32 = call f32of(0xbfc00000:i64)
+  call r32(%e18)
+  %e19: f32 = call f32of(0xbf000000:i64)
+  call r32(%e19)
+  %e20: f32 = call f32of(0x3f000000:i64)
+  call r32(%e20)
+  %e21: f32 = call f32of(0x3fc00000:i64)
+  call r32(%e21)
+  %e22: f32 = call f32of(0x40200000:i64)
+  call r32(%e22)
+  %e23: f32 = call f32of(0x80000000:i64)
+  call r32(%e23)
+  %e24: f32 = call f32of(0xffc00000:i64)
+  call r32(%e24)
+  %e25: f32 = call f32of(0x4b800001:i64)
+  call r32(%e25)
+  %e26: f32 = call f32of(0xc06ccccd:i64)
+  call r32(%e26)
+  %vm: ptr = alloca 64:i64
+  %vp0: ptr = ptradd.ptr %vm, 0:i64
+  store32.i64 %vp0, 0xc0200000:i64
+  %wp0: ptr = ptradd.ptr %vm, 32:i64
+  store32.i64 %wp0, 0xc0200000:i64
+  %vp1: ptr = ptradd.ptr %vm, 4:i64
+  store32.i64 %vp1, 0xbfc00000:i64
+  %wp1: ptr = ptradd.ptr %vm, 36:i64
+  store32.i64 %wp1, 0x0:i64
+  %vp2: ptr = ptradd.ptr %vm, 8:i64
+  store32.i64 %vp2, 0xbf000000:i64
+  %wp2: ptr = ptradd.ptr %vm, 40:i64
+  store32.i64 %wp2, 0xbf000000:i64
+  %vp3: ptr = ptradd.ptr %vm, 12:i64
+  store32.i64 %vp3, 0x3f000000:i64
+  %wp3: ptr = ptradd.ptr %vm, 44:i64
+  store32.i64 %wp3, 0x7fc00000:i64
+  %vp4: ptr = ptradd.ptr %vm, 16:i64
+  store32.i64 %vp4, 0x3fc00000:i64
+  %wp4: ptr = ptradd.ptr %vm, 48:i64
+  store32.i64 %wp4, 0x3fc00000:i64
+  %vp5: ptr = ptradd.ptr %vm, 20:i64
+  store32.i64 %vp5, 0x40200000:i64
+  %wp5: ptr = ptradd.ptr %vm, 52:i64
+  store32.i64 %wp5, 0x40000000:i64
+  %vp6: ptr = ptradd.ptr %vm, 24:i64
+  store32.i64 %vp6, 0x80000000:i64
+  %wp6: ptr = ptradd.ptr %vm, 56:i64
+  store32.i64 %wp6, 0x0:i64
+  %vp7: ptr = ptradd.ptr %vm, 28:i64
+  store32.i64 %vp7, 0xffc00000:i64
+  %wp7: ptr = ptradd.ptr %vm, 60:i64
+  store32.i64 %wp7, 0x7fc00000:i64
+  %vv: f32x8 = load.f32x8 %vm
+  %wq: ptr = ptradd.ptr %vm, 32:i64
+  %ww: f32x8 = load.f32x8 %wq
+  call rv(%vv, %ww)
+  call s2f(0:i64)
+  call s2f(-1:i64)
+  call s2f(16777217:i64)
+  call s2f(0x1000001000000001:i64)
+  call s2f(-9223372036854775807:i64)
+  call s2f(123456789:i64)
+  call f2s(0x3ff33333:i64)
+  call f2s(0xbff33333:i64)
+  call f2s(0x60ad78ec:i64)
+  call f2s(0x7fc00000:i64)
+  call f2s(0xdf000000:i64)
+  call f2s(0x4f000000:i64)
+  %bc: f32 = call f32of(0x123456783f800000:i64)
+  call p32(%bc)
+  %bk: i64 = bitcast.i64 1.5:f32
+  call hexout(%bk, 16:i64, 10:i64)
+  %bd: i64 = bitcast.i64 -2.0:f64
+  call hexout(%bd, 16:i64, 10:i64)
+  %bf: f32 = bitcast.f32 0x40490fdb:i64
+  call p32(%bf)
+  ret 9:i64
+}

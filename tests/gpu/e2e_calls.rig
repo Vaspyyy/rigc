@@ -149,9 +149,12 @@ fin:
 e10:
   ret 10:i64
 e11:
+  call gpu_close(%g)
   ret 11:i64
 e12:
+  call gpu_close(%g)
   ret 12:i64
 e13:
+  call gpu_close(%g)
   ret 13:i64
 }
