@@ -1096,11 +1096,13 @@ static u64 cst_opnd(u32 s, u32 e, u8 t) {
   if (ot != t) fail("type_mismatch", s, e, tname[t]);
   return b;
 }
+static u32 cst_depth;
 static void cst_resolve(Cst *c) {
   if (c->st == 2) return;
   if (c->st == 1) fail("const_cycle", c->ns, c->ns + c->nn, "const value that does not depend on itself");
+  if (++cst_depth > 4096) fail("limit_exceeded", c->ns, c->ns + c->nn, "const reference chain <= 4096 deep");
   c->st = 1;
-  if (c->nv == 1) { c->bits = cst_opnd(c->vs[0], c->ve[0], c->t); c->st = 2; return; }
+  if (c->nv == 1) { c->bits = cst_opnd(c->vs[0], c->ve[0], c->t); c->st = 2; cst_depth--; return; }
   u32 os = c->vs[0], oe = c->ve[0], d = os;
   while (d < oe && src[d] != '.') d++;
   static const char *const on[] = {"add", "sub", "mul", "shl", "div"};
@@ -1143,6 +1145,7 @@ static void cst_resolve(Cst *c) {
     c->bits = rb;
   }
   c->st = 2;
+  cst_depth--;
 }
 INL Opnd operand(void) {
   u32 s = TKS, e = TKE;
@@ -3304,7 +3307,7 @@ static void emit_vlane(Ins *x) {
   }
   if (x->sub == VL_INSERT && D->type == TI4) {
     Od B = god(x->b);
-    u8 T = D->reg >= 0 && !(B.k == OD_REG && B.r == D->reg && !(A.k == OD_REG && A.r == D->reg)) ? (u8)D->reg : tmp_vec2();
+    u8 T = D->reg >= 0 ? (u8)D->reg : tmp_vec2();
     if (B.k == OD_IMM) { u8 r = tmp_gp(); movimm(r, (u32)B.imm); B.k = OD_REG; B.r = r; }
     u8 ar = A.k == OD_REG ? A.r : (vld(T, SL(A.off), TI4), T);
     vx(1, 3, 0, 0, ar, 0x22, T, orm(B));

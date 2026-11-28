@@ -413,6 +413,8 @@ $R "$T/constcache.rig" -o "$T/constcache" --cache "$T/constcache.cache" 2>/dev/n
 sed -i 's/= 3:i64/= 5:i64/' "$T/constcache.rig"
 $R "$T/constcache.rig" -o "$T/constcache" --cache "$T/constcache.cache" 2>/dev/null; "$T/constcache"; c2=$?
 [ "$c1$c2" = 35 ] && ok consts:cache_key || bad consts:cache_key "$c1$c2"
+python3 -c "print('\\n'.join(['const C%d: i64 = add.i64 \$C%d, 1:i64' % (i, i + 1) for i in range(5000)] + ['const C5000: i64 = 0:i64', 'fn main() -> i64 {', 'entry:', '  ret 0:i64', '}']))" > "$T/constdeep.rig"
+$R "$T/constdeep.rig" -o "$T/constdeep" 2>&1 | grep -q '"err":"limit_exceeded"' && ok consts:deep_chain || bad consts:deep_chain "no limit_exceeded"
 run ret_lit 127
 run reduce_dirty4 16
 run reduce_dirty8 8
