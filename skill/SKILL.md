@@ -74,7 +74,7 @@ entry:
 - There is no comment syntax (`;` and `#` are errors). Express intent with `require` / `ensure` contracts and clear value names.
 - No `if` / `while`: blocks with params plus `br`. Loop-carried values are block params; a value used in another block must dominate it, else pass it as a block arg (`use_not_dominated`).
 - Compares return `bool`; turn it into a number with `zext.i64`. No implicit casts anywhere.
-- No i32 / u8 scalar types: `load8` / `load16` / `load32.i64` zero-extend; for signed, `shl 32` then `sar 32`.
+- `i32` exists (wrapping 32-bit int, native on the GPU: prefer it over i64 in kernels for hashes and counters); convert with `sext.i64` / `zext.i64` / `trunc.i32`. No u8 / i16 scalars: `load8` / `load16.i64` zero-extend.
 - `str "..."` adds no NUL: write `\0` yourself when a syscall wants a C string.
 - Maths: `import "std/math.rig"` for `sin_f32 cos_f32 tan_f32 asin_f32 acos_f32 atan_f32 atan2_f32 exp_f32 exp2_f32 log_f32 log2_f32 pow_f32 fract_f32 clamp_f32 mix_f32 smoothstep_f32` (f32, ~1-2 ulp, callable from CPU code and from `kernel fn`s). There is no f64 math library.
 - `alloca` is static per instruction (same address on every loop iteration), not a fresh allocation.

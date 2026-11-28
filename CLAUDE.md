@@ -87,28 +87,28 @@ rhs      = OP "." TYPE opnd "," opnd | "fma." VT opnd "," opnd "," opnd | CAST "
          | "call" NAME "(" args? ")" | "icall" opnd(ptr) "(" args? ")" | "syscall" opnd ("," opnd)*
          | "atomic_add.i64" p "," v | "atomic_cas.i64" p "," expected "," new | "atomic_load.i64" p   (all return old/current i64)
          | "global_id" 0|1|2:i64 (kernel only) | "spirv_module" (ptr to [u64 nbytes][SPIR-V words] of all kernels)
-         | "select." T opnd(bool) "," a "," b   (T = i64|ptr|bool via test+cmov; f32|f64 via mov+neg+vmovq xmm15 mask + vblendvps/vblendvpd (branchless); kernels OpSelect)
+         | "select." T opnd(bool) "," a "," b   (T = i64|i32|ptr|bool via test+cmov; f32|f64 via mov+neg+vmovq xmm15 mask + vblendvps/vblendvpd (branchless); kernels OpSelect)
          | "select." VT8 opnd(VT8 mask) "," a "," b   (VT8 = f32x8|i32x8; per lane: mask sign bit ? a : b; vblendvps dst, b, a, mask; not in kernels)
          | "fnaddr" NAME | "spawn" NAME "," opnd(stack_top ptr) "," opnd(arg ptr) "," opnd(tid_word ptr)
          | "alloca" (LITERAL:i64 | SOANAME) | "sizeof" SOANAME | "field" SOANAME "." FIELD "," opnd(ptr) | "str" "\"...\""
 term     = "ret" opnd? | "br" target | "br" opnd "," target "," target | "br.prob(" P ")" opnd "," target "," target
 target   = LABEL ("(" args ")")?
 opnd     = "%"NAME | LITERAL ":" TYPE
-TYPE     = i64 | f64 | f32 | f32x8 | u8x32 | i32x8 | ptr | bool | void        VT = f64 | f32 | f32x8
-OP       = add sub mul div rem and or xor shl shr sar (i64) | and or xor (bool) | add sub mul div min max (f64 f32 f32x8)
+TYPE     = i64 | i32 | f64 | f32 | f32x8 | u8x32 | i32x8 | ptr | bool | void        VT = f64 | f32 | f32x8
+OP       = add sub mul div rem and or xor shl shr sar (i64, i32) | and or xor (bool) | add sub mul div min max (f64 f32 f32x8)
          | add sub and or xor andn eq gt min max (u8x32) | add sub mul and or xor andn eq gt min max shl shr sar (i32x8)   (vector eq/gt -> same vector type, lanes all-ones/zero)
          | and or xor andn eq ne lt le gt ge (f32x8)   (compares -> f32x8 lane mask all-ones/zero, ordered quiet: NaN -> false, except ne = unordered: NaN -> true, vcmpps imm 0x04)
-         | eq ne lt le gt ge (i64, f64, f32; eq ne also bool, ptr) -> bool   (f64/f32: vucomisd/vucomiss; NaN -> false except ne -> true; lt/le/gt/ge fuse with br, eq/ne do not)
+         | eq ne lt le gt ge (i64, i32, f64, f32; eq ne also bool, ptr) -> bool   (integer compares are signed)   (f64/f32: vucomisd/vucomiss; NaN -> false except ne -> true; lt/le/gt/ge fuse with br, eq/ne do not)
            andn a, b = ~a & b. min/max: f32x8/f64/f32 = vminps/vmaxps/vminsd/vmaxsd/vminss/vmaxss (x86: NaN in either operand or min(+0,-0) -> b; never
            commuted), i32x8 signed vpminsd/vpmaxsd, u8x32 unsigned vpminub/vpmaxub. No min/max for i64.
            i32x8 shifts: count = i64 LITERAL (vpslld/vpsrld/vpsrad imm8, ymm source only; literal clamped to 255 as unsigned, so -1 -> 255)
            or i32x8 per-lane count (vpsllvd/vpsrlvd/vpsravd). Counts >= 32 (unsigned): shl/shr -> 0, sar -> sign fill. Non-literal i64 count -> bad_literal.
-CAST     = sitofp.f64(i64) sitofp.f32(i64) fptosi.i64(f64 | f32) zext.i64(bool) fpext.f64(f32) fptrunc.f32(f64)
+CAST     = sitofp.f64(i64 | i32) sitofp.f32(i64 | i32) fptosi.i64(f64 | f32) fptosi.i32(f32 | f64) zext.i64(bool | i32) sext.i64(i32) trunc.i32(i64: low 32 bits) fpext.f64(f32) fptrunc.f32(f64)
            (sitofp.f32 = vcvtsi2ss, one rounding to nearest even, not via f64; fptosi.i64 truncates, vcvttsd2si/vcvttss2si, NaN/out of range -> 0x8000000000000000 on the CPU, undefined on the GPU)
-           bitcast.i64(f32 | f64) bitcast.f32(i64) bitcast.f64(i64)   (bits unchanged: f32 -> low 32 bits, upper 32 zero (vmovd); f64 <-> i64 all 64 bits (vmovq); bitcast.f32 takes the low 32 bits)
+           bitcast.i64(f32 | f64) bitcast.i32(f32) bitcast.f32(i64 | i32) bitcast.f64(i64)   (bits unchanged: f32 -> low 32 bits, upper 32 zero (vmovd); f64 <-> i64 all 64 bits (vmovq); bitcast.f32 takes the low 32 bits)
            abs.{f32x8,f64,f32} (clears the sign bit, also of NaN: vpslld/vpsllq 1 then vpsrld/vpsrlq 1, no constant) ceil trunc round .{f32x8,f64,f32} (vroundps/sd/ss imm 10 / 11 / 8;
            round = nearest, ties to even: round(2.5) = 2, round(-0.5) = -0.0; GPU uses GLSL RoundEven, never GLSL Round) 
-           fptosi.i64 and bitcast.i64 are the only ops whose source type comes from the operand (the result type cannot tell f32 from f64).
+           Casts: the op word names the result type, the operand's own type picks the source variant (fptosi.i64 of an f32, zext.i64 of an i32, ...); a source not listed -> type_mismatch.
            splat.f32x8(f32) splat.u8x32(i64 low byte) splat.i32x8(i64 low 32) inttoptr.ptr(i64) ptrtoint.i64(ptr)
            movemask.i64(u8x32: bit i = top bit of byte i) popcnt.i64 tzcnt.i64 lzcnt.i64 (i64; tzcnt/lzcnt of 0 = 64)
            bswap.i64(i64: byte order reversed; reg -> `bswap r64`, a single-use `load.i64` in the same block or a spilled operand -> `movbe r64, m64` (Zen 3 has MOVBE), constant folded; not in kernels)
@@ -118,7 +118,7 @@ CAST     = sitofp.f64(i64) sitofp.f32(i64) fptosi.i64(f64 | f32) zext.i64(bool) 
            The result type in the op word picks the variant (fptosi.i32x8 vs fptosi.i64). Kernels: sqrt/floor/ceil/trunc/round/abs (and min/max) of f32/f64 only (not f32x8).
 ```
 - Values must be defined textually before use and dominate every use. `soa` may be declared anywhere. Entry block has no params. Every block ends in `br`/`ret`; no fallthrough. Max 16 block params / edge args.
-- `fma.T a, b, c` = a*b + c. `load/store.f32x8` = aligned (`vmovaps`), `loadu/storeu.f32x8` = unaligned. `load/store` of `i64 ptr bool` move 8 bytes.
+- `fma.T a, b, c` = a*b + c. `load/store.f32x8` = aligned (`vmovaps`), `loadu/storeu.f32x8` = unaligned. `load/store` of `i64 ptr bool` move 8 bytes, of `i32 f32` 4 bytes.
 - `alloca` is static per instruction (same address every loop iteration), 64B aligned, lives until fn returns. Max 1 GiB per fn; use mmap via `syscall 9` beyond that.
 - `soa NAME[CAP]`: field k is a 64B-aligned array at `field` offset = sum of previous fields' `round64(CAP*elem_size)`. `sizeof` = total bytes.
 - `load8/load32.i64` zero-extend 1/4 bytes into i64; `store8/store32.i64` write only the low 1/4 bytes (needed for u32 ring indices next to kernel-written fields). For signed i32: `shl 32` then `sar 32`.
@@ -130,7 +130,9 @@ CAST     = sitofp.f64(i64) sitofp.f32(i64) fptosi.i64(f64 | f32) zext.i64(bool) 
 - Process exit (`main` return) uses `exit_group`, killing all threads.
 - `str` = pointer to bytes after the code (read-only, no NUL added). Escapes: `\n \t \0 \\ \" \xHH` (exactly two hex digits, either case; else `bad_literal`). One line only.
 - `load16.i64` zero-extends 2 bytes (`movzx r32, WORD PTR`), `store16.i64` writes the low 2 bytes (`66 89` / `66 C7 imm16`); same address folding as load8/store8. Not in kernels (`not_in_kernel`).
-- `main() -> i64` or `main(%argc: i64, %argv: ptr, %envp: ptr) -> i64` is required (argv/envp = NULL-terminated arrays of C strings; entry stub: rdi=[rsp], rsi=rsp+8, rdx=rsi+8*argc+8). Any other signature -> `main_sig`. Its return value is the process exit code. Literals: `42:i64`, `0xff:i64`, `1.5:f64`, `1.5:f32`, `0:ptr`, `1:bool`. No vector literals (f32x8/u8x32/i32x8): use `splat`.
+- `main() -> i64` or `main(%argc: i64, %argv: ptr, %envp: ptr) -> i64` is required (argv/envp = NULL-terminated arrays of C strings; entry stub: rdi=[rsp], rsi=rsp+8, rdx=rsi+8*argc+8). Any other signature -> `main_sig`. Its return value is the process exit code. Literals: `42:i64`, `0xff:i64`, `-7:i32` / `0xffffffff:i32` (range -2^31..2^32-1, stored as the 32-bit pattern), `1.5:f64`, `1.5:f32`, `0:ptr`, `1:bool`. No vector literals (f32x8/u8x32/i32x8): use `splat`.
+- `i32`: 32-bit two's complement scalar. Arithmetic wraps; div/rem truncate (rem has the dividend's sign; INT_MIN/-1 and /0 trap on the CPU, undefined on the GPU); shift counts are masked to 5 bits on the CPU (counts >= 32 are undefined on the GPU, keep them < 32). CPU: lives in a GPR, always zero-extended (every i32 op is a 32-bit x86 op, which clears bits 63..32), so spills/moves/cmov stay 64-bit; own emitters (`bin_i32`, the `TI32` path in `cmp_flags`): 32-bit `add/sub/imul/and/or/xor`, `shl/shr/sar imm8`, BMI2 `shlx/shrx/sarx r32`, `cdq; idiv r32`, `cmp/test r32`; `sext.i64` = `movsxd`, `trunc.i32` = `mov r32, r32`, `zext.i64` = plain move; `sitofp/fptosi` use the W0 forms of `vcvtsi2ss/sd` / `vcvttss2si/sd2si` (NaN/out of range -> 0x80000000); `bitcast` = `vmovd`. No load-op or RMW fusion for i32 yet. Int ABI class (same arg/return regs as i64). Kernels: native 32-bit OpTypeInt (fast on the GPU, unlike emulated i64); push-constant params use the low 4 bytes of their 8-byte slot (`store.i32` into the `gpu_pc` slot).
+- Kernel `rem` (i64 and i32) is lowered to `a - (a / b) * b` (OpSDiv), because Vulkan leaves OpSRem undefined for negative operands.
 - Int vectors (u8x32, i32x8) live in ymm like f32x8 (same vector pool, 32B spill slots, ymm args/return, ymm12-14 across calls). `load/store` = vmovdqa (32B aligned), `loadu/storeu` = vmovdqu; register moves/spills use vmovaps/vmovups. add/sub wrap; `gt` is a signed compare (vpcmpgtb/d). splat = vmovd+vpbroadcastb/d (or broadcast from a stack slot / rip constant). movemask = vpmovmskb. i32x8 shifts exist (see OP); no u8x32 shifts, no shuffles yet.
 - Load-op fusion applies to int-vector binops too (operands swapped only for commutative ops: add mul and or xor eq, and int min/max; never for sub/gt/andn/compares/float min-max). A fused aligned load no longer faults on misalignment (same as f32x8).
   It also covers f32x8 and/or/xor/andn/min/max/compares, f64/f32 min/max and the per-lane count of variable i32x8 shifts (vpsllvd ymm, ymm, m256). Not: literal shifts, select, unary ops.
@@ -155,7 +157,7 @@ CAST     = sitofp.f64(i64) sitofp.f32(i64) fptosi.i64(f64 | f32) zext.i64(bool) 
 2. [x] Typed SSA parser + i64/f64 arithmetic, blocks, branches, calls. `fib(35)` runs native. `rigc --map`.
    - Debt: `perf_budget`, `mod` not parsed yet.
 3. [x] Pointers, slices, `soa`, `f32x8` with VEX `vmovaps`/`vfmadd231ps`. Zero legacy SSE in objdump.
-   - Debt: no i32/u32/u8 scalar types (use load8/load32 + shifts); no f64x4; no u8x32 shifts, no shuffles; no u8x32 select (vpblendvb); no constant folding of the new vector/float ops; slices = ptr + i64 by convention; soa capacity is compile-time only.
+   - Debt: no unsigned scalar types/ops (u32 compare/div; use i64), no u8/i16 scalars (use load8/load16 + shifts); no f64x4; no u8x32 shifts, no shuffles; no u8x32 select (vpblendvb); no constant folding of the new vector/float ops; slices = ptr + i64 by convention; soa capacity is compile-time only.
 4. [x] 100k-LOC synthetic generator + per-phase timings JSON in microseconds.
    - `tools/gen.py LINES SEED [hints]` simulates every fn in Python and bakes the expected hash into `main`; binary exits 0 iff compiler output matches.
 4b. [x] Speed pass: no-libc build, AVX2 lexer, strict layout, new backend (addressing modes, fusion, custom ABI, shrink-wrap), threads, `--cache`, `@inline`, `@unroll`/`@reduce`, `br.prob`, `@prefetch`, `align`.

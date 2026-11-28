@@ -151,4 +151,70 @@ def fpops():
     print('\n'.join(out))
 
 
-{'fpops': fpops, 'vecfp': vecfp, 'vecshift': vecshift, 'scalarfp': scalarfp}[sys.argv[1]]()
+def i32():
+    import struct
+    M = 0xffffffff
+    def lit(t):
+        v = int(t.split(':')[0], 0)
+        return v & M
+    def s(x): return x - 2**32 if x >> 31 else x
+    def op(o, a, b):
+        if o == 'add': return (a + b) & M
+        if o == 'sub': return (a - b) & M
+        if o == 'mul': return (a * b) & M
+        if o == 'and': return a & b
+        if o == 'or': return a | b
+        if o == 'xor': return a ^ b
+        if o == 'shl': return (a << (b & 31)) & M
+        if o == 'shr': return a >> (b & 31)
+        if o == 'sar': return (s(a) >> (b & 31)) & M
+        q = abs(s(a)) // abs(s(b))
+        if (s(a) < 0) != (s(b) < 0): q = -q
+        if o == 'div': return q & M
+        return (s(a) - q * s(b)) & M
+    V = ['0:i32','1:i32','-1:i32','0x7fffffff:i32','-2147483648:i32','0xffffffff:i32','123456789:i32','-98765:i32','31:i32','7:i32']
+    ops = ['add','sub','mul','and','or','xor','shl','shr','sar','div','rem']
+    out = []
+    p32 = lambda v: out.append('%08x' % (v & M))
+    p64 = lambda v: out.append('%016x' % (v & (2**64 - 1)))
+    for o in ops:
+        for a in V:
+            for b in V:
+                if o in ('div','rem') and (b.startswith('0:') or (a.startswith('-2147483648') and b in ('-1:i32','0xffffffff:i32'))): continue
+                if o in ('shl','shr','sar') and b not in ('0:i32','1:i32','31:i32','7:i32'): continue
+                p32(op(o, lit(a), lit(b)))
+        for a in V:
+            p32(op(o, lit(a), 5))
+            if o in ('div','rem') and a.startswith('0:'): continue
+            if o in ('shl','shr','sar') and a not in ('0:i32','1:i32','31:i32','7:i32'): continue
+            p32(op(o, (-7) & M, lit(a)))
+    import operator as O
+    for a in V:
+        for b in V:
+            x, y = s(lit(a)), s(lit(b))
+            r = [x == y, x != y, x < y, x <= y, x > y, x >= y]
+            out.append('%02x' % sum(int(v) << k for k, v in enumerate(r)))
+            out.append('%x' % int(x < y))
+    def f32b(x): return struct.unpack('<I', struct.pack('<f', x))[0]
+    def f64b(x): return struct.unpack('<Q', struct.pack('<d', x))[0]
+    for a in V:
+        x = s(lit(a))
+        out.append('%x' % int(x == 0)); out.append('%x' % int(x >= 1000))
+        p64(x); p64(lit(a)); p32(f32b(float(x))); p64(f64b(float(x))); p64(lit(a))
+    for v in [0, -1, 0x123456789abcdef0, 0xffffffff, 0x80000000, 2147483647]:
+        t = v & M; p32(t); p64(s((t + 1) & M))
+    for fb in [0x3fc00000,0xbfc00000,0x4f000000,0xcf000000,0xcf000001,0x7fc00000,0x4effffff,0x60000000]:
+        f = struct.unpack('<f', struct.pack('<I', fb))[0]
+        if f != f or not -2**31 <= math.trunc(f) < 2**31: r = 0x80000000
+        else: r = math.trunc(f) & M
+        p32(r); p32(r)
+    p32(5); p32(-6)
+    acc = ((((3 + 4) * -5 - 6) ^ 0x7f) >> 2) & M
+    for k in range(10): acc = (acc * 1103515245 + 12345) & M
+    p32(acc)
+    for x in [0x01020304, (-2) & M]:
+        p64(0x89abcdef << 32 | x); p32(0x89abcdef); p64(0xffffffff)
+    print('\n'.join(out))
+
+
+{'i32': i32, 'fpops': fpops, 'vecfp': vecfp, 'vecshift': vecshift, 'scalarfp': scalarfp}[sys.argv[1]]()

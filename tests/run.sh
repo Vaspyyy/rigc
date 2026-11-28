@@ -239,7 +239,7 @@ err effect_violation
 err effect_violation_pure effect_violation
 err unknown_effect
 
-GPU_E2E="e2e_calls e2e_vram stencil e2e_fpops e2e_math e2e_cfg"
+GPU_E2E="e2e_calls e2e_vram stencil e2e_fpops e2e_math e2e_cfg e2e_i32"
 for k in kernels e2e $GPU_E2E; do
   if $R "tests/gpu/$k.rig" -o "$T/gpu_$k" --spirv "$T/$k.spv" 2>"$T/$k.err" && [ "$(head -c 4 "$T/$k.spv" | od -An -tx1 | tr -d ' ')" = "03022307" ]; then ok "spirv:$k:magic"
   else bad "spirv:$k:magic" "$(head -3 "$T/$k.err")"; fi
@@ -266,6 +266,9 @@ if [ -f /usr/include/vulkan/vulkan.h ] && make -s build/rigvk >/dev/null 2>&1 &&
   $R tests/gpu/lifecycle.rig -o "$T/gpu_lifecycle" && timeout 30 python3 tests/gpu/lifecycle.py "$T" && ok gpu:lifecycle || bad gpu:lifecycle failed
 else echo '{"test":"gpu:e2e","skipped":"no vulkan headers/device"}'; fi
 err not_in_kernel
+err bad_literal_i32 bad_literal
+err bad_literal_i32_neg bad_literal
+err type_mismatch_i32 type_mismatch
 err not_in_kernel_call not_in_kernel
 out=$($R tests/err/not_in_kernel_call.rig -o "$T/nikc" 2>&1)
 echo "$out" | grep -q '"line":3,"expected":"kernel-legal op (fn spl is called from a kernel[^"]*","got":"splat.f32x8"' && ok err:not_in_kernel_call:names || bad err:not_in_kernel_call:names "$out"
@@ -356,6 +359,12 @@ for want in 'vpslld +ymm15,ymm15,0x21' 'vpsrad +ymm15,ymm15,0xff' 'vpsllvd +ymm1
   echo "$d" | grep -qE "$want" && ok "vecshift:regs0:op:$want" || bad "vecshift:regs0:op:$want" missing
 done
 echo "$d" | grep -qE 'vps(ll|rl|ra)d +ymm[0-9]+,(\(bad\)|YMMWORD)' && bad vecshift:regs0:imm_shift_reg_only "memory form" || ok vecshift:regs0:imm_shift_reg_only
+run i32 3 "$(python3 tools/vecref.py i32)"
+ops i32 '89 3b +\smov +DWORD PTR \[rbx\],edi' 'c7 43 04 ef cd ab 89 +\smov +DWORD PTR \[rbx\+0x4\],0x89abcdef' '8b 7b 04 +\smov +edi,DWORD PTR \[rbx\+0x4\]' \
+  '99 +\scdq' 'f7 fe +\sidiv +esi' '3b fe +\scmp +edi,esi' '81 ff e8 03 00 00 +\scmp +edi,0x3e8' '85 ff +\stest +edi,edi' '41 83 fa 0a +\scmp +r10d,0xa' \
+  '48 63 fb +\smovsxd +rdi,ebx' 'c1 f8 05 +\ssar +eax,0x5' 'c1 e8 05 +\sshr +eax,0x5' 'c1 e0 05 +\sshl +eax,0x5' 'c4 e2 4a f7 c7 +\ssarx +eax,edi,esi' \
+  'c4 e2 49 f7 c7 +\sshlx +eax,edi,esi' 'c4 e2 4b f7 c7 +\sshrx +eax,edi,esi' '6b c0 05 +\simul +eax,eax,0x5' '0f af c6 +\simul +eax,esi' \
+  'c5 e2 2a db +\svcvtsi2ss +xmm3,xmm3,ebx' 'c5 e3 2a db +\svcvtsi2sd +xmm3,xmm3,ebx' 'c5 fb 2c f8 +\svcvttsd2si +edi,xmm0' 'c4 c1 7a 2c fc +\svcvttss2si +edi,xmm12'
 run fpops 9 "$(python3 tools/vecref.py fpops)"
 ops fpops 'c5 f8 2e c1 +\svucomiss +xmm0,xmm1' 'vblendvps +xmm[0-9]+,xmm[0-9]+,xmm[0-9]+,xmm15' 'vblendvpd +xmm[0-9]+,xmm[0-9]+,xmm[0-9]+,xmm15' 'neg +r11' 'vmovq +xmm15,r11' \
   'c4 c3 19 0b c4 0a +\svroundsd +xmm0,xmm12,xmm12,0xa' 'vroundsd +xmm[0-9]+,xmm[0-9]+,xmm[0-9]+,0xb' 'vroundsd +xmm[0-9]+,xmm[0-9]+,xmm[0-9]+,0x8' \

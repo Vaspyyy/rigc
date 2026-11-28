@@ -71,11 +71,11 @@ __asm__(".text\n.globl _start\n_start:\n mov %rsp,%rdi\n and $-16,%rsp\n call ri
         " xor %edi,%edi\n mov $60,%eax\n syscall\n1: ret\n");
 long thr_spawn(void *stack_top, void (*fn)(void *), void *arg, int *tid);
 
-enum { TV, TB, TI, TF, TP, TF32, TV8, TU8, TI8, NTYPES };
-static const char *const tname[] = {"void", "bool", "i64", "f64", "ptr", "f32", "f32x8", "u8x32", "i32x8"};
+enum { TV, TB, TI, TF, TP, TF32, TV8, TU8, TI8, TI32, NTYPES };
+static const char *const tname[] = {"void", "bool", "i64", "f64", "ptr", "f32", "f32x8", "u8x32", "i32x8", "i32"};
 INL int isvec(u8 t) { return (0x1E8 >> t) & 1; }
-INL int is256(u8 t) { return t >= TV8; }
-INL int isivec(u8 t) { return t >= TU8; }
+INL int is256(u8 t) { return (0x1C0 >> t) & 1; }
+INL int isivec(u8 t) { return (0x180 >> t) & 1; }
 INL u8 vpp(u8 t) { return t == TF ? 3 : t == TF32 ? 2 : 0; }
 
 enum { RAX, RCX, RDX, RBX, RSP, RBP, RSI, RDI, R8, R9, R10, R11, R12, R13, R14, R15 };
@@ -100,7 +100,8 @@ enum { CK_CALL, CK_ADDR, CK_SPAWN };
 enum { B_ADD, B_SUB, B_MUL, B_DIV, B_REM, B_AND, B_OR, B_XOR, B_SHL, B_SHR, B_SAR, B_VEQ, B_VGT, B_MIN, B_MAX, B_ANDN, B_VLT, B_VLE, B_VGE, B_VNE };
 enum { C_EQ, C_NE, C_LT, C_LE, C_GT, C_GE };
 enum { K_SITOFP, K_FPTOSI, K_ZEXT, K_FPEXT, K_FPTRUNC, K_SPLAT, K_INTTOPTR, K_PTRTOINT, K_SPLATB, K_SPLATD, K_MOVEMASK, K_POPCNT, K_TZCNT, K_LZCNT, K_BSWAP, NCASTS,
-       K_SQRT = NCASTS, K_FLOOR, K_CVTTPS, K_CVTDQ, K_BITCAST, K_CEIL, K_TRUNC, K_ROUND, K_ABS, K_SITOFP32, K_FPTOSI32, K_BITF2I, K_BITD2I, K_BITI2F, K_BITI2D };
+       K_SQRT = NCASTS, K_FLOOR, K_CVTTPS, K_CVTDQ, K_BITCAST, K_CEIL, K_TRUNC, K_ROUND, K_ABS, K_SITOFP32, K_FPTOSI32, K_BITF2I, K_BITD2I, K_BITI2F, K_BITI2D,
+       K_SEXT, K_ZEXT32, K_TRUNC32, K_I32TOF32, K_I32TOF64, K_F32TOI32, K_F64TOI32 };
 INL int isround(u8 k) { return k == K_FLOOR || (k >= K_CEIL && k <= K_ROUND); }
 INL int isfs(u8 t) { return t == TF || t == TF32; }
 enum { KW_NONE, KW_BIN, KW_CMP, KW_CAST, KW_FMA, KW_LOAD, KW_STORE, KW_PTRADD, KW_CALL, KW_SYS, KW_ALLOCA, KW_SIZEOF, KW_FIELD, KW_STR,
@@ -618,8 +619,13 @@ static void op_init(void) {
   static const char *const ib[] = {"add", "sub", "mul", "div", "rem", "and", "or", "xor", "shl", "shr", "sar"};
   static const char *const cm[] = {"eq", "ne", "lt", "le", "gt", "ge"};
   static const char *const cs[] = {"sitofp", "fptosi", "zext", "fpext", "fptrunc", "splat", "inttoptr", "ptrtoint", "splat", "splat", "movemask", "popcnt", "tzcnt", "lzcnt", "bswap"};
-  static const u8 ft[] = {TF, TF32, TV8}, lt[] = {TB, TI, TF, TP, TF32, TV8, TU8, TI8}, iv[] = {TU8, TI8}, st[] = {TI, TP, TB, TF, TF32};
-  for (u8 i = 0; i < 11; i++) op_reg(ib[i], "i64", KW_BIN, i, TI, TI);
+  static const u8 ft[] = {TF, TF32, TV8}, lt[] = {TB, TI, TF, TP, TF32, TV8, TU8, TI8, TI32}, iv[] = {TU8, TI8}, st[] = {TI, TP, TB, TF, TF32, TI32};
+  for (u8 i = 0; i < 11; i++) { op_reg(ib[i], "i64", KW_BIN, i, TI, TI); op_reg(ib[i], "i32", KW_BIN, i, TI32, TI32); }
+  for (u8 i = 0; i < 6; i++) op_reg(cm[i], "i32", KW_CMP, i, TI32, TB);
+  op_reg("sext", "i64", KW_CAST, K_SEXT, TI32, TI);
+  op_reg("trunc", "i32", KW_CAST, K_TRUNC32, TI, TI32);
+  op_reg("fptosi", "i32", KW_CAST, K_F32TOI32, TF32, TI32);
+  op_reg("bitcast", "i32", KW_CAST, K_BITF2I, TF32, TI32);
   for (u8 i = 5; i < 8; i++) op_reg(ib[i], "bool", KW_BIN, i, TB, TB);
   for (u8 i = 0; i < 4; i++) for (int j = 0; j < 3; j++) op_reg(ib[i], tname[ft[j]], KW_BIN, i, ft[j], ft[j]);
   for (u8 i = 0; i < 6; i++) { op_reg(cm[i], "i64", KW_CMP, i, TI, TB); op_reg(cm[i], "f64", KW_CMP, i, TF, TB); op_reg(cm[i], "f32", KW_CMP, i, TF32, TB); }
@@ -667,8 +673,8 @@ static void op_init(void) {
     op_reg("select", "i32x8", KW_SEL, 0, TI8, TI8);
   }
   for (u8 i = 0; i < NCASTS; i++) op_reg(cs[i], tname[cast_to[i]], KW_CAST, i, cast_from[i], cast_to[i]);
-  for (int j = 0; j < 5; j++) op_reg("select", tname[st[j]], KW_SEL, 0, st[j], st[j]);
-  for (int j = 0; j < 8; j++) { op_reg("load", tname[lt[j]], KW_LOAD, 0, lt[j], lt[j]); op_reg("store", tname[lt[j]], KW_STORE, 0, lt[j], TV); }
+  for (int j = 0; j < 6; j++) op_reg("select", tname[st[j]], KW_SEL, 0, st[j], st[j]);
+  for (int j = 0; j < 9; j++) { op_reg("load", tname[lt[j]], KW_LOAD, 0, lt[j], lt[j]); op_reg("store", tname[lt[j]], KW_STORE, 0, lt[j], TV); }
   op_reg("load8", "i64", KW_LOAD, 2, TI, TI);
   op_reg("load32", "i64", KW_LOAD, 3, TI, TI);
   op_reg("load16", "i64", KW_LOAD, 4, TI, TI);
@@ -714,6 +720,7 @@ INL int ptype(const u8 *p, u32 n) {
   case S3('f', '3', '2') | (u64)'x' << 24 | (u64)'8' << 32: return TV8;
   case S3('u', '8', 'x') | (u64)'3' << 24 | (u64)'2' << 32: return TU8;
   case S3('i', '3', '2') | (u64)'x' << 24 | (u64)'8' << 32: return TI8;
+  case S3('i', '3', '2'): return TI32;
   }
   return -1;
 }
@@ -928,17 +935,18 @@ static __attribute__((noinline)) Opnd literal(u32 s, u32 e, u8 cm) {
   else if (n >= 7 && src[e - 6] == ':') tl = 5;
   else fail("syntax", s, e, "operand: %value or literal:type");
   int t = ptype(src + e - tl, tl);
-  if (t < 0) fail("unknown_type", e - tl, e, "i64|f64|f32|f32x8|u8x32|i32x8|ptr|bool|void");
+  if (t < 0) fail("unknown_type", e - tl, e, "i64|i32|f64|f32|f32x8|u8x32|i32x8|ptr|bool|void");
   u32 ln = n - tl - 1;
   u64 bits = 0;
   int ok = 0;
   if (ln < 64) {
     if (t == TI || t == TP) ok = pint(src + s, ln, &bits);
+    else if (t == TI32) { ok = pint(src + s, ln, &bits) && (i64)bits >= -2147483648ll && ((i64)bits < 0 || bits <= 0xFFFFFFFFull); bits &= 0xFFFFFFFFull; }
     else if (t == TB) { ok = ln == 1 && (src[s] == '0' || src[s] == '1'); bits = src[s] == '1'; }
     else if (t == TF) ok = pfloat(src + s, ln, 0, &bits);
     else if (t == TF32) ok = pfloat(src + s, ln, 1, &bits);
   }
-  if (!ok) fail("bad_literal", s, e - tl - 1, "valid i64|f64|f32|ptr|bool(0/1) literal; f32x8 via splat");
+  if (!ok) fail("bad_literal", s, e - tl - 1, "valid i64|i32(-2^31..2^32-1)|f64|f32|ptr|bool(0/1) literal; f32x8 via splat");
   return (Opnd){val_new((u8)t, VF_CONST, bits, NONE), s, e, (u8)t, cm};
 }
 INL Opnd operand(void) {
@@ -998,7 +1006,7 @@ static u32 parse_params(int fn_style, u32 *ids, u8 *pt) {
     u32 t0 = TKS, t1 = TKE;
     int cm = t1 > t0 && src[t1 - 1] == ',';
     int t = ptype(src + t0, t1 - t0 - (u32)cm);
-    if (UNLIKELY(t < 0)) fail("unknown_type", t0, t1, "i64|f64|f32|f32x8|u8x32|i32x8|ptr|bool|void");
+    if (UNLIKELY(t < 0)) fail("unknown_type", t0, t1, "i64|i32|f64|f32|f32x8|u8x32|i32x8|ptr|bool|void");
     if (UNLIKELY(t == TV)) fail("type_mismatch", s, t1, "non-void param");
     tp += 2;
     u8 vfl = 0;
@@ -1195,7 +1203,7 @@ static __attribute__((noreturn, noinline)) void op_err(u32 s, u32 e) {
   u32 d = s;
   while (d < e && src[d] != '.') d++;
   if (d == e) fail("syntax", s, e, "op.type");
-  if (ptype(src + d + 1, e - d - 1) < 0) fail("unknown_type", d + 1, e, "i64|f64|f32|f32x8|u8x32|i32x8|ptr|bool|void");
+  if (ptype(src + d + 1, e - d - 1) < 0) fail("unknown_type", d + 1, e, "i64|i32|f64|f32|f32x8|u8x32|i32x8|ptr|bool|void");
   fail("bad_op_type", s, e, "op defined for this type");
 }
 
@@ -1216,7 +1224,7 @@ static void parse_def(void) {
   tp += 2;
   u32 t0 = TKS, t1 = TKE;
   int t = ptype(src + t0, t1 - t0);
-  if (UNLIKELY(t < 0)) fail("unknown_type", t0, t1, "i64|f64|f32|f32x8|u8x32|i32x8|ptr|bool|void");
+  if (UNLIKELY(t < 0)) fail("unknown_type", t0, t1, "i64|i32|f64|f32|f32x8|u8x32|i32x8|ptr|bool|void");
   tp += 2;
   if (UNLIKELY(!tok_is('='))) fail("syntax", TKS, TKE, "=");
   tp += 2;
@@ -1252,9 +1260,14 @@ static void parse_def(void) {
     nocomma(a);
     x->op = O_CAST;
     x->sub = o->sub;
-    if (o->sub == K_FPTOSI && a.type == TF32) x->sub = K_FPTOSI32;
-    else if (o->sub == K_BITF2I && a.type == TF) x->sub = K_BITD2I;
-    else need(a, o->t);
+    u8 at = a.type;
+    if (o->sub == K_FPTOSI && at == TF32) x->sub = K_FPTOSI32;
+    else if (o->sub == K_BITF2I && at == TF && o->rt == TI) x->sub = K_BITD2I;
+    else if (o->sub == K_ZEXT && at == TI32) x->sub = K_ZEXT32;
+    else if (o->sub == K_SITOFP32 && at == TI32) x->sub = K_I32TOF32;
+    else if (o->sub == K_SITOFP && at == TI32) x->sub = K_I32TOF64;
+    else if (o->sub == K_F32TOI32 && at == TF) x->sub = K_F64TOI32;
+    else if (!(o->sub == K_BITI2F && at == TI32)) need(a, o->t);
     x->a = a.id;
     break;
   }
@@ -1859,7 +1872,7 @@ static void prep(void) {
         ep++;
         break;
       case O_BIN:
-        if (!na || x->a == x->b) break;
+        if (!na || x->a == x->b || x->t == TI32) break;
         if (!isvec(x->t) && (x->sub == B_DIV || x->sub == B_REM || x->sub > B_XOR)) break;
         if (isvec(x->t) && x->sub >= B_SHL && x->sub <= B_SAR && w->vals[x->b].type != TI8) break;
         if (fusable(x->b, ep, lep)) { do_fuse(x, x->b, 1, lep); x->b = NONE; }
@@ -1873,7 +1886,7 @@ static void prep(void) {
         else if (fusable(x->a, ep, lep)) { u32 a = x->a; x->a = x->b; do_fuse(x, a, 1, lep); x->b = NONE; }
         break;
       case O_CMP:
-        if (!na || isfs(x->t) || x->a == x->b) break;
+        if (!na || isfs(x->t) || x->t == TI32 || x->a == x->b) break;
         if (fusable(x->b, ep, lep)) { do_fuse(x, x->b, 1, lep); x->b = NONE; }
         else if (fusable(x->a, ep, lep)) { do_fuse(x, x->a, 0, lep); x->a = NONE; }
         break;
@@ -2680,6 +2693,73 @@ static void bin_div(Ins *x) {
   gdst_end(D, x->sub == B_DIV ? RAX : RDX);
 }
 
+static u32 fold32(u8 sub, u32 a, u32 b) {
+  switch (sub) {
+  case B_ADD: return a + b;
+  case B_SUB: return a - b;
+  case B_MUL: return a * b;
+  case B_AND: return a & b;
+  case B_OR: return a | b;
+  case B_XOR: return a ^ b;
+  case B_SHL: return a << (b & 31);
+  case B_SHR: return a >> (b & 31);
+  default: return (u32)((i32)a >> (b & 31));
+  }
+}
+static void gload32(u8 T, Od A) {
+  if (A.k == OD_IMM) movimm(T, (u32)A.imm);
+  else if (A.k != OD_REG || A.r != T) rx(0, 0x8B, T, orm(A));
+}
+static void alu32(u8 sub, u8 T, Od B) {
+  if (B.k == OD_IMM) {
+    i32 v = (i32)(u32)B.imm;
+    if (sub == B_MUL) { if (v == (i8)v) { rx(0, 0x6B, T, RR(T)); e8((u8)v); } else { rx(0, 0x69, T, RR(T)); e32((u32)v); } }
+    else if (v == (i8)v) { rx(0, 0x83, alu_dg[sub], RR(T)); e8((u8)v); }
+    else { rx(0, 0x81, alu_dg[sub], RR(T)); e32((u32)v); }
+  } else if (sub == B_MUL) rx(0, 0x1AF, T, orm(B));
+  else rx(0, alu_rm[sub], T, orm(B));
+}
+static void bin_i32(Ins *x) {
+  static const u8 dg[] = {[B_SHL] = 4, [B_SHR] = 5, [B_SAR] = 7}, pp[] = {[B_SHL] = 1, [B_SHR] = 3, [B_SAR] = 2};
+  Val *D = &w->vals[x->dst];
+  u8 sub = x->sub;
+  Od A = god(x->a), B = god(x->b);
+  if (A.k == OD_IMM && B.k == OD_IMM && sub != B_DIV && sub != B_REM) { u8 T = gdst(D); movimm(T, fold32(sub, (u32)A.imm, (u32)B.imm)); gdst_end(D, T); return; }
+  if (sub == B_DIV || sub == B_REM) {
+    ASSERT(!(A.k == OD_REG && (A.r == RDX)) && !(B.k == OD_REG && (B.r == RAX || B.r == RDX)), "div regs");
+    gload32(RAX, A);
+    e8(0x99);
+    if (B.k == OD_IMM) { u8 r = tmp_gp(); movimm(r, (u32)B.imm); rx(0, 0xF7, 7, RR(r)); }
+    else rx(0, 0xF7, 7, orm(B));
+    gdst_end(D, sub == B_DIV ? RAX : RDX);
+    return;
+  }
+  if (sub >= B_SHL) {
+    if (B.k == OD_IMM) {
+      u8 T = gdst(D), c = (u8)(B.imm & 31);
+      gload32(T, A);
+      if (c) { rx(0, 0xC1, dg[sub], RR(T)); e8(c); }
+      else if (A.k == OD_REG && A.r == T) rx(0, 0x8B, T, RR(T));
+      gdst_end(D, T);
+      return;
+    }
+    u8 cnt = greg(x->b), T = gdst(D);
+    if (A.k == OD_IMM) { u8 r = T != cnt ? T : tmp_gp(); movimm(r, (u32)A.imm); A.k = OD_REG; A.r = r; }
+    vx(pp[sub], 2, 0, 0, cnt, 0xF7, T, orm(A));
+    gdst_end(D, T);
+    return;
+  }
+  if (A.k == OD_IMM && sub != B_SUB) { Od t = A; A = B; B = t; }
+  u8 T = gdst(D);
+  if (B.k == OD_REG && B.r == T && !(A.k == OD_REG && A.r == T)) {
+    if (sub != B_SUB) { Od t = A; A = B; B = t; }
+    else { rx(0, 0xF7, 3, RR(T)); alu32(B_ADD, T, A); gdst_end(D, T); return; }
+  }
+  gload32(T, A);
+  alu32(sub, T, B);
+  gdst_end(D, T);
+}
+
 static void bin_vec(Ins *x) {
   static const u8 codes[] = {[B_ADD] = 0x58, [B_SUB] = 0x5C, [B_MUL] = 0x59, [B_DIV] = 0x5E, [B_AND] = 0x54, [B_OR] = 0x56, [B_XOR] = 0x57, [B_MIN] = 0x5D, [B_MAX] = 0x5F, [B_ANDN] = 0x55};
   static const u8 fpred[] = {[B_VEQ] = 0x00, [B_VLT] = 0x11, [B_VLE] = 0x12, [B_VGT] = 0x1E, [B_VGE] = 0x1D, [B_VNE] = 0x04};
@@ -2731,6 +2811,18 @@ static void emit_fma(Ins *x) {
 
 static u8 cmp_flags(Ins *c) {
   static const u8 cc[] = {4, 5, 0xC, 0xE, 0xF, 0xD}, sw[] = {4, 5, 0xF, 0xD, 0xC, 0xE};
+  if (c->t == TI32) {
+    Od A = god(c->a), B = god(c->b);
+    int swapped = 0;
+    if (A.k == OD_IMM && B.k != OD_IMM) { Od t = A; A = B; B = t; swapped = 1; }
+    if (A.k == OD_IMM) { u8 r = tmp_gp(); movimm(r, (u32)A.imm); A.k = OD_REG; A.r = r; }
+    if (B.k == OD_IMM && !(u32)B.imm && A.k == OD_REG) rx(0, 0x85, A.r, RR(A.r));
+    else if (B.k == OD_IMM) { i32 v = (i32)(u32)B.imm; if (v == (i8)v) { rx(0, 0x83, 7, orm(A)); e8((u8)v); } else { rx(0, 0x81, 7, orm(A)); e32((u32)v); } }
+    else if (A.k == OD_REG) rx(0, 0x3B, A.r, orm(B));
+    else if (B.k == OD_REG) rx(0, 0x39, B.r, orm(A));
+    else { u8 r = tmp_gp(); rx(0, 0x8B, r, orm(A)); rx(0, 0x3B, r, orm(B)); }
+    return swapped ? sw[c->sub] : cc[c->sub];
+  }
   if (isfs(c->t)) {
     int swap = c->sub == C_LT || c->sub == C_LE;
     Od A = god(swap ? c->b : c->a), B = god(swap ? c->a : c->b);
@@ -2843,6 +2935,7 @@ static void emit_ins(Ins *x, u32 next) {
   switch (x->op) {
   case O_BIN:
     if (isvec(x->t)) bin_vec(x);
+    else if (x->t == TI32) bin_i32(x);
     else if (x->sub == B_DIV || x->sub == B_REM) bin_div(x);
     else if (x->sub >= B_SHL) bin_shift(x);
     else bin_int(x);
@@ -2874,6 +2967,32 @@ static void emit_ins(Ins *x, u32 next) {
       vx(1, 1, 0, L, T, op, 2, RR(T));
       e8(1);
       vdst_end(D, T, t);
+      break;
+    }
+    case K_SEXT:
+    case K_TRUNC32: {
+      u8 T = gdst(D);
+      Od A = god(x->a);
+      if (A.k == OD_IMM) movimm(T, x->sub == K_SEXT ? (u64)(i64)(i32)(u32)A.imm : (u32)A.imm);
+      else rx(x->sub == K_SEXT, x->sub == K_SEXT ? 0x63 : 0x8B, T, orm(A));
+      gdst_end(D, T);
+      break;
+    }
+    case K_I32TOF32:
+    case K_I32TOF64: {
+      u8 T = D->reg >= 0 ? (u8)D->reg : VTMP;
+      Od A = god(x->a);
+      if (A.k == OD_IMM) { u8 r = tmp_gp(); movimm(r, (u32)A.imm); A.k = OD_REG; A.r = r; }
+      vx(0, 1, 0, 0, T, 0x57, T, RR(T));
+      vx(x->sub == K_I32TOF32 ? 2 : 3, 1, 0, 0, T, 0x2A, T, orm(A));
+      vdst_end(D, T, x->t);
+      break;
+    }
+    case K_F32TOI32:
+    case K_F64TOI32: {
+      u8 T = gdst(D);
+      vx(x->sub == K_F32TOI32 ? 2 : 3, 1, 0, 0, 0, 0x2C, T, vrm(god(x->a)));
+      gdst_end(D, T);
       break;
     }
     case K_SITOFP32: {
@@ -2940,6 +3059,7 @@ static void emit_ins(Ins *x, u32 next) {
     }
     case K_BITCAST:
     case K_ZEXT:
+    case K_ZEXT32:
     case K_INTTOPTR:
     case K_PTRTOINT: {
       Loc d = vloc(x->dst), s = vloc(x->a);
@@ -3037,7 +3157,7 @@ static void emit_ins(Ins *x, u32 next) {
     Val *D = &V[x->dst];
     Rm m = mem_of(x, x->a, x->c);
     if (x->pf) { Rm pm = m; pm.disp += (i32)x->aux2; rx(0, 0x118, x->pf, pm); }
-    if (!isvec(x->t)) { u8 T = gdst(D); if (x->nx == 1) rx(0, 0x1B6, T, m); else if (x->nx == 2) rx(0, 0x1B7, T, m); else rx(x->nx != 4, 0x8B, T, m); gdst_end(D, T); }
+    if (!isvec(x->t)) { u8 T = gdst(D); if (x->nx == 1) rx(0, 0x1B6, T, m); else if (x->nx == 2) rx(0, 0x1B7, T, m); else rx(x->nx != 4 && x->t != TI32, 0x8B, T, m); gdst_end(D, T); }
     else {
       u8 T = D->reg >= 0 ? (u8)D->reg : VTMP;
       if (x->t == TV8) vx(0, 1, 0, 1, 0, (x->fl & F_UNAL) ? 0x10 : 0x28, T, m);
@@ -3064,8 +3184,8 @@ static void emit_ins(Ins *x, u32 next) {
         if (x->nx == 2) e8(0x66);
         rx(0, 0x89, r, m);
       }
-    } else if (S->fl & VF_CONST) imm_store(m, S->bits, x->t != TF32);
-    else if (!isvec(x->t)) rx(1, 0x89, greg(x->b), m);
+    } else if (S->fl & VF_CONST) imm_store(m, S->bits, x->t != TF32 && x->t != TI32);
+    else if (!isvec(x->t)) rx(x->t != TI32, 0x89, greg(x->b), m);
     else {
       u8 r = S->reg >= 0 ? (u8)S->reg : (vld(VTMP, SL(S->off), x->t), VTMP);
       if (x->t == TV8) vx(0, 1, 0, 1, 0, (x->fl & F_UNAL) ? 0x11 : 0x29, r, m);
@@ -3541,7 +3661,7 @@ static void parse_item(u32 s, u32 e) {
   if (UNLIKELY(TKE - TKS != 2 || src[TKS] != '-' || src[TKS + 1] != '>')) fail("syntax", TKS, TKE, "->");
   tp += 2;
   int rt = ptype(src + TKS, TKE - TKS);
-  if (UNLIKELY(rt < 0)) fail("unknown_type", TKS, TKE, "i64|f64|f32|f32x8|u8x32|i32x8|ptr|bool|void");
+  if (UNLIKELY(rt < 0)) fail("unknown_type", TKS, TKE, "i64|i32|f64|f32|f32x8|u8x32|i32x8|ptr|bool|void");
   w->ret = (u8)rt;
   tp += 2;
   w->inl = w->inl_depth = 0;
@@ -4182,7 +4302,7 @@ static void sstr(int b, const u8 *str, u32 len) {
     spw(b, v);
   }
 }
-static u32 sty(u8 t) { return t == TB ? st_bool : t == TF ? st_f64 : t == TF32 ? st_f32 : st_u64; }
+static u32 sty(u8 t) { return t == TB ? st_bool : t == TF ? st_f64 : t == TF32 ? st_f32 : t == TI32 ? st_u32 : st_u64; }
 static u32 sconst_raw(u32 type, u32 lo, u32 hi, int two) {
   for (u32 i = 0; i < nsconsts; i++) if (sconsts[i].type == type && sconsts[i].lo == lo && sconsts[i].hi == hi) return sconsts[i].id;
   if (nsconsts >= (1u << 16)) die("limit_exceeded", "spirv constants");
@@ -4193,7 +4313,7 @@ static u32 sconst_raw(u32 type, u32 lo, u32 hi, int two) {
 }
 static u32 sconst(u8 t, u64 bits) {
   if (t == TB) return bits ? st_true : st_false;
-  return sconst_raw(sty(t), (u32)bits, (u32)(bits >> 32), t != TF32);
+  return sconst_raw(sty(t), (u32)bits, (u32)(bits >> 32), t != TF32 && t != TI32);
 }
 static u32 sptr(u32 *cache, u32 scl, u8 t) {
   if (cache[t]) return cache[t];
@@ -4266,7 +4386,7 @@ static int kernel_ok(const Ins *x) {
   switch (x->op) {
   case O_BIN: case O_CMP: case O_FMA: return !is256(x->t);
   case O_CAST: return (x->sub < K_SPLATB && x->sub != K_SPLAT) || ((x->sub == K_SQRT || isround(x->sub) || x->sub == K_ABS) && !is256(x->t)) || x->sub >= K_SITOFP32;
-  case O_LOAD: case O_STORE: return !(x->fl & F_UNAL) && !x->pf && ((!x->nx && (x->t == TI || x->t == TP || x->t == TF || x->t == TF32)) || (x->nx == 4 && x->t == TI) || (x->op == O_LOAD && x->nx && x->t == TI));
+  case O_LOAD: case O_STORE: return !(x->fl & F_UNAL) && !x->pf && ((!x->nx && (x->t == TI || x->t == TP || x->t == TF || x->t == TF32 || x->t == TI32)) || (x->nx == 4 && x->t == TI) || (x->op == O_LOAD && x->nx && x->t == TI));
   case O_SEL: return !is256(x->t);
   case O_PTRADD: case O_BR: case O_BRC: case O_RET: case O_GID: case O_CALL: return 1;
   default: return 0;
@@ -4600,6 +4720,9 @@ static int emit_spirv_try(u32 gi) {
       Ins *x = &ins[i];
       if ((x->op == O_LOAD || x->op == O_STORE) && (x->nx == 4 || (x->op == O_LOAD && x->nx))) {
         if (!st_psb32) { st_psb32 = sid(); sop(SB_TYPES, 32, 4); spw(SB_TYPES, st_psb32); spw(SB_TYPES, 5349); spw(SB_TYPES, st_u32); }
+      } else if ((x->op == O_LOAD || x->op == O_STORE) && x->t == TI32) {
+        if (!st_psb32) { st_psb32 = sid(); sop(SB_TYPES, 32, 4); spw(SB_TYPES, st_psb32); spw(SB_TYPES, 5349); spw(SB_TYPES, st_u32); }
+        st_psb[TI32] = st_psb32;
       } else if (x->op == O_LOAD || x->op == O_STORE) sptr(st_psb, 5349, x->t);
       u32 nu = uses_of(x, us);
       for (u32 j = 0; j < nu; j++) if (vals[us[j]].fl & VF_CONST) sconst(vals[us[j]].type, vals[us[j]].bits);
@@ -4647,6 +4770,13 @@ static int emit_spirv_try(u32 gi) {
           sop(F0, 12, 7); spw(F0, sty(x->t)); spw(F0, d); spw(F0, st_glsl); spw(F0, x->sub == B_MIN ? 37 : 40); spw(F0, VOP(x->a)); spw(F0, VOP(x->b));
           break;
         }
+        if (x->sub == B_REM && !isvec(x->t)) {
+          u32 q = sid(), m = sid();
+          sop(F0, 135, 5); spw(F0, sty(x->t)); spw(F0, q); spw(F0, VOP(x->a)); spw(F0, VOP(x->b));
+          sop(F0, 132, 5); spw(F0, sty(x->t)); spw(F0, m); spw(F0, q); spw(F0, VOP(x->b));
+          sop(F0, 130, 5); spw(F0, sty(x->t)); spw(F0, d); spw(F0, VOP(x->a)); spw(F0, m);
+          break;
+        }
         u32 op = x->t == TB ? bop[x->sub] : isvec(x->t) ? fop[x->sub] : iop[x->sub];
         sop(F0, op, 5); spw(F0, sty(x->t)); spw(F0, d); spw(F0, VOP(x->a)); spw(F0, VOP(x->b));
         if (isvec(x->t)) { sop(SB_DEC, 71, 3); spw(SB_DEC, d); spw(SB_DEC, 42); }
@@ -4665,13 +4795,21 @@ static int emit_spirv_try(u32 gi) {
           sop(F0, 12, 6); spw(F0, sty(x->t)); spw(F0, d); spw(F0, st_glsl); spw(F0, gl); spw(F0, VOP(x->a));
           break;
         }
+        if ((x->sub == K_BITF2I && x->t == TI32) || (x->sub == K_BITI2F && vals[x->a].type == TI32)) {
+          sop(F0, 124, 4); spw(F0, sty(x->t)); spw(F0, d); spw(F0, VOP(x->a));
+          break;
+        }
+        if (x->sub == K_SEXT || x->sub == K_ZEXT32 || x->sub == K_TRUNC32) {
+          sop(F0, x->sub == K_SEXT ? 114 : 113, 4); spw(F0, sty(x->t)); spw(F0, d); spw(F0, VOP(x->a));
+          break;
+        }
         if (x->sub == K_BITF2I || x->sub == K_BITI2F) {
           u32 t32 = sid(), f2i = x->sub == K_BITF2I;
           sop(F0, f2i ? 124 : 113, 4); spw(F0, st_u32); spw(F0, t32); spw(F0, VOP(x->a));
           sop(F0, f2i ? 113 : 124, 4); spw(F0, sty(x->t)); spw(F0, d); spw(F0, t32);
           break;
         }
-        sop(F0, x->sub == K_SITOFP || x->sub == K_SITOFP32 ? 111 : x->sub == K_FPTOSI || x->sub == K_FPTOSI32 ? 110 : x->sub == K_FPEXT || x->sub == K_FPTRUNC ? 115 : x->sub == K_BITD2I || x->sub == K_BITI2D ? 124 : 83, 4);
+        sop(F0, x->sub == K_SITOFP || x->sub == K_SITOFP32 || x->sub == K_I32TOF32 || x->sub == K_I32TOF64 ? 111 : x->sub == K_FPTOSI || x->sub == K_FPTOSI32 || x->sub == K_F32TOI32 || x->sub == K_F64TOI32 ? 110 : x->sub == K_FPEXT || x->sub == K_FPTRUNC ? 115 : x->sub == K_BITD2I || x->sub == K_BITI2D ? 124 : 83, 4);
         spw(F0, sty(x->t)); spw(F0, d); spw(F0, VOP(x->a));
         break;
       case O_FMA:
@@ -4708,7 +4846,7 @@ static int emit_spirv_try(u32 gi) {
           break;
         }
         sop(F0, 120, 4); spw(F0, st_psb[x->t]); spw(F0, pid); spw(F0, VOP(x->a));
-        u32 al = x->t == TF32 ? 4 : 8;
+        u32 al = x->t == TF32 || x->t == TI32 ? 4 : 8;
         if (x->op == O_LOAD) { sop(F0, 61, 6); spw(F0, sty(x->t)); spw(F0, d); spw(F0, pid); spw(F0, 2); spw(F0, al); }
         else { sop(F0, 62, 5); spw(F0, pid); spw(F0, VOP(x->b)); spw(F0, 2); spw(F0, al); }
         break;
