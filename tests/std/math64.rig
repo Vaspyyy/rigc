@@ -110,10 +110,102 @@ r12:
   %x12: f64 = select.f64 %odd, %n12, %m12
   ret %x12
 r14:
+  %e14: bool = le.i64 %id, 15:i64
+  br %e14, r14b, c16
+r14b:
   %ia: i64 = add.i64 %i, 1:i64
   %fi: f64 = sitofp.f64 %ia
   %x14: f64 = mul.f64 %fi, 1.5707963267948966:f64
   ret %x14
+c16:
+  %e16: bool = eq.i64 %id, 16:i64
+  br %e16, r16, c17
+r16:
+  %x16: f64 = call lerp(%u, -20.0:f64, 20.0:f64)
+  ret %x16
+c17:
+  %e17: bool = eq.i64 %id, 17:i64
+  br %e17, r17, c18
+r17:
+  %x17: f64 = call lerp(%u, -0.7:f64, 0.7:f64)
+  ret %x17
+c18:
+  %e18: bool = eq.i64 %id, 18:i64
+  br %e18, r18, c19
+r18:
+  %l18: f64 = call lerp(%u, -4.605170185988091:f64, 4.605170185988091:f64)
+  %x18: f64 = call exp_f64(%l18)
+  ret %x18
+c19:
+  %e19: bool = eq.i64 %id, 19:i64
+  br %e19, r19, c20
+r19:
+  %x19: f64 = call lerp(%u, 0.999:f64, 1.001:f64)
+  ret %x19
+c20:
+  %e20: bool = eq.i64 %id, 20:i64
+  br %e20, r20, c21
+r20:
+  %x20: f64 = call lerp(%u, 0.5:f64, 2.0:f64)
+  ret %x20
+c21:
+  %e21: bool = eq.i64 %id, 21:i64
+  br %e21, r21, c22
+r21:
+  %x21: f64 = call lerp(%u, -10.0:f64, -0.1:f64)
+  ret %x21
+c22:
+  %e22: bool = eq.i64 %id, 22:i64
+  br %e22, r22, c23
+r22:
+  %x22: f64 = call lerp(%u, -0.5:f64, 1.0:f64)
+  ret %x22
+c23:
+  %e23: bool = eq.i64 %id, 23:i64
+  br %e23, r23, c24
+r23:
+  %x23: f64 = call lerp(%u, -1.0e-8:f64, 1.0e-8:f64)
+  ret %x23
+c24:
+  %e24: bool = eq.i64 %id, 24:i64
+  br %e24, r24, r25
+r24:
+  %x24: f64 = call lerp(%u, -10.0:f64, 10.0:f64)
+  ret %x24
+r25:
+  %l25: f64 = call lerp(%u, -23.025850929940457:f64, 690.7755278982137:f64)
+  %m25: f64 = call exp_f64(%l25)
+  %sg25: i64 = and.i64 %i, 1:i64
+  %odd25: bool = ne.i64 %sg25, 0:i64
+  %n25: f64 = mul.f64 %m25, -1.0:f64
+  %x25: f64 = select.f64 %odd25, %n25, %m25
+  ret %x25
+}
+
+fn sweep_y(%id: i64, %i: i64) -> f64 {
+entry:
+  %u: f64 = call weyl(%i, 1:i64)
+  %e19: bool = eq.i64 %id, 19:i64
+  br %e19, r19, c20
+r19:
+  %y19: f64 = call lerp(%u, -500000.0:f64, 500000.0:f64)
+  ret %y19
+c20:
+  %e20: bool = eq.i64 %id, 20:i64
+  br %e20, r20, c21
+r20:
+  %y20: f64 = call lerp(%u, -1100.0:f64, 1100.0:f64)
+  ret %y20
+c21:
+  %e21: bool = eq.i64 %id, 21:i64
+  br %e21, r21, rd
+r21:
+  %y21a: f64 = call lerp(%u, -40.0:f64, 40.0:f64)
+  %y21: f64 = round.f64 %y21a
+  ret %y21
+rd:
+  %yd: f64 = call lerp(%u, -10.0:f64, 10.0:f64)
+  ret %yd
 }
 
 fn m64(%id: i64, %x: f64, %y: f64) -> f64 {
@@ -161,6 +253,34 @@ dlog:
   %r6: f64 = call log_f64(%x)
   ret %r6
 s9:
+  %th: bool = ge.i64 %k, 16:i64
+  %th2: bool = le.i64 %k, 17:i64
+  %tt: bool = and.bool %th, %th2
+  br %tt, dtanh, s18
+dtanh:
+  %r16: f64 = call tanh_f64(%x)
+  ret %r16
+s18:
+  %l1p: bool = ge.i64 %k, 22:i64
+  %l1q: bool = le.i64 %k, 23:i64
+  %l1: bool = and.bool %l1p, %l1q
+  br %l1, dl1p, s24
+dl1p:
+  %r22: f64 = call log1p_f64(%x)
+  ret %r22
+s24:
+  %ash: bool = ge.i64 %k, 24:i64
+  br %ash, dasinh, s18b
+dasinh:
+  %r24: f64 = call asinh_f64(%x)
+  ret %r24
+s18b:
+  %pw: bool = ge.i64 %k, 18:i64
+  br %pw, dpow, s10
+dpow:
+  %r18: f64 = call pow_f64(%x, %y)
+  ret %r18
+s10:
   %at2: bool = eq.i64 %k, 11:i64
   br %at2, datan2, datan
 datan:
@@ -194,17 +314,43 @@ entry:
   ret
 }
 
+fn sc_check(%k: i64, %o: ptr) -> i64 {
+entry:
+  br l(0:i64, 0:i64)
+l(%i: i64, %bad: i64):
+  %x: f64 = call sweep_x(%k, %i)
+  call sincos_f64(%x, %o)
+  %s: f64 = load.f64 %o
+  %o8: ptr = ptradd.ptr %o, 8:i64
+  %c: f64 = load.f64 %o8
+  %s0: f64 = call sin_f64(%x)
+  %c0: f64 = call cos_f64(%x)
+  %sb: i64 = bitcast.i64 %s
+  %s0b: i64 = bitcast.i64 %s0
+  %cb: i64 = bitcast.i64 %c
+  %c0b: i64 = bitcast.i64 %c0
+  %ds: bool = ne.i64 %sb, %s0b
+  %dc: bool = ne.i64 %cb, %c0b
+  %d: bool = or.bool %ds, %dc
+  %di: i64 = zext.i64 %d
+  %bad2: i64 = add.i64 %bad, %di
+  %i2: i64 = add.i64 %i, 1:i64
+  %m: bool = lt.i64 %i2, 4096:i64
+  br %m, l(%i2, %bad2), out(%bad2)
+out(%r: i64):
+  ret %r
+}
+
 fn main() -> i64 {
 entry:
   %w: ptr = call w_new(1:i64, 1048576:i64)
   br outer(0:i64)
 outer(%id: i64):
-  %more: bool = lt.i64 %id, 16:i64
+  %more: bool = lt.i64 %id, 26:i64
   br %more, inner(%id, 0:i64), specials
 inner(%k: i64, %i: i64):
   %x: f64 = call sweep_x(%k, %i)
-  %u: f64 = call weyl(%i, 1:i64)
-  %y: f64 = call lerp(%u, -10.0:f64, 10.0:f64)
+  %y: f64 = call sweep_y(%k, %i)
   %r: f64 = call m64(%k, %x, %y)
   call line(%w, %k, %x, %y, %r)
   %i2: i64 = add.i64 %i, 1:i64
@@ -278,6 +424,80 @@ specials:
   call special(%w, 11:i64, nan:f64, nan:f64)
   call special(%w, 11:i64, 1.0e-300:f64, 1.0e300:f64)
   call special(%w, 11:i64, 1.0e300:f64, -1.0e-300:f64)
+  call special(%w, 16:i64, 0.0:f64, 0.0:f64)
+  call special(%w, 16:i64, -0.0:f64, 0.0:f64)
+  call special(%w, 16:i64, inf:f64, 0.0:f64)
+  call special(%w, 16:i64, nan:f64, 0.0:f64)
+  call special(%w, 16:i64, 22.0:f64, 0.0:f64)
+  call special(%w, 16:i64, -22.0:f64, 0.0:f64)
+  call special(%w, 16:i64, 1.0e-300:f64, 0.0:f64)
+  call special(%w, 16:i64, 710.0:f64, 0.0:f64)
+  call special(%w, 16:i64, -inf:f64, 0.0:f64)
+  call special(%w, 18:i64, 1.0:f64, nan:f64)
+  call special(%w, 18:i64, nan:f64, 0.0:f64)
+  call special(%w, 18:i64, nan:f64, -0.0:f64)
+  call special(%w, 18:i64, nan:f64, 1.0:f64)
+  call special(%w, 18:i64, 2.0:f64, nan:f64)
+  call special(%w, 18:i64, 0.0:f64, 3.0:f64)
+  call special(%w, 18:i64, -0.0:f64, 3.0:f64)
+  call special(%w, 18:i64, -0.0:f64, 2.0:f64)
+  call special(%w, 18:i64, 0.0:f64, -3.0:f64)
+  call special(%w, 18:i64, -0.0:f64, -3.0:f64)
+  call special(%w, 18:i64, -0.0:f64, -2.0:f64)
+  call special(%w, 18:i64, 0.0:f64, -inf:f64)
+  call special(%w, 18:i64, -1.0:f64, inf:f64)
+  call special(%w, 18:i64, -1.0:f64, -inf:f64)
+  call special(%w, 18:i64, 0.5:f64, inf:f64)
+  call special(%w, 18:i64, 0.5:f64, -inf:f64)
+  call special(%w, 18:i64, 2.0:f64, inf:f64)
+  call special(%w, 18:i64, 2.0:f64, -inf:f64)
+  call special(%w, 18:i64, inf:f64, -1.0:f64)
+  call special(%w, 18:i64, inf:f64, 2.0:f64)
+  call special(%w, 18:i64, -inf:f64, 3.0:f64)
+  call special(%w, 18:i64, -inf:f64, 2.0:f64)
+  call special(%w, 18:i64, -inf:f64, -3.0:f64)
+  call special(%w, 18:i64, -inf:f64, -2.0:f64)
+  call special(%w, 18:i64, -2.0:f64, 0.5:f64)
+  call special(%w, 18:i64, -2.0:f64, 3.0:f64)
+  call special(%w, 18:i64, -2.0:f64, -3.0:f64)
+  call special(%w, 18:i64, 2.0:f64, 10.0:f64)
+  call special(%w, 18:i64, 10.0:f64, 308.0:f64)
+  call special(%w, 18:i64, 10.0:f64, 309.0:f64)
+  call special(%w, 18:i64, 10.0:f64, -323.0:f64)
+  call special(%w, 18:i64, 10.0:f64, -400.0:f64)
+  call special(%w, 18:i64, 2.0:f64, -1074.0:f64)
+  call special(%w, 18:i64, 2.0:f64, 1023.0:f64)
+  call special(%w, 18:i64, 2.0:f64, 1024.0:f64)
+  call special(%w, 18:i64, -8.0:f64, 0.3333333333333333:f64)
+  call special(%w, 18:i64, 4.0:f64, 0.5:f64)
+  call special(%w, 18:i64, 1.0000000000000002:f64, 4503599627370496.0:f64)
+  call special(%w, 18:i64, 9007199254740991.0:f64, 1.0:f64)
+  call special(%w, 18:i64, -1.0:f64, 9007199254740993.0:f64)
+  call special(%w, 22:i64, -1.0:f64, 0.0:f64)
+  call special(%w, 22:i64, -2.0:f64, 0.0:f64)
+  call special(%w, 22:i64, inf:f64, 0.0:f64)
+  call special(%w, 22:i64, -0.0:f64, 0.0:f64)
+  call special(%w, 22:i64, 0.0:f64, 0.0:f64)
+  call special(%w, 22:i64, nan:f64, 0.0:f64)
+  call special(%w, 22:i64, -inf:f64, 0.0:f64)
+  call special(%w, 22:i64, 1.0e-300:f64, 0.0:f64)
+  call special(%w, 24:i64, 0.0:f64, 0.0:f64)
+  call special(%w, 24:i64, -0.0:f64, 0.0:f64)
+  call special(%w, 24:i64, inf:f64, 0.0:f64)
+  call special(%w, 24:i64, -inf:f64, 0.0:f64)
+  call special(%w, 24:i64, nan:f64, 0.0:f64)
+  call special(%w, 24:i64, 1.0e-300:f64, 0.0:f64)
+  call special(%w, 24:i64, 1.0e300:f64, 0.0:f64)
+  %sco: ptr = alloca 16:i64
+  %b0: i64 = call sc_check(0:i64, %sco)
+  %b2: i64 = call sc_check(2:i64, %sco)
+  %b12: i64 = call sc_check(12:i64, %sco)
+  %b14: i64 = call sc_check(14:i64, %sco)
+  %bb0: i64 = add.i64 %b0, %b2
+  %bb1: i64 = add.i64 %b12, %b14
+  %bb: i64 = add.i64 %bb0, %bb1
+  %sz: f64 = sitofp.f64 %bb
+  call line(%w, 99:i64, 0.0:f64, 0.0:f64, %sz)
   %f: i64 = call w_flush(%w)
   ret 0:i64
 }
