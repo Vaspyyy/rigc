@@ -86,5 +86,21 @@ std env ""
 std shm ""
 std thread "$(python3 -c 'import os; print(len(os.sched_getaffinity(0)))')"
 std sort ""
+std math_special "$(cat tests/std/math_special.want)"
+for cfg in base r0 t3; do
+  case $cfg in base) flags="" ;; r0) flags="--regs 0" ;; t3) flags="--threads 3 --chunk 1" ;; esac
+  if $R tests/std/math.rig -o "$T/std_math_$cfg" $flags 2>"$T/std_math.err"; then
+    "$T/std_math_$cfg" > "$T/std_math_$cfg.out"; c=$?
+    [ "$c" = 0 ] && ok "std:math:$cfg:exit" || bad "std:math:$cfg:exit" "$c"
+  else bad "std:math:$cfg:compile" "$(cat "$T/std_math.err")"; fi
+done
+cmp -s "$T/std_math_base.out" "$T/std_math_r0.out" && cmp -s "$T/std_math_base.out" "$T/std_math_t3.out" && ok std:math:same_bits_all_cfgs || bad std:math:same_bits_all_cfgs differs
+python3 tools/mathref.py < "$T/std_math_base.out" > "$T/std_math.json" && ok std:math:ulp_bounds || bad std:math:ulp_bounds "$(grep '"ok":false' "$T/std_math.json")"
+cat "$T/std_math.json"
+d=$(dis "$T/std_math_base")
+for want in 'vfmadd(132|213|231)ss +xmm' 'vroundss +xmm[0-9]+,xmm[0-9]+,xmm[0-9]+,0x8' 'vucomiss +xmm' 'vblendvps +xmm' 'vsqrtss +xmm' 'vdivss +xmm' 'vcvttss2si +r'; do
+  echo "$d" | grep -qE "$want" && ok "std:math:op:$want" || bad "std:math:op:$want" missing
+done
+echo "$d" | grep -qE '\s((add|sub|mul|div|min|max|sqrt)(sd|ss|ps)|round(ss|sd|ps)|ucomiss|blendvps|cvtsi2ss|cvttss2si|movd|movq)\s' && bad std:math:no_legacy_sse "legacy SSE found" || ok std:math:no_legacy_sse
 
 exit $fail

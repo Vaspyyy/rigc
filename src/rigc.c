@@ -4554,6 +4554,7 @@ static void emit_spirv_fn(u32 gi) {
         }
         u32 op = x->t == TB ? bop[x->sub] : isvec(x->t) ? fop[x->sub] : iop[x->sub];
         sop(F0, op, 5); spw(F0, sty(x->t)); spw(F0, d); spw(F0, VOP(x->a)); spw(F0, VOP(x->b));
+        if (isvec(x->t)) { sop(SB_DEC, 71, 3); spw(SB_DEC, d); spw(SB_DEC, 42); }
         break;
       }
       case O_CMP: {

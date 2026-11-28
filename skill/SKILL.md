@@ -76,6 +76,7 @@ entry:
 - Compares return `bool`; turn it into a number with `zext.i64`. No implicit casts anywhere.
 - No i32 / u8 scalar types: `load8` / `load16` / `load32.i64` zero-extend; for signed, `shl 32` then `sar 32`.
 - `str "..."` adds no NUL: write `\0` yourself when a syscall wants a C string.
+- Maths: `import "std/math.rig"` for `sin_f32 cos_f32 tan_f32 asin_f32 acos_f32 atan_f32 atan2_f32 exp_f32 exp2_f32 log_f32 log2_f32 pow_f32 fract_f32 clamp_f32 mix_f32 smoothstep_f32` (f32, ~1-2 ulp, callable from CPU code and from `kernel fn`s). There is no f64 math library.
 - `alloca` is static per instruction (same address on every loop iteration), not a fresh allocation.
 - `load` / `store.f32x8` (and int vectors) need 32B alignment; use `loadu` / `storeu` otherwise. No vector literals: use `splat`.
 - Limits: 6 int/ptr args, 8 float/vector args, 16 block params / edge args.

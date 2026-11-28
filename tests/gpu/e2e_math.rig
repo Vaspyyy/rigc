@@ -1,0 +1,150 @@
+import "std/gpu.rig"
+import "std/fmt.rig"
+import "../std/lib/mathsweep.rig"
+
+kernel fn mathk(%xs: ptr, %ys: ptr, %out: ptr, %n: i64) -> void
+  workgroup [64, 1, 1]
+{
+entry:
+  %i: i64 = global_id 0:i64
+  %in: bool = lt.i64 %i, %n
+  br %in, body, done
+body:
+  %id: i64 = shr.i64 %i, 12:i64
+  %o: i64 = mul.i64 %i, 4:i64
+  %px: ptr = ptradd.ptr %xs, %o
+  %py: ptr = ptradd.ptr %ys, %o
+  %x: f32 = load.f32 %px
+  %y: f32 = load.f32 %py
+  %r: f32 = call mathf(%id, %x, %y)
+  %po: ptr = ptradd.ptr %out, %o
+  store.f32 %po, %r
+  br done
+done:
+  ret
+}
+
+fn ord32(%b: i64) -> i64 {
+entry:
+  %s: i64 = shr.i64 %b, 31:i64
+  %m: i64 = and.i64 %b, 2147483647:i64
+  %neg: i64 = sub.i64 0:i64, %m
+  %isneg: bool = eq.i64 %s, 1:i64
+  %r: i64 = select.i64 %isneg, %neg, %b
+  ret %r
+}
+
+fn udist(%a: f32, %b: f32) -> i64 {
+entry:
+  %an: bool = ne.f32 %a, %a
+  %bn: bool = ne.f32 %b, %b
+  %both: bool = and.bool %an, %bn
+  %ab: i64 = bitcast.i64 %a
+  %bb: i64 = bitcast.i64 %b
+  %oa: i64 = call ord32(%ab)
+  %ob: i64 = call ord32(%bb)
+  %d: i64 = sub.i64 %oa, %ob
+  %nd: i64 = sub.i64 0:i64, %d
+  %neg: bool = lt.i64 %d, 0:i64
+  %ad: i64 = select.i64 %neg, %nd, %d
+  %r: i64 = select.i64 %both, 0:i64, %ad
+  ret %r
+}
+
+fn main() -> i64 {
+entry:
+  %helper: ptr = str "build/rigvk\0"
+  %g: ptr = call gpu_open(%helper, 4194304:i64, 0:i64)
+  %null: bool = eq.ptr %g, 0:ptr
+  br %null, e10, loaded
+loaded:
+  %mod: ptr = spirv_module
+  %lr: i64 = call gpu_load(%g, %mod)
+  %heap: ptr = call gpu_heap(%g)
+  %nid: i64 = call sweep_n()
+  %n: i64 = shl.i64 %nid, 12:i64
+  %bytes: i64 = mul.i64 %n, 4:i64
+  %ys: ptr = ptradd.ptr %heap, %bytes
+  %out: ptr = ptradd.ptr %ys, %bytes
+  br fill(0:i64)
+fill(%i: i64):
+  %id: i64 = shr.i64 %i, 12:i64
+  %k: i64 = and.i64 %i, 4095:i64
+  %x: f32 = call sweep_x(%id, %k, 4096:i64)
+  %y: f32 = call sweep_y(%id, %k, 4096:i64)
+  %o: i64 = mul.i64 %i, 4:i64
+  %px: ptr = ptradd.ptr %heap, %o
+  %py: ptr = ptradd.ptr %ys, %o
+  store.f32 %px, %x
+  store.f32 %py, %y
+  %i2: i64 = add.i64 %i, 1:i64
+  %fm: bool = lt.i64 %i2, %n
+  br %fm, fill(%i2), go
+go:
+  %pc: ptr = call gpu_pc(%g)
+  %dx: ptr = call gpu_addr(%g, %heap)
+  %dy: ptr = call gpu_addr(%g, %ys)
+  %do: ptr = call gpu_addr(%g, %out)
+  store.ptr %pc, %dx
+  %pc1: ptr = ptradd.ptr %pc, 8:i64
+  store.ptr %pc1, %dy
+  %pc2: ptr = ptradd.ptr %pc, 16:i64
+  store.ptr %pc2, %do
+  %pc3: ptr = ptradd.ptr %pc, 24:i64
+  store.i64 %pc3, %n
+  %groups: i64 = shr.i64 %n, 6:i64
+  %name: ptr = str "mathk\0"
+  %st: i64 = call gpu_dispatch(%g, %name, %groups, 1:i64, 1:i64)
+  %stok: bool = eq.i64 %st, 0:i64
+  br %stok, report, e11
+report:
+  %w: ptr = call w_new(2:i64, 65536:i64)
+  %hd: ptr = str "{\"gpu_math_max_ulp_vs_cpu\":["
+  call w_bytes(%w, %hd, 28:i64)
+  br per(0:i64, 0:i64)
+per(%fid: i64, %worst: i64):
+  %pm: bool = lt.i64 %fid, %nid
+  br %pm, scan(%fid, 0:i64, 0:i64, %worst), fin(%worst)
+scan(%sid: i64, %j: i64, %mx: i64, %wst: i64):
+  %base: i64 = shl.i64 %sid, 12:i64
+  %ix: i64 = add.i64 %base, %j
+  %oo: i64 = mul.i64 %ix, 4:i64
+  %qx: ptr = ptradd.ptr %heap, %oo
+  %qy: ptr = ptradd.ptr %ys, %oo
+  %qo: ptr = ptradd.ptr %out, %oo
+  %cx: f32 = load.f32 %qx
+  %cy: f32 = load.f32 %qy
+  %gr: f32 = load.f32 %qo
+  %cr: f32 = call mathf(%sid, %cx, %cy)
+  %du: i64 = call udist(%gr, %cr)
+  %gtm: bool = gt.i64 %du, %mx
+  %mx2: i64 = select.i64 %gtm, %du, %mx
+  %j2: i64 = add.i64 %j, 1:i64
+  %jm: bool = lt.i64 %j2, 4096:i64
+  br %jm, scan(%sid, %j2, %mx2, %wst), emit(%sid, %mx2, %wst)
+emit(%eid: i64, %emx: i64, %ew: i64):
+  %first: bool = eq.i64 %eid, 0:i64
+  %sep: i64 = select.i64 %first, 32:i64, 44:i64
+  call w_char(%w, %sep)
+  call w_i64(%w, %emx)
+  %gtw: bool = gt.i64 %emx, %ew
+  %nw: i64 = select.i64 %gtw, %emx, %ew
+  %eid2: i64 = add.i64 %eid, 1:i64
+  br per(%eid2, %nw)
+fin(%fw: i64):
+  %tl: ptr = str "]}\n"
+  call w_bytes(%w, %tl, 3:i64)
+  %fl: i64 = call w_flush(%w)
+  call gpu_close(%g)
+  %okw: bool = le.i64 %fw, 4:i64
+  br %okw, good, e12
+good:
+  ret 0:i64
+e10:
+  ret 10:i64
+e11:
+  call gpu_close(%g)
+  ret 11:i64
+e12:
+  ret 12:i64
+}

@@ -1,0 +1,34 @@
+import "std/fmt.rig"
+import "lib/mathsweep.rig"
+
+fn main() -> i64 {
+entry:
+  %w: ptr = call w_new(1:i64, 1048576:i64)
+  %nid: i64 = call sweep_n()
+  br outer(0:i64)
+outer(%id: i64):
+  %more: bool = lt.i64 %id, %nid
+  br %more, inner(%id, 0:i64), fin
+inner(%k: i64, %i: i64):
+  %x: f32 = call sweep_x(%k, %i, 4096:i64)
+  %y: f32 = call sweep_y(%k, %i, 4096:i64)
+  %r: f32 = call mathf(%k, %x, %y)
+  call w_i64(%w, %k)
+  call w_char(%w, 32:i64)
+  %xb: i64 = bitcast.i64 %x
+  call w_u64_hex(%w, %xb)
+  call w_char(%w, 32:i64)
+  %yb: i64 = bitcast.i64 %y
+  call w_u64_hex(%w, %yb)
+  call w_char(%w, 32:i64)
+  %rb: i64 = bitcast.i64 %r
+  call w_u64_hex(%w, %rb)
+  call w_char(%w, 10:i64)
+  %i2: i64 = add.i64 %i, 1:i64
+  %im: bool = lt.i64 %i2, 4096:i64
+  %k2: i64 = add.i64 %k, 1:i64
+  br %im, inner(%k, %i2), outer(%k2)
+fin:
+  %f: i64 = call w_flush(%w)
+  ret 0:i64
+}

@@ -1,0 +1,211 @@
+import "std/math.rig"
+
+fn sweep_n() -> i64 {
+entry:
+  ret 24:i64
+}
+
+fn sweep_x(%id: i64, %i: i64, %n: i64) -> f32 {
+entry:
+  %fi: f32 = sitofp.f32 %i
+  %nm: i64 = sub.i64 %n, 1:i64
+  %fn: f32 = sitofp.f32 %nm
+  %u: f32 = div.f32 %fi, %fn
+  %r0: f32 = bitcast.f32 0:i64
+  %d0: f32 = sub.f32 200.0:f32, -200.0:f32
+  %x0: f32 = fma.f32 %u, %d0, -200.0:f32
+  %c0: bool = eq.i64 %id, 0:i64
+  %s0: f32 = select.f32 %c0, %x0, %r0
+  %d1: f32 = sub.f32 200.0:f32, -200.0:f32
+  %x1: f32 = fma.f32 %u, %d1, -200.0:f32
+  %c1: bool = eq.i64 %id, 1:i64
+  %s1: f32 = select.f32 %c1, %x1, %s0
+  %d2: f32 = sub.f32 1.5:f32, -1.5:f32
+  %x2: f32 = fma.f32 %u, %d2, -1.5:f32
+  %c2: bool = eq.i64 %id, 2:i64
+  %s2: f32 = select.f32 %c2, %x2, %s1
+  %d3: f32 = sub.f32 1.0:f32, -1.0:f32
+  %x3: f32 = fma.f32 %u, %d3, -1.0:f32
+  %c3: bool = eq.i64 %id, 3:i64
+  %s3: f32 = select.f32 %c3, %x3, %s2
+  %d4: f32 = sub.f32 1.0:f32, -1.0:f32
+  %x4: f32 = fma.f32 %u, %d4, -1.0:f32
+  %c4: bool = eq.i64 %id, 4:i64
+  %s4: f32 = select.f32 %c4, %x4, %s3
+  %d5: f32 = sub.f32 50.0:f32, -50.0:f32
+  %x5: f32 = fma.f32 %u, %d5, -50.0:f32
+  %c5: bool = eq.i64 %id, 5:i64
+  %s5: f32 = select.f32 %c5, %x5, %s4
+  %d6: f32 = sub.f32 5.0:f32, -5.0:f32
+  %x6: f32 = fma.f32 %u, %d6, -5.0:f32
+  %c6: bool = eq.i64 %id, 6:i64
+  %s6: f32 = select.f32 %c6, %x6, %s5
+  %d7: f32 = sub.f32 88.0:f32, -87.0:f32
+  %x7: f32 = fma.f32 %u, %d7, -87.0:f32
+  %c7: bool = eq.i64 %id, 7:i64
+  %s7: f32 = select.f32 %c7, %x7, %s6
+  %d8: f32 = sub.f32 127.0:f32, -126.0:f32
+  %x8: f32 = fma.f32 %u, %d8, -126.0:f32
+  %c8: bool = eq.i64 %id, 8:i64
+  %s8: f32 = select.f32 %c8, %x8, %s7
+  %bd9: i64 = mul.i64 %i, 1671934058:i64
+  %bq9: i64 = div.i64 %bd9, %nm
+  %bb9: i64 = add.i64 %bq9, 228737632:i64
+  %x9: f32 = bitcast.f32 %bb9
+  %c9: bool = eq.i64 %id, 9:i64
+  %s9: f32 = select.f32 %c9, %x9, %s8
+  %bd10: i64 = mul.i64 %i, 1671934058:i64
+  %bq10: i64 = div.i64 %bd10, %nm
+  %bb10: i64 = add.i64 %bq10, 228737632:i64
+  %x10: f32 = bitcast.f32 %bb10
+  %c10: bool = eq.i64 %id, 10:i64
+  %s10: f32 = select.f32 %c10, %x10, %s9
+  %bd11: i64 = mul.i64 %i, 111421686:i64
+  %bq11: i64 = div.i64 %bd11, %nm
+  %bb11: i64 = add.i64 %bq11, 1008981770:i64
+  %x11: f32 = bitcast.f32 %bb11
+  %c11: bool = eq.i64 %id, 11:i64
+  %s11: f32 = select.f32 %c11, %x11, %s10
+  %d12: f32 = sub.f32 100.0:f32, -100.0:f32
+  %x12: f32 = fma.f32 %u, %d12, -100.0:f32
+  %c12: bool = eq.i64 %id, 12:i64
+  %s12: f32 = select.f32 %c12, %x12, %s11
+  %d13: f32 = sub.f32 3.0:f32, -3.0:f32
+  %x13: f32 = fma.f32 %u, %d13, -3.0:f32
+  %c13: bool = eq.i64 %id, 13:i64
+  %s13: f32 = select.f32 %c13, %x13, %s12
+  %d14: f32 = sub.f32 10.0:f32, -10.0:f32
+  %x14: f32 = fma.f32 %u, %d14, -10.0:f32
+  %c14: bool = eq.i64 %id, 14:i64
+  %s14: f32 = select.f32 %c14, %x14, %s13
+  %d15: f32 = sub.f32 4.0:f32, -2.0:f32
+  %x15: f32 = fma.f32 %u, %d15, -2.0:f32
+  %c15: bool = eq.i64 %id, 15:i64
+  %s15: f32 = select.f32 %c15, %x15, %s14
+  %d16: f32 = sub.f32 10000.0:f32, -10000.0:f32
+  %x16: f32 = fma.f32 %u, %d16, -10000.0:f32
+  %c16: bool = eq.i64 %id, 16:i64
+  %s16: f32 = select.f32 %c16, %x16, %s15
+  %d17: f32 = sub.f32 100.0:f32, -100.0:f32
+  %x17: f32 = fma.f32 %u, %d17, -100.0:f32
+  %c17: bool = eq.i64 %id, 17:i64
+  %s17: f32 = select.f32 %c17, %x17, %s16
+  %bd18: i64 = mul.i64 %i, 16777216:i64
+  %bq18: i64 = div.i64 %bd18, %nm
+  %bb18: i64 = add.i64 %bq18, 1056964608:i64
+  %x18: f32 = bitcast.f32 %bb18
+  %c18: bool = eq.i64 %id, 18:i64
+  %s18: f32 = select.f32 %c18, %x18, %s17
+  %d19: f32 = sub.f32 1.0:f32, -1.0:f32
+  %x19: f32 = fma.f32 %u, %d19, -1.0:f32
+  %c19: bool = eq.i64 %id, 19:i64
+  %s19: f32 = select.f32 %c19, %x19, %s18
+  %d20: f32 = sub.f32 3.2:f32, -3.2:f32
+  %x20: f32 = fma.f32 %u, %d20, -3.2:f32
+  %c20: bool = eq.i64 %id, 20:i64
+  %s20: f32 = select.f32 %c20, %x20, %s19
+  %bd21: i64 = mul.i64 %i, 16777216:i64
+  %bq21: i64 = div.i64 %bd21, %nm
+  %bb21: i64 = add.i64 %bq21, 1056964608:i64
+  %x21: f32 = bitcast.f32 %bb21
+  %c21: bool = eq.i64 %id, 21:i64
+  %s21: f32 = select.f32 %c21, %x21, %s20
+  %bd22: i64 = mul.i64 %i, 16777216:i64
+  %bq22: i64 = div.i64 %bd22, %nm
+  %bb22: i64 = add.i64 %bq22, 1056964608:i64
+  %x22: f32 = bitcast.f32 %bb22
+  %c22: bool = eq.i64 %id, 22:i64
+  %s22: f32 = select.f32 %c22, %x22, %s21
+  %d23: f32 = sub.f32 1.0:f32, -1.0:f32
+  %x23: f32 = fma.f32 %u, %d23, -1.0:f32
+  %c23: bool = eq.i64 %id, 23:i64
+  %s23: f32 = select.f32 %c23, %x23, %s22
+  ret %s23
+}
+
+fn sweep_y(%id: i64, %i: i64, %n: i64) -> f32 {
+entry:
+  %k: i64 = mul.i64 %i, 7919:i64
+  %m: i64 = rem.i64 %k, %n
+  %fm: f32 = sitofp.f32 %m
+  %nm: i64 = sub.i64 %n, 1:i64
+  %fn: f32 = sitofp.f32 %nm
+  %u: f32 = div.f32 %fm, %fn
+  %ya: f32 = fma.f32 %u, 10.0:f32, -5.0:f32
+  %yp: f32 = fma.f32 %u, 20.0:f32, -10.0:f32
+  %isp: bool = eq.i64 %id, 11:i64
+  %isp2: bool = eq.i64 %id, 22:i64
+  %pp: bool = or.bool %isp, %isp2
+  %y: f32 = select.f32 %pp, %yp, %ya
+  ret %y
+}
+
+fn mathf(%id: i64, %x: f32, %y: f32) -> f32 {
+entry:
+  %r0: f32 = bitcast.f32 0:i64
+  %v_sin: f32 = call sin_f32(%x)
+  %c0: bool = eq.i64 %id, 0:i64
+  %s0: f32 = select.f32 %c0, %v_sin, %r0
+  %v_cos: f32 = call cos_f32(%x)
+  %c1: bool = eq.i64 %id, 1:i64
+  %s1: f32 = select.f32 %c1, %v_cos, %s0
+  %v_tan: f32 = call tan_f32(%x)
+  %c2: bool = eq.i64 %id, 2:i64
+  %s2: f32 = select.f32 %c2, %v_tan, %s1
+  %v_asin: f32 = call asin_f32(%x)
+  %c3: bool = eq.i64 %id, 3:i64
+  %s3: f32 = select.f32 %c3, %v_asin, %s2
+  %v_acos: f32 = call acos_f32(%x)
+  %c4: bool = eq.i64 %id, 4:i64
+  %s4: f32 = select.f32 %c4, %v_acos, %s3
+  %v_atan: f32 = call atan_f32(%x)
+  %c5: bool = eq.i64 %id, 5:i64
+  %s5: f32 = select.f32 %c5, %v_atan, %s4
+  %v_atan2: f32 = call atan2_f32(%y, %x)
+  %c6: bool = eq.i64 %id, 6:i64
+  %s6: f32 = select.f32 %c6, %v_atan2, %s5
+  %v_exp: f32 = call exp_f32(%x)
+  %c7: bool = eq.i64 %id, 7:i64
+  %s7: f32 = select.f32 %c7, %v_exp, %s6
+  %v_exp2: f32 = call exp2_f32(%x)
+  %c8: bool = eq.i64 %id, 8:i64
+  %s8: f32 = select.f32 %c8, %v_exp2, %s7
+  %v_log: f32 = call log_f32(%x)
+  %c9: bool = eq.i64 %id, 9:i64
+  %s9: f32 = select.f32 %c9, %v_log, %s8
+  %v_log2: f32 = call log2_f32(%x)
+  %c10: bool = eq.i64 %id, 10:i64
+  %s10: f32 = select.f32 %c10, %v_log2, %s9
+  %v_pow: f32 = call pow_f32(%x, %y)
+  %c11: bool = eq.i64 %id, 11:i64
+  %s11: f32 = select.f32 %c11, %v_pow, %s10
+  %v_fract: f32 = call fract_f32(%x)
+  %c12: bool = eq.i64 %id, 12:i64
+  %s12: f32 = select.f32 %c12, %v_fract, %s11
+  %v_clamp: f32 = call clamp_f32(%x, -1.0:f32, 2.0:f32)
+  %c13: bool = eq.i64 %id, 13:i64
+  %s13: f32 = select.f32 %c13, %v_clamp, %s12
+  %v_mix: f32 = call mix_f32(%x, %y, 0.3:f32)
+  %c14: bool = eq.i64 %id, 14:i64
+  %s14: f32 = select.f32 %c14, %v_mix, %s13
+  %v_smoothstep: f32 = call smoothstep_f32(-1.0:f32, 3.0:f32, %x)
+  %c15: bool = eq.i64 %id, 15:i64
+  %s15: f32 = select.f32 %c15, %v_smoothstep, %s14
+  %c16: bool = eq.i64 %id, 16:i64
+  %s16: f32 = select.f32 %c16, %v_sin, %s15
+  %c17: bool = eq.i64 %id, 17:i64
+  %s17: f32 = select.f32 %c17, %v_tan, %s16
+  %c18: bool = eq.i64 %id, 18:i64
+  %s18: f32 = select.f32 %c18, %v_log, %s17
+  %c19: bool = eq.i64 %id, 19:i64
+  %s19: f32 = select.f32 %c19, %v_exp, %s18
+  %c20: bool = eq.i64 %id, 20:i64
+  %s20: f32 = select.f32 %c20, %v_cos, %s19
+  %c21: bool = eq.i64 %id, 21:i64
+  %s21: f32 = select.f32 %c21, %v_log2, %s20
+  %c22: bool = eq.i64 %id, 22:i64
+  %s22: f32 = select.f32 %c22, %v_pow, %s21
+  %c23: bool = eq.i64 %id, 23:i64
+  %s23: f32 = select.f32 %c23, %v_exp2, %s22
+  ret %s23
+}

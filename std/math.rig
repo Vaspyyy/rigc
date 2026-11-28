@@ -1,0 +1,573 @@
+fn fract_f32(%x: f32) -> f32
+  effects [pure, leaf]
+{
+entry:
+  %f: f32 = floor.f32 %x
+  %r: f32 = sub.f32 %x, %f
+  ret %r
+}
+
+fn clamp_f32(%x: f32, %lo: f32, %hi: f32) -> f32
+  effects [pure, leaf]
+{
+entry:
+  %a: f32 = max.f32 %x, %lo
+  %r: f32 = min.f32 %a, %hi
+  ret %r
+}
+
+fn mix_f32(%a: f32, %b: f32, %t: f32) -> f32
+  effects [pure, leaf]
+{
+entry:
+  %nt: f32 = mul.f32 %t, -1.0:f32
+  %u: f32 = fma.f32 %nt, %a, %a
+  %r: f32 = fma.f32 %t, %b, %u
+  ret %r
+}
+
+fn smoothstep_f32(%e0: f32, %e1: f32, %x: f32) -> f32
+  effects [pure, leaf]
+{
+entry:
+  %num: f32 = sub.f32 %x, %e0
+  %den: f32 = sub.f32 %e1, %e0
+  %q: f32 = div.f32 %num, %den
+  %q0: f32 = max.f32 %q, 0.0:f32
+  %t: f32 = min.f32 %q0, 1.0:f32
+  %k: f32 = fma.f32 %t, -2.0:f32, 3.0:f32
+  %tt: f32 = mul.f32 %t, %t
+  %r: f32 = mul.f32 %tt, %k
+  ret %r
+}
+
+fn math_sin_poly(%r: f32) -> f32
+  effects [pure, leaf]
+{
+entry:
+  %z: f32 = mul.f32 %r, %r
+  %p0: f32 = fma.f32 %z, -0.00019515295891:f32, 0.0083321608736:f32
+  %p1: f32 = fma.f32 %p0, %z, -0.16666654611:f32
+  %p2: f32 = mul.f32 %p1, %z
+  %y: f32 = fma.f32 %p2, %r, %r
+  ret %y
+}
+
+fn math_cos_poly(%r: f32) -> f32
+  effects [pure, leaf]
+{
+entry:
+  %z: f32 = mul.f32 %r, %r
+  %p0: f32 = fma.f32 %z, 0.00002443315711809948:f32, -0.001388731625493765:f32
+  %p1: f32 = fma.f32 %p0, %z, 0.04166664568298827:f32
+  %zz: f32 = mul.f32 %z, %z
+  %h: f32 = fma.f32 %z, -0.5:f32, 1.0:f32
+  %y: f32 = fma.f32 %p1, %zz, %h
+  ret %y
+}
+
+fn math_trig_j(%x: f32) -> f32
+  effects [pure, leaf]
+{
+entry:
+  %t: f32 = mul.f32 %x, 0.6366197466850281:f32
+  %j: f32 = round.f32 %t
+  ret %j
+}
+
+fn math_trig_r(%x: f32, %j: f32) -> f32
+  effects [pure, leaf]
+{
+entry:
+  %nj: f32 = mul.f32 %j, -1.0:f32
+  %r1: f32 = fma.f32 %nj, 1.5707963705062866:f32, %x
+  %r2: f32 = fma.f32 %nj, -4.371138828673793e-08:f32, %r1
+  %r3: f32 = fma.f32 %nj, -1.7151245100058819e-15:f32, %r2
+  ret %r3
+}
+
+fn math_trig_q(%j: f32) -> i64
+  effects [pure, leaf]
+{
+entry:
+  %big: bool = lt.f32 %j, 1e9:f32
+  %jc: f32 = select.f32 %big, %j, 0.0:f32
+  %ji: i64 = fptosi.i64 %jc
+  %q: i64 = and.i64 %ji, 3:i64
+  ret %q
+}
+
+fn sin_f32(%x: f32) -> f32
+  effects [pure]
+{
+entry:
+  %j: f32 = call math_trig_j(%x)
+  %r: f32 = call math_trig_r(%x, %j)
+  %q: i64 = call math_trig_q(%j)
+  %s: f32 = call math_sin_poly(%r)
+  %c: f32 = call math_cos_poly(%r)
+  %odd: i64 = and.i64 %q, 1:i64
+  %isodd: bool = eq.i64 %odd, 1:i64
+  %v: f32 = select.f32 %isodd, %c, %s
+  %hi: i64 = and.i64 %q, 2:i64
+  %neg: bool = eq.i64 %hi, 2:i64
+  %nv: f32 = mul.f32 %v, -1.0:f32
+  %y: f32 = select.f32 %neg, %nv, %v
+  %iszero: bool = eq.f32 %x, 0.0:f32
+  %zo: f32 = select.f32 %iszero, %x, %y
+  ret %zo
+}
+
+fn cos_f32(%x: f32) -> f32
+  effects [pure]
+{
+entry:
+  %j: f32 = call math_trig_j(%x)
+  %r: f32 = call math_trig_r(%x, %j)
+  %q: i64 = call math_trig_q(%j)
+  %s: f32 = call math_sin_poly(%r)
+  %c: f32 = call math_cos_poly(%r)
+  %odd: i64 = and.i64 %q, 1:i64
+  %isodd: bool = eq.i64 %odd, 1:i64
+  %v: f32 = select.f32 %isodd, %s, %c
+  %q1: i64 = add.i64 %q, 1:i64
+  %hi: i64 = and.i64 %q1, 2:i64
+  %neg: bool = eq.i64 %hi, 2:i64
+  %nv: f32 = mul.f32 %v, -1.0:f32
+  %y: f32 = select.f32 %neg, %nv, %v
+  ret %y
+}
+
+fn tan_f32(%x: f32) -> f32
+  effects [pure]
+{
+entry:
+  %j: f32 = call math_trig_j(%x)
+  %r: f32 = call math_trig_r(%x, %j)
+  %q: i64 = call math_trig_q(%j)
+  %z: f32 = mul.f32 %r, %r
+  %p0: f32 = fma.f32 %z, 0.00938540185543:f32, 0.00311992232697:f32
+  %p1: f32 = fma.f32 %p0, %z, 0.0244301354525:f32
+  %p2: f32 = fma.f32 %p1, %z, 0.0534112807005:f32
+  %p3: f32 = fma.f32 %p2, %z, 0.133387994085:f32
+  %p4: f32 = fma.f32 %p3, %z, 0.333331568548:f32
+  %zr: f32 = mul.f32 %z, %r
+  %y: f32 = fma.f32 %p4, %zr, %r
+  %inv: f32 = div.f32 -1.0:f32, %y
+  %odd: i64 = and.i64 %q, 1:i64
+  %isodd: bool = eq.i64 %odd, 1:i64
+  %t: f32 = select.f32 %isodd, %inv, %y
+  %iszero: bool = eq.f32 %x, 0.0:f32
+  %zo: f32 = select.f32 %iszero, %x, %t
+  ret %zo
+}
+
+fn math_pow2i(%n: i64) -> f32
+  effects [pure, leaf]
+{
+entry:
+  %e: i64 = add.i64 %n, 127:i64
+  %b: i64 = shl.i64 %e, 23:i64
+  %f: f32 = bitcast.f32 %b
+  ret %f
+}
+
+fn math_scale(%p: f32, %n: i64) -> f32
+  effects [pure]
+{
+entry:
+  %h: i64 = sar.i64 %n, 1:i64
+  %l: i64 = sub.i64 %n, %h
+  %sh: f32 = call math_pow2i(%h)
+  %sl: f32 = call math_pow2i(%l)
+  %a: f32 = mul.f32 %p, %sh
+  %r: f32 = mul.f32 %a, %sl
+  ret %r
+}
+
+fn exp_f32(%x: f32) -> f32
+  effects [pure]
+{
+entry:
+  %c0: f32 = max.f32 %x, -104.0:f32
+  %c: f32 = min.f32 %c0, 89.0:f32
+  %t: f32 = mul.f32 %c, 1.4426950216293335:f32
+  %nf: f32 = round.f32 %t
+  %nn: f32 = mul.f32 %nf, -1.0:f32
+  %r1: f32 = fma.f32 %nn, 0.6931471824645996:f32, %c
+  %r: f32 = fma.f32 %nn, -1.9046542121259336e-09:f32, %r1
+  %z: f32 = mul.f32 %r, %r
+  %p0: f32 = fma.f32 %r, 0.00019875691500:f32, 0.0013981999507:f32
+  %p1: f32 = fma.f32 %p0, %r, 0.0083334519073:f32
+  %p2: f32 = fma.f32 %p1, %r, 0.041665795894:f32
+  %p3: f32 = fma.f32 %p2, %r, 0.16666665459:f32
+  %p4: f32 = fma.f32 %p3, %r, 0.50000001201:f32
+  %rz: f32 = fma.f32 %p4, %z, %r
+  %p: f32 = add.f32 %rz, 1.0:f32
+  %n: i64 = fptosi.i64 %nf
+  %y: f32 = call math_scale(%p, %n)
+  %isnan: bool = ne.f32 %x, %x
+  %out: f32 = select.f32 %isnan, %x, %y
+  ret %out
+}
+
+fn exp2_f32(%x: f32) -> f32
+  effects [pure]
+{
+entry:
+  %c0: f32 = max.f32 %x, -151.0:f32
+  %c: f32 = min.f32 %c0, 129.0:f32
+  %nf: f32 = round.f32 %c
+  %f: f32 = sub.f32 %c, %nf
+  %p0: f32 = fma.f32 %f, 0.0001535336188319500:f32, 0.001339887440266574:f32
+  %p1: f32 = fma.f32 %p0, %f, 0.009618437357674640:f32
+  %p2: f32 = fma.f32 %p1, %f, 0.05550332471162809:f32
+  %p3: f32 = fma.f32 %p2, %f, 0.2402264791363012:f32
+  %p4: f32 = fma.f32 %p3, %f, 0.6931472028550421:f32
+  %p: f32 = fma.f32 %p4, %f, 1.0:f32
+  %n: i64 = fptosi.i64 %nf
+  %y: f32 = call math_scale(%p, %n)
+  %isnan: bool = ne.f32 %x, %x
+  %out: f32 = select.f32 %isnan, %x, %y
+  ret %out
+}
+
+fn math_log_e(%x: f32) -> i64
+  effects [pure, leaf]
+{
+entry:
+  %tiny: bool = lt.f32 %x, 1.1754943508222875e-38:f32
+  %xs: f32 = mul.f32 %x, 8388608.0:f32
+  %xx: f32 = select.f32 %tiny, %xs, %x
+  %b: i64 = bitcast.i64 %xx
+  %eb: i64 = shr.i64 %b, 23:i64
+  %mb: i64 = and.i64 %b, 8388607:i64
+  %big: bool = gt.i64 %mb, 3474675:i64
+  %adj: i64 = select.i64 %big, 126:i64, 127:i64
+  %e0: i64 = sub.i64 %eb, %adj
+  %sub: i64 = select.i64 %tiny, 23:i64, 0:i64
+  %e: i64 = sub.i64 %e0, %sub
+  ret %e
+}
+
+fn math_log_f(%x: f32) -> f32
+  effects [pure, leaf]
+{
+entry:
+  %tiny: bool = lt.f32 %x, 1.1754943508222875e-38:f32
+  %xs: f32 = mul.f32 %x, 8388608.0:f32
+  %xx: f32 = select.f32 %tiny, %xs, %x
+  %b: i64 = bitcast.i64 %xx
+  %mb: i64 = and.i64 %b, 8388607:i64
+  %big: bool = gt.i64 %mb, 3474675:i64
+  %eb: i64 = select.i64 %big, 1056964608:i64, 1065353216:i64
+  %m: i64 = or.i64 %mb, %eb
+  %mf: f32 = bitcast.f32 %m
+  %f: f32 = sub.f32 %mf, 1.0:f32
+  ret %f
+}
+
+fn math_log_t(%f: f32) -> f32
+  effects [pure, leaf]
+{
+entry:
+  %z: f32 = mul.f32 %f, %f
+  %p0: f32 = fma.f32 %f, 0.070376836292:f32, -0.11514610310:f32
+  %p1: f32 = fma.f32 %p0, %f, 0.11676998740:f32
+  %p2: f32 = fma.f32 %p1, %f, -0.12420140846:f32
+  %p3: f32 = fma.f32 %p2, %f, 0.14249322787:f32
+  %p4: f32 = fma.f32 %p3, %f, -0.16668057665:f32
+  %p5: f32 = fma.f32 %p4, %f, 0.20000714765:f32
+  %p6: f32 = fma.f32 %p5, %f, -0.24999993993:f32
+  %p7: f32 = fma.f32 %p6, %f, 0.33333331174:f32
+  %fz: f32 = mul.f32 %f, %z
+  %y: f32 = mul.f32 %p7, %fz
+  %t: f32 = fma.f32 %z, -0.5:f32, %y
+  ret %t
+}
+
+fn math_log_fix(%x: f32, %y: f32) -> f32
+  effects [pure, leaf]
+{
+entry:
+  %neg: bool = lt.f32 %x, 0.0:f32
+  %zero: bool = eq.f32 %x, 0.0:f32
+  %inf: bool = eq.f32 %x, inf:f32
+  %nan: bool = ne.f32 %x, %x
+  %bad: bool = or.bool %neg, %nan
+  %nanv: f32 = bitcast.f32 2143289344:i64
+  %a: f32 = select.f32 %inf, %x, %y
+  %b: f32 = select.f32 %zero, -inf:f32, %a
+  %c: f32 = select.f32 %bad, %nanv, %b
+  ret %c
+}
+
+fn log_f32(%x: f32) -> f32
+  effects [pure]
+{
+entry:
+  %e: i64 = call math_log_e(%x)
+  %f: f32 = call math_log_f(%x)
+  %t: f32 = call math_log_t(%f)
+  %ef: f32 = sitofp.f32 %e
+  %lo: f32 = fma.f32 %ef, -0.00021219444005469057:f32, %t
+  %s: f32 = add.f32 %f, %lo
+  %y: f32 = fma.f32 %ef, 0.693359375:f32, %s
+  %r: f32 = call math_log_fix(%x, %y)
+  ret %r
+}
+
+fn log2_f32(%x: f32) -> f32
+  effects [pure]
+{
+entry:
+  %e: i64 = call math_log_e(%x)
+  %f: f32 = call math_log_f(%x)
+  %t: f32 = call math_log_t(%f)
+  %ef: f32 = sitofp.f32 %e
+  %fh: f32 = mul.f32 %f, 1.4426950216293335:f32
+  %nfh: f32 = mul.f32 %fh, -1.0:f32
+  %fe: f32 = fma.f32 %f, 1.4426950216293335:f32, %nfh
+  %lo0: f32 = mul.f32 %t, 1.4426950216293335:f32
+  %lo1: f32 = fma.f32 %f, 1.925963033500011e-08:f32, %lo0
+  %lo: f32 = add.f32 %lo1, %fe
+  %hs: f32 = add.f32 %ef, %fh
+  %y: f32 = add.f32 %hs, %lo
+  %r: f32 = call math_log_fix(%x, %y)
+  ret %r
+}
+
+fn pow_f32(%x: f32, %y: f32) -> f32
+  effects [pure]
+{
+entry:
+  %ax: f32 = abs.f32 %x
+  %e: i64 = call math_log_e(%ax)
+  %f: f32 = call math_log_f(%ax)
+  %t: f32 = call math_log_t(%f)
+  %ef: f32 = sitofp.f32 %e
+  %sh: f32 = add.f32 %f, %t
+  %shf: f32 = sub.f32 %sh, %f
+  %sl: f32 = sub.f32 %t, %shf
+  %ph: f32 = mul.f32 %sh, 1.4426950216293335:f32
+  %nph: f32 = mul.f32 %ph, -1.0:f32
+  %pe: f32 = fma.f32 %sh, 1.4426950216293335:f32, %nph
+  %pl0: f32 = mul.f32 %sl, 1.4426950216293335:f32
+  %pl1: f32 = fma.f32 %sh, 1.925963033500011e-08:f32, %pl0
+  %pl: f32 = add.f32 %pl1, %pe
+  %h: f32 = add.f32 %ef, %ph
+  %hb: f32 = sub.f32 %h, %ef
+  %herr: f32 = sub.f32 %ph, %hb
+  %lo: f32 = add.f32 %pl, %herr
+  %zh: f32 = mul.f32 %y, %h
+  %nzh: f32 = mul.f32 %zh, -1.0:f32
+  %ze: f32 = fma.f32 %y, %h, %nzh
+  %zl: f32 = fma.f32 %y, %lo, %ze
+  %c0: f32 = max.f32 %zh, -151.0:f32
+  %c: f32 = min.f32 %c0, 129.0:f32
+  %nf: f32 = round.f32 %c
+  %fr0: f32 = sub.f32 %c, %nf
+  %fr1: f32 = add.f32 %fr0, %zl
+  %azh: f32 = abs.f32 %zh
+  %zbig: bool = gt.f32 %azh, 200.0:f32
+  %fr: f32 = select.f32 %zbig, %fr0, %fr1
+  %p0: f32 = fma.f32 %fr, 0.0001535336188319500:f32, 0.001339887440266574:f32
+  %p1: f32 = fma.f32 %p0, %fr, 0.009618437357674640:f32
+  %p2: f32 = fma.f32 %p1, %fr, 0.05550332471162809:f32
+  %p3: f32 = fma.f32 %p2, %fr, 0.2402264791363012:f32
+  %p4: f32 = fma.f32 %p3, %fr, 0.6931472028550421:f32
+  %p: f32 = fma.f32 %p4, %fr, 1.0:f32
+  %n: i64 = fptosi.i64 %nf
+  %v: f32 = call math_scale(%p, %n)
+  %r: f32 = call math_pow_fix(%x, %y, %v)
+  ret %r
+}
+
+fn math_pow_fix(%x: f32, %y: f32, %v: f32) -> f32
+  effects [pure, leaf]
+{
+entry:
+  %yt: f32 = trunc.f32 %y
+  %yint: bool = eq.f32 %yt, %y
+  %yh: f32 = mul.f32 %y, 0.5:f32
+  %yht: f32 = trunc.f32 %yh
+  %yeven: bool = eq.f32 %yht, %yh
+  %ybig: bool = gt.f32 %yh, 16777216.0:f32
+  %ynb: bool = lt.f32 %yh, -16777216.0:f32
+  %yhuge: bool = or.bool %ybig, %ynb
+  %yev: bool = or.bool %yeven, %yhuge
+  %ax: f32 = abs.f32 %x
+  %ypos: bool = gt.f32 %y, 0.0:f32
+  %x0: bool = eq.f32 %ax, 0.0:f32
+  %xinf: bool = eq.f32 %ax, inf:f32
+  %v0: f32 = select.f32 %ypos, 0.0:f32, inf:f32
+  %vi: f32 = select.f32 %ypos, inf:f32, 0.0:f32
+  %va: f32 = select.f32 %x0, %v0, %v
+  %vb: f32 = select.f32 %xinf, %vi, %va
+  %xneg: bool = lt.f32 %x, 0.0:f32
+  %xb: i64 = bitcast.i64 %x
+  %xs: i64 = shr.i64 %xb, 31:i64
+  %xsign: bool = eq.i64 %xs, 1:i64
+  %yodd: bool = xor.bool %yev, 1:bool
+  %oddi: bool = and.bool %yint, %yodd
+  %flip: bool = and.bool %xsign, %oddi
+  %nv: f32 = mul.f32 %vb, -1.0:f32
+  %sv: f32 = select.f32 %flip, %nv, %vb
+  %nonint: bool = xor.bool %yint, 1:bool
+  %bad: bool = and.bool %xneg, %nonint
+  %nanv: f32 = bitcast.f32 2143289344:i64
+  %r0: f32 = select.f32 %bad, %nanv, %sv
+  %xnan: bool = ne.f32 %x, %x
+  %ynan: bool = ne.f32 %y, %y
+  %anynan: bool = or.bool %xnan, %ynan
+  %r1: f32 = select.f32 %anynan, %nanv, %r0
+  %yz: bool = eq.f32 %y, 0.0:f32
+  %x1: bool = eq.f32 %x, 1.0:f32
+  %ay: f32 = abs.f32 %y
+  %yinf: bool = eq.f32 %ay, inf:f32
+  %ax1: bool = eq.f32 %ax, 1.0:f32
+  %m1: bool = and.bool %ax1, %yinf
+  %one0: bool = or.bool %yz, %x1
+  %one: bool = or.bool %one0, %m1
+  %r2: f32 = select.f32 %one, 1.0:f32, %r1
+  ret %r2
+}
+
+fn math_asin_poly(%a: f32, %z: f32) -> f32
+  effects [pure, leaf]
+{
+entry:
+  %p0: f32 = fma.f32 %z, 0.042163199048:f32, 0.024181311049:f32
+  %p1: f32 = fma.f32 %p0, %z, 0.045470025998:f32
+  %p2: f32 = fma.f32 %p1, %z, 0.074953002686:f32
+  %p3: f32 = fma.f32 %p2, %z, 0.16666752422:f32
+  %za: f32 = mul.f32 %z, %a
+  %y: f32 = fma.f32 %p3, %za, %a
+  ret %y
+}
+
+fn asin_f32(%x: f32) -> f32
+  effects [pure]
+{
+entry:
+  %a: f32 = abs.f32 %x
+  %big: bool = gt.f32 %a, 0.5:f32
+  %om: f32 = sub.f32 1.0:f32, %a
+  %zb: f32 = mul.f32 %om, 0.5:f32
+  %sb: f32 = sqrt.f32 %zb
+  %zs: f32 = mul.f32 %a, %a
+  %z: f32 = select.f32 %big, %zb, %zs
+  %v: f32 = select.f32 %big, %sb, %a
+  %p: f32 = call math_asin_poly(%v, %z)
+  %pp: f32 = add.f32 %p, %p
+  %pb: f32 = sub.f32 1.5707963705062866:f32, %pp
+  %pb2: f32 = add.f32 %pb, -4.371138828673793e-08:f32
+  %r: f32 = select.f32 %big, %pb2, %p
+  %neg: bool = lt.f32 %x, 0.0:f32
+  %nr: f32 = mul.f32 %r, -1.0:f32
+  %y: f32 = select.f32 %neg, %nr, %r
+  %iszero: bool = eq.f32 %x, 0.0:f32
+  %zo: f32 = select.f32 %iszero, %x, %y
+  ret %zo
+}
+
+fn acos_f32(%x: f32) -> f32
+  effects [pure]
+{
+entry:
+  %a: f32 = abs.f32 %x
+  %big: bool = gt.f32 %a, 0.5:f32
+  %om: f32 = sub.f32 1.0:f32, %a
+  %zb: f32 = mul.f32 %om, 0.5:f32
+  %sb: f32 = sqrt.f32 %zb
+  %zs: f32 = mul.f32 %x, %x
+  %z: f32 = select.f32 %big, %zb, %zs
+  %v: f32 = select.f32 %big, %sb, %x
+  %p: f32 = call math_asin_poly(%v, %z)
+  %pp: f32 = add.f32 %p, %p
+  %neg: bool = lt.f32 %x, 0.0:f32
+  %pm: f32 = sub.f32 3.1415927410125732:f32, %pp
+  %pm2: f32 = add.f32 %pm, -8.742277657347586e-08:f32
+  %bres: f32 = select.f32 %neg, %pm2, %pp
+  %sm: f32 = sub.f32 1.5707963705062866:f32, %p
+  %sm2: f32 = add.f32 %sm, -4.371138828673793e-08:f32
+  %r: f32 = select.f32 %big, %bres, %sm2
+  ret %r
+}
+
+fn math_atan_core(%ay: f32, %ax: f32) -> f32
+  effects [pure, leaf]
+{
+entry:
+  %t1: f32 = mul.f32 %ax, 2.414213562373095:f32
+  %big: bool = gt.f32 %ay, %t1
+  %t2: f32 = mul.f32 %ax, 0.4142135623730950:f32
+  %mid: bool = gt.f32 %ay, %t2
+  %nax: f32 = mul.f32 %ax, -1.0:f32
+  %d1: f32 = sub.f32 %ay, %ax
+  %s1: f32 = add.f32 %ay, %ax
+  %num0: f32 = select.f32 %mid, %d1, %ay
+  %den0: f32 = select.f32 %mid, %s1, %ax
+  %num: f32 = select.f32 %big, %nax, %num0
+  %den: f32 = select.f32 %big, %ay, %den0
+  %dz: bool = eq.f32 %den, 0.0:f32
+  %den1: f32 = select.f32 %dz, 1.0:f32, %den
+  %w: f32 = div.f32 %num, %den1
+  %b0: f32 = select.f32 %mid, 0.7853981852531433:f32, 0.0:f32
+  %base: f32 = select.f32 %big, 1.5707963705062866:f32, %b0
+  %c0: f32 = select.f32 %mid, -2.1855694143368964e-08:f32, 0.0:f32
+  %corr: f32 = select.f32 %big, -4.371138828673793e-08:f32, %c0
+  %z: f32 = mul.f32 %w, %w
+  %p0: f32 = fma.f32 %z, 0.0805374449538:f32, -0.138776856032:f32
+  %p1: f32 = fma.f32 %p0, %z, 0.199777106478:f32
+  %p2: f32 = fma.f32 %p1, %z, -0.333329491539:f32
+  %zw: f32 = mul.f32 %z, %w
+  %y0: f32 = fma.f32 %p2, %zw, %w
+  %y: f32 = add.f32 %y0, %corr
+  %r: f32 = add.f32 %base, %y
+  ret %r
+}
+
+fn atan_f32(%x: f32) -> f32
+  effects [pure]
+{
+entry:
+  %a: f32 = abs.f32 %x
+  %inf: bool = eq.f32 %a, inf:f32
+  %r0: f32 = call math_atan_core(%a, 1.0:f32)
+  %r: f32 = select.f32 %inf, 1.5707963705062866:f32, %r0
+  %neg: bool = lt.f32 %x, 0.0:f32
+  %nr: f32 = mul.f32 %r, -1.0:f32
+  %y: f32 = select.f32 %neg, %nr, %r
+  %nan: bool = ne.f32 %x, %x
+  %out: f32 = select.f32 %nan, %x, %y
+  %iszero: bool = eq.f32 %x, 0.0:f32
+  %zo: f32 = select.f32 %iszero, %x, %out
+  ret %zo
+}
+
+fn atan2_f32(%y: f32, %x: f32) -> f32
+  effects [pure]
+{
+entry:
+  %ay: f32 = abs.f32 %y
+  %ax: f32 = abs.f32 %x
+  %a: f32 = call math_atan_core(%ay, %ax)
+  %xb: i64 = bitcast.i64 %x
+  %xs: i64 = shr.i64 %xb, 31:i64
+  %xneg: bool = eq.i64 %xs, 1:i64
+  %pa: f32 = sub.f32 3.1415927410125732:f32, %a
+  %pa2: f32 = add.f32 %pa, -8.742277657347586e-08:f32
+  %q: f32 = select.f32 %xneg, %pa2, %a
+  %yb: i64 = bitcast.i64 %y
+  %ys: i64 = shr.i64 %yb, 31:i64
+  %yneg: bool = eq.i64 %ys, 1:i64
+  %nq: f32 = mul.f32 %q, -1.0:f32
+  %r: f32 = select.f32 %yneg, %nq, %q
+  %xn: bool = ne.f32 %x, %x
+  %yn: bool = ne.f32 %y, %y
+  %nan: bool = or.bool %xn, %yn
+  %nanv: f32 = bitcast.f32 2143289344:i64
+  %out: f32 = select.f32 %nan, %nanv, %r
+  ret %out
+}

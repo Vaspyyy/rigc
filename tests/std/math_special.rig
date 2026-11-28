@@ -1,0 +1,442 @@
+import "std/fmt.rig"
+import "std/math.rig"
+
+fn main() -> i64 {
+entry:
+  %w: ptr = call w_new(1:i64, 65536:i64)
+  %a0_0: f32 = bitcast.f32 2147483648:i64
+  %r0: f32 = call sin_f32(%a0_0)
+  %b0: i64 = bitcast.i64 %r0
+  call w_u64_hex(%w, %b0)
+  call w_char(%w, 10:i64)
+  %a1_0: f32 = bitcast.f32 0:i64
+  %r1: f32 = call sin_f32(%a1_0)
+  %b1: i64 = bitcast.i64 %r1
+  call w_u64_hex(%w, %b1)
+  call w_char(%w, 10:i64)
+  %a2_0: f32 = bitcast.f32 0:i64
+  %r2: f32 = call cos_f32(%a2_0)
+  %b2: i64 = bitcast.i64 %r2
+  call w_u64_hex(%w, %b2)
+  call w_char(%w, 10:i64)
+  %a3_0: f32 = bitcast.f32 2147483648:i64
+  %r3: f32 = call tan_f32(%a3_0)
+  %b3: i64 = bitcast.i64 %r3
+  call w_u64_hex(%w, %b3)
+  call w_char(%w, 10:i64)
+  %a4_0: f32 = bitcast.f32 2139095040:i64
+  %r4: f32 = call sin_f32(%a4_0)
+  %b4: i64 = bitcast.i64 %r4
+  %n4: bool = ne.f32 %r4, %r4
+  %z4: i64 = select.i64 %n4, 2143289344:i64, %b4
+  call w_u64_hex(%w, %z4)
+  call w_char(%w, 10:i64)
+  %a5_0: f32 = bitcast.f32 2143289344:i64
+  %r5: f32 = call cos_f32(%a5_0)
+  %b5: i64 = bitcast.i64 %r5
+  %n5: bool = ne.f32 %r5, %r5
+  %z5: i64 = select.i64 %n5, 2143289344:i64, %b5
+  call w_u64_hex(%w, %z5)
+  call w_char(%w, 10:i64)
+  %a6_0: f32 = bitcast.f32 4286578688:i64
+  %r6: f32 = call exp_f32(%a6_0)
+  %b6: i64 = bitcast.i64 %r6
+  call w_u64_hex(%w, %b6)
+  call w_char(%w, 10:i64)
+  %a7_0: f32 = bitcast.f32 2139095040:i64
+  %r7: f32 = call exp_f32(%a7_0)
+  %b7: i64 = bitcast.i64 %r7
+  call w_u64_hex(%w, %b7)
+  call w_char(%w, 10:i64)
+  %a8_0: f32 = bitcast.f32 2143289344:i64
+  %r8: f32 = call exp_f32(%a8_0)
+  %b8: i64 = bitcast.i64 %r8
+  %n8: bool = ne.f32 %r8, %r8
+  %z8: i64 = select.i64 %n8, 2143289344:i64, %b8
+  call w_u64_hex(%w, %z8)
+  call w_char(%w, 10:i64)
+  %a9_0: f32 = bitcast.f32 0:i64
+  %r9: f32 = call exp_f32(%a9_0)
+  %b9: i64 = bitcast.i64 %r9
+  call w_u64_hex(%w, %b9)
+  call w_char(%w, 10:i64)
+  %a10_0: f32 = bitcast.f32 1118961664:i64
+  %r10: f32 = call exp_f32(%a10_0)
+  %b10: i64 = bitcast.i64 %r10
+  call w_u64_hex(%w, %b10)
+  call w_char(%w, 10:i64)
+  %a11_0: f32 = bitcast.f32 3268411392:i64
+  %r11: f32 = call exp_f32(%a11_0)
+  %b11: i64 = bitcast.i64 %r11
+  call w_u64_hex(%w, %b11)
+  call w_char(%w, 10:i64)
+  %a12_0: f32 = bitcast.f32 3272933376:i64
+  %r12: f32 = call exp2_f32(%a12_0)
+  %b12: i64 = bitcast.i64 %r12
+  call w_u64_hex(%w, %b12)
+  call w_char(%w, 10:i64)
+  %a13_0: f32 = bitcast.f32 3271294976:i64
+  %r13: f32 = call exp2_f32(%a13_0)
+  %b13: i64 = bitcast.i64 %r13
+  call w_u64_hex(%w, %b13)
+  call w_char(%w, 10:i64)
+  %a14_0: f32 = bitcast.f32 1123942400:i64
+  %r14: f32 = call exp2_f32(%a14_0)
+  %b14: i64 = bitcast.i64 %r14
+  call w_u64_hex(%w, %b14)
+  call w_char(%w, 10:i64)
+  %a15_0: f32 = bitcast.f32 1124073472:i64
+  %r15: f32 = call exp2_f32(%a15_0)
+  %b15: i64 = bitcast.i64 %r15
+  call w_u64_hex(%w, %b15)
+  call w_char(%w, 10:i64)
+  %a16_0: f32 = bitcast.f32 1077936128:i64
+  %r16: f32 = call exp2_f32(%a16_0)
+  %b16: i64 = bitcast.i64 %r16
+  call w_u64_hex(%w, %b16)
+  call w_char(%w, 10:i64)
+  %a17_0: f32 = bitcast.f32 4286578688:i64
+  %r17: f32 = call exp2_f32(%a17_0)
+  %b17: i64 = bitcast.i64 %r17
+  call w_u64_hex(%w, %b17)
+  call w_char(%w, 10:i64)
+  %a18_0: f32 = bitcast.f32 2143289344:i64
+  %r18: f32 = call exp2_f32(%a18_0)
+  %b18: i64 = bitcast.i64 %r18
+  %n18: bool = ne.f32 %r18, %r18
+  %z18: i64 = select.i64 %n18, 2143289344:i64, %b18
+  call w_u64_hex(%w, %z18)
+  call w_char(%w, 10:i64)
+  %a19_0: f32 = bitcast.f32 0:i64
+  %r19: f32 = call log_f32(%a19_0)
+  %b19: i64 = bitcast.i64 %r19
+  call w_u64_hex(%w, %b19)
+  call w_char(%w, 10:i64)
+  %a20_0: f32 = bitcast.f32 2147483648:i64
+  %r20: f32 = call log_f32(%a20_0)
+  %b20: i64 = bitcast.i64 %r20
+  call w_u64_hex(%w, %b20)
+  call w_char(%w, 10:i64)
+  %a21_0: f32 = bitcast.f32 3212836864:i64
+  %r21: f32 = call log_f32(%a21_0)
+  %b21: i64 = bitcast.i64 %r21
+  %n21: bool = ne.f32 %r21, %r21
+  %z21: i64 = select.i64 %n21, 2143289344:i64, %b21
+  call w_u64_hex(%w, %z21)
+  call w_char(%w, 10:i64)
+  %a22_0: f32 = bitcast.f32 2139095040:i64
+  %r22: f32 = call log_f32(%a22_0)
+  %b22: i64 = bitcast.i64 %r22
+  call w_u64_hex(%w, %b22)
+  call w_char(%w, 10:i64)
+  %a23_0: f32 = bitcast.f32 2143289344:i64
+  %r23: f32 = call log_f32(%a23_0)
+  %b23: i64 = bitcast.i64 %r23
+  %n23: bool = ne.f32 %r23, %r23
+  %z23: i64 = select.i64 %n23, 2143289344:i64, %b23
+  call w_u64_hex(%w, %z23)
+  call w_char(%w, 10:i64)
+  %a24_0: f32 = bitcast.f32 1065353216:i64
+  %r24: f32 = call log_f32(%a24_0)
+  %b24: i64 = bitcast.i64 %r24
+  call w_u64_hex(%w, %b24)
+  call w_char(%w, 10:i64)
+  %a25_0: f32 = bitcast.f32 1090519040:i64
+  %r25: f32 = call log2_f32(%a25_0)
+  %b25: i64 = bitcast.i64 %r25
+  call w_u64_hex(%w, %b25)
+  call w_char(%w, 10:i64)
+  %a26_0: f32 = bitcast.f32 1:i64
+  %r26: f32 = call log2_f32(%a26_0)
+  %b26: i64 = bitcast.i64 %r26
+  call w_u64_hex(%w, %b26)
+  call w_char(%w, 10:i64)
+  %a27_0: f32 = bitcast.f32 8388608:i64
+  %r27: f32 = call log2_f32(%a27_0)
+  %b27: i64 = bitcast.i64 %r27
+  call w_u64_hex(%w, %b27)
+  call w_char(%w, 10:i64)
+  %a28_0: f32 = bitcast.f32 1065353216:i64
+  %r28: f32 = call log2_f32(%a28_0)
+  %b28: i64 = bitcast.i64 %r28
+  call w_u64_hex(%w, %b28)
+  call w_char(%w, 10:i64)
+  %a29_0: f32 = bitcast.f32 0:i64
+  %r29: f32 = call log2_f32(%a29_0)
+  %b29: i64 = bitcast.i64 %r29
+  call w_u64_hex(%w, %b29)
+  call w_char(%w, 10:i64)
+  %a30_0: f32 = bitcast.f32 1073741824:i64
+  %a30_1: f32 = bitcast.f32 1092616192:i64
+  %r30: f32 = call pow_f32(%a30_0, %a30_1)
+  %b30: i64 = bitcast.i64 %r30
+  call w_u64_hex(%w, %b30)
+  call w_char(%w, 10:i64)
+  %a31_0: f32 = bitcast.f32 3221225472:i64
+  %a31_1: f32 = bitcast.f32 1077936128:i64
+  %r31: f32 = call pow_f32(%a31_0, %a31_1)
+  %b31: i64 = bitcast.i64 %r31
+  call w_u64_hex(%w, %b31)
+  call w_char(%w, 10:i64)
+  %a32_0: f32 = bitcast.f32 3221225472:i64
+  %a32_1: f32 = bitcast.f32 1073741824:i64
+  %r32: f32 = call pow_f32(%a32_0, %a32_1)
+  %b32: i64 = bitcast.i64 %r32
+  call w_u64_hex(%w, %b32)
+  call w_char(%w, 10:i64)
+  %a33_0: f32 = bitcast.f32 3221225472:i64
+  %a33_1: f32 = bitcast.f32 1056964608:i64
+  %r33: f32 = call pow_f32(%a33_0, %a33_1)
+  %b33: i64 = bitcast.i64 %r33
+  %n33: bool = ne.f32 %r33, %r33
+  %z33: i64 = select.i64 %n33, 2143289344:i64, %b33
+  call w_u64_hex(%w, %z33)
+  call w_char(%w, 10:i64)
+  %a34_0: f32 = bitcast.f32 2143289344:i64
+  %a34_1: f32 = bitcast.f32 0:i64
+  %r34: f32 = call pow_f32(%a34_0, %a34_1)
+  %b34: i64 = bitcast.i64 %r34
+  call w_u64_hex(%w, %b34)
+  call w_char(%w, 10:i64)
+  %a35_0: f32 = bitcast.f32 1065353216:i64
+  %a35_1: f32 = bitcast.f32 2143289344:i64
+  %r35: f32 = call pow_f32(%a35_0, %a35_1)
+  %b35: i64 = bitcast.i64 %r35
+  call w_u64_hex(%w, %b35)
+  call w_char(%w, 10:i64)
+  %a36_0: f32 = bitcast.f32 0:i64
+  %a36_1: f32 = bitcast.f32 3212836864:i64
+  %r36: f32 = call pow_f32(%a36_0, %a36_1)
+  %b36: i64 = bitcast.i64 %r36
+  call w_u64_hex(%w, %b36)
+  call w_char(%w, 10:i64)
+  %a37_0: f32 = bitcast.f32 2147483648:i64
+  %a37_1: f32 = bitcast.f32 3212836864:i64
+  %r37: f32 = call pow_f32(%a37_0, %a37_1)
+  %b37: i64 = bitcast.i64 %r37
+  call w_u64_hex(%w, %b37)
+  call w_char(%w, 10:i64)
+  %a38_0: f32 = bitcast.f32 0:i64
+  %a38_1: f32 = bitcast.f32 1073741824:i64
+  %r38: f32 = call pow_f32(%a38_0, %a38_1)
+  %b38: i64 = bitcast.i64 %r38
+  call w_u64_hex(%w, %b38)
+  call w_char(%w, 10:i64)
+  %a39_0: f32 = bitcast.f32 2147483648:i64
+  %a39_1: f32 = bitcast.f32 1077936128:i64
+  %r39: f32 = call pow_f32(%a39_0, %a39_1)
+  %b39: i64 = bitcast.i64 %r39
+  call w_u64_hex(%w, %b39)
+  call w_char(%w, 10:i64)
+  %a40_0: f32 = bitcast.f32 2139095040:i64
+  %a40_1: f32 = bitcast.f32 3221225472:i64
+  %r40: f32 = call pow_f32(%a40_0, %a40_1)
+  %b40: i64 = bitcast.i64 %r40
+  call w_u64_hex(%w, %b40)
+  call w_char(%w, 10:i64)
+  %a41_0: f32 = bitcast.f32 4286578688:i64
+  %a41_1: f32 = bitcast.f32 1077936128:i64
+  %r41: f32 = call pow_f32(%a41_0, %a41_1)
+  %b41: i64 = bitcast.i64 %r41
+  call w_u64_hex(%w, %b41)
+  call w_char(%w, 10:i64)
+  %a42_0: f32 = bitcast.f32 1056964608:i64
+  %a42_1: f32 = bitcast.f32 2139095040:i64
+  %r42: f32 = call pow_f32(%a42_0, %a42_1)
+  %b42: i64 = bitcast.i64 %r42
+  call w_u64_hex(%w, %b42)
+  call w_char(%w, 10:i64)
+  %a43_0: f32 = bitcast.f32 1073741824:i64
+  %a43_1: f32 = bitcast.f32 2139095040:i64
+  %r43: f32 = call pow_f32(%a43_0, %a43_1)
+  %b43: i64 = bitcast.i64 %r43
+  call w_u64_hex(%w, %b43)
+  call w_char(%w, 10:i64)
+  %a44_0: f32 = bitcast.f32 3212836864:i64
+  %a44_1: f32 = bitcast.f32 2139095040:i64
+  %r44: f32 = call pow_f32(%a44_0, %a44_1)
+  %b44: i64 = bitcast.i64 %r44
+  call w_u64_hex(%w, %b44)
+  call w_char(%w, 10:i64)
+  %a45_0: f32 = bitcast.f32 1082130432:i64
+  %a45_1: f32 = bitcast.f32 1056964608:i64
+  %r45: f32 = call pow_f32(%a45_0, %a45_1)
+  %b45: i64 = bitcast.i64 %r45
+  call w_u64_hex(%w, %b45)
+  call w_char(%w, 10:i64)
+  %a46_0: f32 = bitcast.f32 1092616192:i64
+  %a46_1: f32 = bitcast.f32 1109393408:i64
+  %r46: f32 = call pow_f32(%a46_0, %a46_1)
+  %b46: i64 = bitcast.i64 %r46
+  call w_u64_hex(%w, %b46)
+  call w_char(%w, 10:i64)
+  %a47_0: f32 = bitcast.f32 1092616192:i64
+  %a47_1: f32 = bitcast.f32 3259498496:i64
+  %r47: f32 = call pow_f32(%a47_0, %a47_1)
+  %b47: i64 = bitcast.i64 %r47
+  call w_u64_hex(%w, %b47)
+  call w_char(%w, 10:i64)
+  %a48_0: f32 = bitcast.f32 1065353216:i64
+  %r48: f32 = call asin_f32(%a48_0)
+  %b48: i64 = bitcast.i64 %r48
+  call w_u64_hex(%w, %b48)
+  call w_char(%w, 10:i64)
+  %a49_0: f32 = bitcast.f32 3212836864:i64
+  %r49: f32 = call asin_f32(%a49_0)
+  %b49: i64 = bitcast.i64 %r49
+  call w_u64_hex(%w, %b49)
+  call w_char(%w, 10:i64)
+  %a50_0: f32 = bitcast.f32 3212836864:i64
+  %r50: f32 = call acos_f32(%a50_0)
+  %b50: i64 = bitcast.i64 %r50
+  call w_u64_hex(%w, %b50)
+  call w_char(%w, 10:i64)
+  %a51_0: f32 = bitcast.f32 1065353216:i64
+  %r51: f32 = call acos_f32(%a51_0)
+  %b51: i64 = bitcast.i64 %r51
+  call w_u64_hex(%w, %b51)
+  call w_char(%w, 10:i64)
+  %a52_0: f32 = bitcast.f32 2147483648:i64
+  %r52: f32 = call asin_f32(%a52_0)
+  %b52: i64 = bitcast.i64 %r52
+  call w_u64_hex(%w, %b52)
+  call w_char(%w, 10:i64)
+  %a53_0: f32 = bitcast.f32 2139095040:i64
+  %r53: f32 = call atan_f32(%a53_0)
+  %b53: i64 = bitcast.i64 %r53
+  call w_u64_hex(%w, %b53)
+  call w_char(%w, 10:i64)
+  %a54_0: f32 = bitcast.f32 4286578688:i64
+  %r54: f32 = call atan_f32(%a54_0)
+  %b54: i64 = bitcast.i64 %r54
+  call w_u64_hex(%w, %b54)
+  call w_char(%w, 10:i64)
+  %a55_0: f32 = bitcast.f32 2147483648:i64
+  %r55: f32 = call atan_f32(%a55_0)
+  %b55: i64 = bitcast.i64 %r55
+  call w_u64_hex(%w, %b55)
+  call w_char(%w, 10:i64)
+  %a56_0: f32 = bitcast.f32 2143289344:i64
+  %r56: f32 = call atan_f32(%a56_0)
+  %b56: i64 = bitcast.i64 %r56
+  %n56: bool = ne.f32 %r56, %r56
+  %z56: i64 = select.i64 %n56, 2143289344:i64, %b56
+  call w_u64_hex(%w, %z56)
+  call w_char(%w, 10:i64)
+  %a57_0: f32 = bitcast.f32 0:i64
+  %a57_1: f32 = bitcast.f32 2147483648:i64
+  %r57: f32 = call atan2_f32(%a57_0, %a57_1)
+  %b57: i64 = bitcast.i64 %r57
+  call w_u64_hex(%w, %b57)
+  call w_char(%w, 10:i64)
+  %a58_0: f32 = bitcast.f32 2147483648:i64
+  %a58_1: f32 = bitcast.f32 2147483648:i64
+  %r58: f32 = call atan2_f32(%a58_0, %a58_1)
+  %b58: i64 = bitcast.i64 %r58
+  call w_u64_hex(%w, %b58)
+  call w_char(%w, 10:i64)
+  %a59_0: f32 = bitcast.f32 0:i64
+  %a59_1: f32 = bitcast.f32 0:i64
+  %r59: f32 = call atan2_f32(%a59_0, %a59_1)
+  %b59: i64 = bitcast.i64 %r59
+  call w_u64_hex(%w, %b59)
+  call w_char(%w, 10:i64)
+  %a60_0: f32 = bitcast.f32 1065353216:i64
+  %a60_1: f32 = bitcast.f32 0:i64
+  %r60: f32 = call atan2_f32(%a60_0, %a60_1)
+  %b60: i64 = bitcast.i64 %r60
+  call w_u64_hex(%w, %b60)
+  call w_char(%w, 10:i64)
+  %a61_0: f32 = bitcast.f32 3212836864:i64
+  %a61_1: f32 = bitcast.f32 0:i64
+  %r61: f32 = call atan2_f32(%a61_0, %a61_1)
+  %b61: i64 = bitcast.i64 %r61
+  call w_u64_hex(%w, %b61)
+  call w_char(%w, 10:i64)
+  %a62_0: f32 = bitcast.f32 0:i64
+  %a62_1: f32 = bitcast.f32 3212836864:i64
+  %r62: f32 = call atan2_f32(%a62_0, %a62_1)
+  %b62: i64 = bitcast.i64 %r62
+  call w_u64_hex(%w, %b62)
+  call w_char(%w, 10:i64)
+  %a63_0: f32 = bitcast.f32 1065353216:i64
+  %a63_1: f32 = bitcast.f32 1065353216:i64
+  %r63: f32 = call atan2_f32(%a63_0, %a63_1)
+  %b63: i64 = bitcast.i64 %r63
+  call w_u64_hex(%w, %b63)
+  call w_char(%w, 10:i64)
+  %a64_0: f32 = bitcast.f32 1065353216:i64
+  %a64_1: f32 = bitcast.f32 4286578688:i64
+  %r64: f32 = call atan2_f32(%a64_0, %a64_1)
+  %b64: i64 = bitcast.i64 %r64
+  call w_u64_hex(%w, %b64)
+  call w_char(%w, 10:i64)
+  %a65_0: f32 = bitcast.f32 3196059648:i64
+  %r65: f32 = call fract_f32(%a65_0)
+  %b65: i64 = bitcast.i64 %r65
+  call w_u64_hex(%w, %b65)
+  call w_char(%w, 10:i64)
+  %a66_0: f32 = bitcast.f32 1075838976:i64
+  %r66: f32 = call fract_f32(%a66_0)
+  %b66: i64 = bitcast.i64 %r66
+  call w_u64_hex(%w, %b66)
+  call w_char(%w, 10:i64)
+  %a67_0: f32 = bitcast.f32 1084227584:i64
+  %a67_1: f32 = bitcast.f32 3212836864:i64
+  %a67_2: f32 = bitcast.f32 1073741824:i64
+  %r67: f32 = call clamp_f32(%a67_0, %a67_1, %a67_2)
+  %b67: i64 = bitcast.i64 %r67
+  call w_u64_hex(%w, %b67)
+  call w_char(%w, 10:i64)
+  %a68_0: f32 = bitcast.f32 3231711232:i64
+  %a68_1: f32 = bitcast.f32 3212836864:i64
+  %a68_2: f32 = bitcast.f32 1073741824:i64
+  %r68: f32 = call clamp_f32(%a68_0, %a68_1, %a68_2)
+  %b68: i64 = bitcast.i64 %r68
+  call w_u64_hex(%w, %b68)
+  call w_char(%w, 10:i64)
+  %a69_0: f32 = bitcast.f32 1073741824:i64
+  %a69_1: f32 = bitcast.f32 1086324736:i64
+  %a69_2: f32 = bitcast.f32 0:i64
+  %r69: f32 = call mix_f32(%a69_0, %a69_1, %a69_2)
+  %b69: i64 = bitcast.i64 %r69
+  call w_u64_hex(%w, %b69)
+  call w_char(%w, 10:i64)
+  %a70_0: f32 = bitcast.f32 1073741824:i64
+  %a70_1: f32 = bitcast.f32 1086324736:i64
+  %a70_2: f32 = bitcast.f32 1065353216:i64
+  %r70: f32 = call mix_f32(%a70_0, %a70_1, %a70_2)
+  %b70: i64 = bitcast.i64 %r70
+  call w_u64_hex(%w, %b70)
+  call w_char(%w, 10:i64)
+  %a71_0: f32 = bitcast.f32 1073741824:i64
+  %a71_1: f32 = bitcast.f32 1086324736:i64
+  %a71_2: f32 = bitcast.f32 1048576000:i64
+  %r71: f32 = call mix_f32(%a71_0, %a71_1, %a71_2)
+  %b71: i64 = bitcast.i64 %r71
+  call w_u64_hex(%w, %b71)
+  call w_char(%w, 10:i64)
+  %a72_0: f32 = bitcast.f32 0:i64
+  %a72_1: f32 = bitcast.f32 1065353216:i64
+  %a72_2: f32 = bitcast.f32 3212836864:i64
+  %r72: f32 = call smoothstep_f32(%a72_0, %a72_1, %a72_2)
+  %b72: i64 = bitcast.i64 %r72
+  call w_u64_hex(%w, %b72)
+  call w_char(%w, 10:i64)
+  %a73_0: f32 = bitcast.f32 0:i64
+  %a73_1: f32 = bitcast.f32 1065353216:i64
+  %a73_2: f32 = bitcast.f32 1073741824:i64
+  %r73: f32 = call smoothstep_f32(%a73_0, %a73_1, %a73_2)
+  %b73: i64 = bitcast.i64 %r73
+  call w_u64_hex(%w, %b73)
+  call w_char(%w, 10:i64)
+  %a74_0: f32 = bitcast.f32 0:i64
+  %a74_1: f32 = bitcast.f32 1065353216:i64
+  %a74_2: f32 = bitcast.f32 1056964608:i64
+  %r74: f32 = call smoothstep_f32(%a74_0, %a74_1, %a74_2)
+  %b74: i64 = bitcast.i64 %r74
+  call w_u64_hex(%w, %b74)
+  call w_char(%w, 10:i64)
+  %f: i64 = call w_flush(%w)
+  ret 0:i64
+}
