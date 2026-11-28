@@ -339,7 +339,9 @@ static int dev_again(VWait *v) {
   static int maxr = -1;
   if (maxr < 0) {
     const char *e = getenv("RIGVK_DEVICE_RETRIES");
-    long m = e && *e ? strtol(e, NULL, 10) : DEV_MAX_RETRIES;
+    char *end = NULL;
+    long m = e && *e ? strtol(e, &end, 10) : DEV_MAX_RETRIES;
+    if (end && *end) m = DEV_MAX_RETRIES;
     maxr = m < 0 ? 0 : m > DEV_MAX_RETRIES ? DEV_MAX_RETRIES : (int)m;
   }
   if (v->tries >= maxr || v->waited >= v->limit) return 0;
@@ -2209,9 +2211,10 @@ static int client_match(const char *l, const char *test, int nv) {
   if (nv) return !strncmp(l, "/dev/nvidia", 11) && l[11] >= '0' && l[11] <= '9';
   return !strncmp(l, "/dev/dri/renderD", 16) || !strncmp(l, "/dev/dri/card", 13);
 }
-static long gpu_clients(void) {
-  const char *test = getenv("RIGVK_TEST_CLIENT_NODE");
-  if (test && !*test) test = NULL;
+static long gpu_clients(const pid_t *held, int nheld) {
+  const char *tenv = getenv("RIGVK_TEST_CLIENT_NODE");
+  char tbuf[4096];
+  const char *test = tenv && *tenv ? (realpath(tenv, tbuf) ? tbuf : tenv) : NULL;
   int nv = access("/dev/nvidia0", F_OK) == 0;
   DIR *p = opendir("/proc");
   if (!p) return 0;
@@ -2241,6 +2244,9 @@ static long gpu_clients(void) {
     int skip = pid == self;
     for (int i = 0; i < na && !skip; ++i) skip = anc[i] == pid;
     if (skip) continue;
+    int is_holder = 0;
+    for (int i = 0; i < nheld && !is_holder; ++i) is_holder = held[i] == pid;
+    if (is_holder) { n++; continue; }
     char path[300], link[256];
     snprintf(path, sizeof path, "/proc/%s/fd", e->d_name);
     int dfd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
@@ -2286,7 +2292,7 @@ static int slot_alive(int dfd, const char *name) {
   close(fd);
   return alive;
 }
-typedef struct { long used, ownmax; int owner; long ahead; } SlotScan;
+typedef struct { long used, ownmax; int owner, nh; long ahead; pid_t hp[256]; } SlotScan;
 enum { SLOT_OWNERS = 256 };
 static char slot_keys[SLOT_OWNERS][512];
 static long slot_w[SLOT_OWNERS];
@@ -2303,6 +2309,7 @@ static void slot_scan(int dfd, const char *key, uint64_t ticket, SlotScan *s) {
     if (!h && !q) continue;
     if (!slot_alive(dfd, n)) { unlinkat(dfd, n, 0); continue; }
     if (q) { if (strtoull(n + 2, NULL, 10) < ticket) s->ahead++; continue; }
+    if (s->nh < 256) s->hp[s->nh++] = (pid_t)atoi(n + 2);
     char b[600] = {0};
     int fd = openat(dfd, n, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
     if (fd < 0) continue;
@@ -2390,7 +2397,7 @@ static void slot_take(uint64_t parent) {
     lk = slot_lock(dfd);
     slot_scan(dfd, key, ticket, &sc);
     int fits = !sc.ahead && sc.used + weight <= total;
-    if (fits && maxc && !sc.owner && (clients < 0 || now_us() - counted >= 1000000)) { clients = gpu_clients(); counted = now_us(); }
+    if (fits && maxc && !sc.owner && (clients < 0 || now_us() - counted >= 1000000)) { clients = gpu_clients(sc.hp, sc.nh); counted = now_us(); }
     int joins = sc.owner && sc.used - sc.ownmax + (weight > sc.ownmax ? weight : sc.ownmax) <= total;
     if (joins || (!sc.owner && fits && (!maxc || clients < maxc))) {
       snprintf(hn, sizeof hn, "h-%d-%llu", (int)getpid(), (unsigned long long)now_us());
