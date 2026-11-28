@@ -802,7 +802,7 @@ $R tests/rig/mem16.rig -o "$T/mem16_r0" --regs 0 2>/dev/null; d=$(dis "$T/mem16_
 echo "$d" | grep -qE '66 41 89 03 +\smov +WORD PTR \[r11\],ax' && ok mem16:regs0:store16_spilled || bad mem16:regs0:store16_spilled missing
 echo "$d" | grep -qE 'push +ax' && bad mem16:regs0:no_push16 present || ok mem16:regs0:no_push16
 err bad_escape bad_literal
-err not_in_kernel_store16 not_in_kernel
+err not_in_kernel_store8 not_in_kernel
 
 Y='ymm[0-9]+'
 run vecfp 7 "$(python3 tools/vecref.py vecfp)"
@@ -846,7 +846,7 @@ ops vec4ops 'c4 e3 79 21 c1 10 +\svinsertps +xmm0,xmm0,xmm1,0x10' 'c4 c3 79 04 c
   'c5 fb 10 47 04 +\svmovsd +xmm0,QWORD PTR \[rdi\+0x4\]' 'c4 e3 79 21 47 0c 20 +\svinsertps +xmm0,xmm0,DWORD PTR \[rdi\+0xc\],0x20'
 run u32ops 6 "$(python3 tools/vecref.py u32ops)"
 run half 7 "$(python3 tools/vecref.py half)"
-ops half 'c4 e2 79 13 c0 +\svcvtph2ps +xmm0,xmm0' 'c5 f9 c4 83 fe 0f 00 +\svpinsrw +xmm0,xmm0,WORD PTR \[rbx\+0xffe\],0x0' 'c4 c3 79 1d c7 00 +\svcvtps2ph +xmm15,xmm0,0x0' \
+ops half 'c5 f9 ef c0 +\svpxor +xmm0,xmm0,xmm0' 'c4 e2 79 13 c0 +\svcvtph2ps +xmm0,xmm0' 'c5 f9 c4 83 fe 0f 00 +\svpinsrw +xmm0,xmm0,WORD PTR \[rbx\+0xffe\],0x0' 'c4 c3 79 1d c7 00 +\svcvtps2ph +xmm15,xmm0,0x0' \
   'c4 63 79 15 bb fe 0f +\svpextrw +WORD PTR \[rbx\+0xffe\],xmm15,0x0' 'c4 e2 79 13 83 f8 0f +\svcvtph2ps +xmm0,QWORD PTR \[rbx\+0xff8\]' \
   'c4 e3 79 1d 83 f8 0f +\svcvtps2ph +QWORD PTR \[rbx\+0xff8\],xmm0,0x0' '66 c7 03 00 7c +\smov +WORD PTR \[rbx\],0x7c00'
 ops u32ops '41 0f 92 c2 +\ssetb +r10b' '41 0f 96 c1 +\ssetbe +r9b' '41 0f 97 c0 +\sseta +r8b' '40 0f 93 c7 +\ssetae +dil' '31 d2 +\sxor +edx,edx' \

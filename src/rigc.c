@@ -4187,7 +4187,7 @@ static void emit_ins(Ins *x, u32 next) {
       vx(1, 3, 0, 0, 0, 0x17, r, m);
       e8(2);
     } else if (x->nx == 2 && isvec(x->t)) {
-      if (S->fl & VF_CONST) { u32 h = f32_to_f16((u32)S->bits); e8(0x66); rx(0, 0xC7, 0, m); e8((u8)h); e8((u8)(h >> 8)); }
+      if ((S->fl & VF_CONST) && x->t == TF32) { u32 h = f32_to_f16((u32)S->bits); e8(0x66); rx(0, 0xC7, 0, m); e8((u8)h); e8((u8)(h >> 8)); }
       else {
         u8 r = S->reg >= 0 ? (u8)S->reg : (vld(VTMP, SL(S->off), x->t), VTMP);
         if (x->t == TV4) { vx(1, 3, 0, 0, 0, 0x1D, r, m); e8(0); }

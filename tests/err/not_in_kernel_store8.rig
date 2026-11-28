@@ -1,5 +1,5 @@
 kernel fn k(%buf: ptr, %n: i64) -> void {
 entry:
-  store16.i64 %buf, %n
+  store8.i64 %buf, %n
   ret
 }
