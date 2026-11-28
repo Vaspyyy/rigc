@@ -1,0 +1,479 @@
+import "std/gpu.rig"
+import "std/gpool.rig"
+import "std/kcpu.rig"
+
+const N: i64 = 4096:i64
+const CAPA: i64 = 4096:i64
+const CAPB: i64 = 512:i64
+const POOLA: i64 = 0:i64
+const POOLB: i64 = 65536:i64
+const TABA: i64 = 81920:i64
+const TABB: i64 = 98304:i64
+const SNAP: i64 = 114688:i64
+
+kernel fn act(%pool: ptr, %table: ptr, %n: i32, %pass: i32) -> void {
+entry:
+  %g: i64 = global_id 0:i64
+  %c: i32 = trunc.i32 %g
+  %o: i64 = shl.i64 %g, 2:i64
+  %tp: ptr = ptradd.ptr %table, %o
+  %cur: i32 = load.i32 %tp
+  %h0: i32 = mul.i32 %c, -1640531535:i32
+  %pm: i32 = mul.i32 %pass, -2048144789:i32
+  %h1: i32 = xor.i32 %h0, %pm
+  %hs: i32 = shr.i32 %h1, 15:i32
+  %h2: i32 = xor.i32 %h1, %hs
+  %h3: i32 = mul.i32 %h2, 739982445:i32
+  %hs2: i32 = shr.i32 %h3, 13:i32
+  %h4: i32 = xor.i32 %h3, %hs2
+  %wb: i32 = and.i32 %h4, 3:i32
+  %want: bool = ne.i32 %wb, 0:i32
+  %has: bool = ge.i32 %cur, 0:i32
+  %nw: bool = xor.bool %want, 1:bool
+  %fr: bool = and.bool %has, %nw
+  br %fr, dofree, afterfree
+dofree:
+  call gpool_free(%pool, %cur)
+  store.i32 %tp, -1:i32
+  br afterfree
+afterfree:
+  %nh: bool = xor.bool %has, 1:bool
+  %need: bool = and.bool %nh, %want
+  %pb: i32 = and.i32 %c, 64:i32
+  %sgp: bool = ne.i32 %pb, 0:i32
+  br %sgp, sgpath, plain
+plain:
+  br %need, palloc, done
+palloc:
+  %idx: i32 = call gpool_alloc(%pool)
+  store.i32 %tp, %idx
+  br done
+sgpath:
+  %w: i32 = select.i32 %need, 1:i32, 0:i32
+  %k: i32 = sg_prefix.i32 %w
+  %tot: i32 = sg_add.i32 %w
+  %e: bool = sg_elect
+  br %e, claim, noclaim
+claim:
+  %b: i32 = call gpool_alloc_n(%pool, %tot)
+  br joined(%b)
+noclaim:
+  br joined(0:i32)
+joined(%bv: i32):
+  %base: i32 = sg_bcast.i32 %bv
+  br %need, take, done
+take:
+  %ti: i32 = call gpool_take(%pool, %base, %k)
+  store.i32 %tp, %ti
+  br done
+done:
+  ret
+}
+
+fn ld(%p: ptr, %off: i64) -> i64 {
+entry:
+  %q: ptr = ptradd.ptr %p, %off
+  %v: i64 = load32.i64 %q
+  %s: i64 = shl.i64 %v, 32:i64
+  %r: i64 = sar.i64 %s, 32:i64
+  ret %r
+}
+
+fn inv(%pool: ptr, %table: ptr, %n: i64, %cap: i64, %seen: ptr) -> bool {
+entry:
+  br clr(0:i64)
+clr(%i: i64):
+  %cm: bool = lt.i64 %i, %cap
+  br %cm, clr1(%i), hdr
+clr1(%i1: i64):
+  %sp: ptr = ptradd.ptr %seen, %i1
+  store8.i64 %sp, 0:i64
+  %i2: i64 = add.i64 %i1, 1:i64
+  br clr(%i2)
+hdr:
+  %top: i64 = call ld(%pool, $GPOOL_TOP)
+  %pend: i64 = call ld(%pool, $GPOOL_PEND)
+  %al: i64 = call ld(%pool, $GPOOL_ALLOC)
+  %pc: i64 = call ld(%pool, $GPOOL_CAP)
+  %ta: i64 = add.i64 %top, %al
+  %h0: bool = eq.i64 %pend, 0:i64
+  %h1: bool = eq.i64 %ta, %cap
+  %h2: bool = eq.i64 %pc, %cap
+  %h3: bool = ge.i64 %top, 0:i64
+  %ha: bool = and.bool %h0, %h1
+  %hb: bool = and.bool %h2, %h3
+  %hok: bool = and.bool %ha, %hb
+  br %hok, tab(0:i64, 0:i64), no
+tab(%c: i64, %live: i64):
+  %tm: bool = lt.i64 %c, %n
+  br %tm, tab1(%c, %live), stk(0:i64, %live)
+tab1(%c1: i64, %l1: i64):
+  %co: i64 = shl.i64 %c1, 2:i64
+  %v: i64 = call ld(%table, %co)
+  %c2: i64 = add.i64 %c1, 1:i64
+  %neg: bool = eq.i64 %v, -1:i64
+  br %neg, tab(%c2, %l1), tab2(%c2, %l1, %v)
+tab2(%c3: i64, %l2: i64, %v2: i64):
+  %r0: bool = ge.i64 %v2, 0:i64
+  %r1: bool = lt.i64 %v2, %cap
+  %rok: bool = and.bool %r0, %r1
+  br %rok, tab3(%c3, %l2, %v2), no
+tab3(%c4: i64, %l3: i64, %v3: i64):
+  %sq: ptr = ptradd.ptr %seen, %v3
+  %sv: i64 = load8.i64 %sq
+  %fresh: bool = eq.i64 %sv, 0:i64
+  store8.i64 %sq, 1:i64
+  %l4: i64 = add.i64 %l3, 1:i64
+  br %fresh, tab(%c4, %l4), no
+stk(%s: i64, %lv: i64):
+  %sm: bool = lt.i64 %s, %top
+  br %sm, stk1(%s, %lv), fin(%lv)
+stk1(%s1: i64, %lv1: i64):
+  %so: i64 = shl.i64 %s1, 2:i64
+  %so2: i64 = add.i64 %so, $GPOOL_STACK
+  %x: i64 = call ld(%pool, %so2)
+  %x0: bool = ge.i64 %x, 0:i64
+  %x1: bool = lt.i64 %x, %cap
+  %xok: bool = and.bool %x0, %x1
+  %s2: i64 = add.i64 %s1, 1:i64
+  br %xok, stk2(%s2, %lv1, %x), no
+stk2(%s3: i64, %lv2: i64, %x2: i64):
+  %xq: ptr = ptradd.ptr %seen, %x2
+  %xv: i64 = load8.i64 %xq
+  %xf: bool = eq.i64 %xv, 0:i64
+  store8.i64 %xq, 1:i64
+  br %xf, stk(%s3, %lv2), no
+fin(%lf: i64):
+  %okl: bool = eq.i64 %lf, %al
+  ret %okl
+no:
+  ret 0:bool
+}
+
+fn same_live(%a: ptr, %b: ptr, %n: i64) -> bool {
+entry:
+  br loop(0:i64)
+loop(%i: i64):
+  %m: bool = lt.i64 %i, %n
+  br %m, body(%i), yes
+body(%i1: i64):
+  %o: i64 = shl.i64 %i1, 2:i64
+  %x: i64 = call ld(%a, %o)
+  %y: i64 = call ld(%b, %o)
+  %xl: bool = ge.i64 %x, 0:i64
+  %yl: bool = ge.i64 %y, 0:i64
+  %eq: bool = eq.bool %xl, %yl
+  %i2: i64 = add.i64 %i1, 1:i64
+  br %eq, loop(%i2), no
+yes:
+  ret 1:bool
+no:
+  ret 0:bool
+}
+
+fn same_hdr(%a: ptr, %b: ptr) -> bool {
+entry:
+  br loop(0:i64)
+loop(%o: i64):
+  %m: bool = lt.i64 %o, 24:i64
+  br %m, body(%o), yes
+body(%o1: i64):
+  %x: i64 = call ld(%a, %o1)
+  %y: i64 = call ld(%b, %o1)
+  %eq: bool = eq.i64 %x, %y
+  %o2: i64 = add.i64 %o1, 4:i64
+  br %eq, loop(%o2), no
+yes:
+  ret 1:bool
+no:
+  ret 0:bool
+}
+
+fn add_act(%g: ptr, %pool: ptr, %table: ptr, %pass: i64) -> i64 {
+entry:
+  %pc: ptr = call gpu_pc(%g)
+  store.ptr %pc, %pool
+  %p1: ptr = ptradd.ptr %pc, 8:i64
+  store.ptr %p1, %table
+  %p2: ptr = ptradd.ptr %pc, 16:i64
+  store32.i64 %p2, $N
+  %p3: ptr = ptradd.ptr %pc, 24:i64
+  store32.i64 %p3, %pass
+  %nm: ptr = str "act\0"
+  %gx: i64 = shr.i64 $N, 6:i64
+  %r: i64 = call gpu_add_dispatch(%g, %nm, %gx, 1:i64, 1:i64)
+  ret %r
+}
+
+fn gpu_pass(%g: ptr, %heap: ptr, %pass: i64) -> i64 {
+entry:
+  %pa: ptr = ptradd.ptr %heap, $POOLA
+  %pb: ptr = ptradd.ptr %heap, $POOLB
+  %ta: ptr = ptradd.ptr %heap, $TABA
+  %tb: ptr = ptradd.ptr %heap, $TABB
+  %sn: ptr = ptradd.ptr %heap, $SNAP
+  %ga: ptr = call gpu_addr(%g, %pa)
+  %gb: ptr = call gpu_addr(%g, %pb)
+  %gta: ptr = call gpu_addr(%g, %ta)
+  %gtb: ptr = call gpu_addr(%g, %tb)
+  %gsn: ptr = call gpu_addr(%g, %sn)
+  call gpu_begin(%g)
+  %r0: i64 = call add_act(%g, %ga, %gta, %pass)
+  %r1: i64 = call gpool_add_commit(%g, %ga, $CAPA)
+  %r2: i64 = call add_act(%g, %gb, %gtb, %pass)
+  %first: bool = eq.i64 %pass, 1:i64
+  br %first, snap, rest
+snap:
+  %r3: i64 = call gpu_add_copy(%g, %gsn, %gb, 24:i64)
+  br rest
+rest:
+  %r4: i64 = call gpool_add_commit(%g, %gb, $CAPB)
+  %ra: i64 = or.i64 %r0, %r1
+  %rb: i64 = or.i64 %r2, %r4
+  %rr: i64 = or.i64 %ra, %rb
+  %bad: bool = ne.i64 %rr, 0:i64
+  br %bad, fail, go
+go:
+  %s: i64 = call gpu_submit_chain(%g)
+  ret %s
+fail:
+  ret -1:i64
+}
+
+fn cpu_pass(%pc: ptr, %mem: ptr, %pass: i64) -> i64 {
+entry:
+  %pa: ptr = ptradd.ptr %mem, $POOLA
+  %pb: ptr = ptradd.ptr %mem, $POOLB
+  %ta: ptr = ptradd.ptr %mem, $TABA
+  %tb: ptr = ptradd.ptr %mem, $TABB
+  %sn: ptr = ptradd.ptr %mem, $SNAP
+  %gx: i64 = shr.i64 $N, 6:i64
+  %p1: ptr = ptradd.ptr %pc, 8:i64
+  %p2: ptr = ptradd.ptr %pc, 16:i64
+  %p3: ptr = ptradd.ptr %pc, 24:i64
+  store.ptr %pc, %pa
+  store.ptr %p1, %ta
+  store32.i64 %p2, $N
+  store32.i64 %p3, %pass
+  %r0: i64 = cpu_dispatch act, %pc, %gx, 1:i64, 1:i64
+  %ga: i64 = call gpool_groups($CAPA)
+  %r1: i64 = cpu_dispatch gpool_commit, %pc, %ga, 1:i64, 1:i64
+  %r2: i64 = cpu_dispatch gpool_commit_fix, %pc, 1:i64, 1:i64, 1:i64
+  store.ptr %pc, %pb
+  store.ptr %p1, %tb
+  %r3: i64 = cpu_dispatch act, %pc, %gx, 1:i64, 1:i64
+  %first: bool = eq.i64 %pass, 1:i64
+  br %first, snap, rest
+snap:
+  %h0: i64 = load.i64 %pb
+  store.i64 %sn, %h0
+  %pb8: ptr = ptradd.ptr %pb, 8:i64
+  %sn8: ptr = ptradd.ptr %sn, 8:i64
+  %h1: i64 = load.i64 %pb8
+  store.i64 %sn8, %h1
+  %pb16: ptr = ptradd.ptr %pb, 16:i64
+  %sn16: ptr = ptradd.ptr %sn, 16:i64
+  %h2: i64 = load.i64 %pb16
+  store.i64 %sn16, %h2
+  br rest
+rest:
+  %gb: i64 = call gpool_groups($CAPB)
+  %r4: i64 = cpu_dispatch gpool_commit, %pc, %gb, 1:i64, 1:i64
+  %r5: i64 = cpu_dispatch gpool_commit_fix, %pc, 1:i64, 1:i64, 1:i64
+  %ra: i64 = or.i64 %r0, %r1
+  %rb: i64 = or.i64 %r2, %r3
+  %rc: i64 = or.i64 %r4, %r5
+  %rd: i64 = or.i64 %ra, %rb
+  %r: i64 = or.i64 %rd, %rc
+  ret %r
+}
+
+fn fill_m1(%p: ptr, %n: i64) -> void {
+entry:
+  br loop(0:i64)
+loop(%i: i64):
+  %m: bool = lt.i64 %i, %n
+  br %m, body(%i), done
+body(%i1: i64):
+  %o: i64 = shl.i64 %i1, 2:i64
+  %q: ptr = ptradd.ptr %p, %o
+  store.i32 %q, -1:i32
+  %i2: i64 = add.i64 %i1, 1:i64
+  br loop(%i2)
+done:
+  ret
+}
+
+fn waits(%g: ptr, %s: i64) -> i64 {
+entry:
+  %s1: i64 = sub.i64 %s, 1:i64
+  %s2: i64 = sub.i64 %s, 2:i64
+  %s3: i64 = sub.i64 %s, 3:i64
+  %w0: i64 = call gpu_wait_seq(%g, %s3)
+  %w1: i64 = call gpu_wait_seq(%g, %s2)
+  %w2: i64 = call gpu_wait_seq(%g, %s1)
+  %w3: i64 = call gpu_wait_seq(%g, %s)
+  %a: i64 = or.i64 %w0, %w1
+  %b: i64 = or.i64 %w2, %w3
+  %r: i64 = or.i64 %a, %b
+  ret %r
+}
+
+fn main() -> i64 {
+entry:
+  %helper: ptr = str "build/rigvk\0"
+  %g: ptr = call gpu_open(%helper, 4194304:i64, 0:i64)
+  %null: bool = eq.ptr %g, 0:ptr
+  br %null, e10, go
+go:
+  %sgs: i64 = call gpu_subgroup_size(%g)
+  %has_sg: bool = gt.i64 %sgs, 0:i64
+  br %has_sg, go2, e19
+go2:
+  %mod: ptr = spirv_module
+  %lr: i64 = call gpu_load(%g, %mod)
+  %pa0: i64 = call gpu_prepare_all(%g)
+  %heap: ptr = call gpu_heap(%g)
+  %pa: ptr = ptradd.ptr %heap, $POOLA
+  %pb: ptr = ptradd.ptr %heap, $POOLB
+  %ta: ptr = ptradd.ptr %heap, $TABA
+  %tb: ptr = ptradd.ptr %heap, $TABB
+  %ga: ptr = call gpu_addr(%g, %pa)
+  %gb: ptr = call gpu_addr(%g, %pb)
+  %gta: ptr = call gpu_addr(%g, %ta)
+  %gtb: ptr = call gpu_addr(%g, %tb)
+  call gpu_begin(%g)
+  %i0: i64 = call gpool_add_reset(%g, %ga, $CAPA)
+  %i1: i64 = call gpool_add_reset(%g, %gb, $CAPB)
+  %nb: i64 = shl.i64 $N, 2:i64
+  %i2: i64 = call gpu_add_fill(%g, %gta, 0xffffffff:i64, %nb)
+  %i3: i64 = call gpu_add_fill(%g, %gtb, 0xffffffff:i64, %nb)
+  %st0: i64 = call gpu_submit(%g)
+  %st0ok: bool = eq.i64 %st0, 0:i64
+  br %st0ok, chain, e11
+chain:
+  %q1: i64 = call gpu_pass(%g, %heap, 1:i64)
+  %q2: i64 = call gpu_pass(%g, %heap, 2:i64)
+  %q3: i64 = call gpu_pass(%g, %heap, 3:i64)
+  %q4: i64 = call gpu_pass(%g, %heap, 4:i64)
+  %wa: i64 = call waits(%g, %q4)
+  %q5: i64 = call gpu_pass(%g, %heap, 5:i64)
+  %q6: i64 = call gpu_pass(%g, %heap, 6:i64)
+  %q7: i64 = call gpu_pass(%g, %heap, 7:i64)
+  %q8: i64 = call gpu_pass(%g, %heap, 8:i64)
+  %wb: i64 = call waits(%g, %q8)
+  %w: i64 = or.i64 %wa, %wb
+  %q8ok: bool = eq.i64 %q8, 8:i64
+  %wok: bool = eq.i64 %w, 0:i64
+  %chok: bool = and.bool %q8ok, %wok
+  br %chok, cpu, e12
+cpu:
+  %m: i64 = syscall 9:i64, 0:i64, 1048576:i64, 3:i64, 0x22:i64, -1:i64, 0:i64
+  %mem: ptr = inttoptr.ptr %m
+  %pc: ptr = alloca 128:i64
+  %ca: ptr = ptradd.ptr %mem, $POOLA
+  %cb: ptr = ptradd.ptr %mem, $POOLB
+  %cta: ptr = ptradd.ptr %mem, $TABA
+  %ctb: ptr = ptradd.ptr %mem, $TABB
+  store.ptr %pc, %ca
+  %pc8: ptr = ptradd.ptr %pc, 8:i64
+  store32.i64 %pc8, $CAPA
+  %gra: i64 = call gpool_groups($CAPA)
+  %c0: i64 = cpu_dispatch gpool_reset, %pc, %gra, 1:i64, 1:i64
+  store.ptr %pc, %cb
+  store32.i64 %pc8, $CAPB
+  %grb: i64 = call gpool_groups($CAPB)
+  %c1: i64 = cpu_dispatch gpool_reset, %pc, %grb, 1:i64, 1:i64
+  call fill_m1(%cta, $N)
+  call fill_m1(%ctb, $N)
+  %k1: i64 = call cpu_pass(%pc, %mem, 1:i64)
+  %k2: i64 = call cpu_pass(%pc, %mem, 2:i64)
+  %k3: i64 = call cpu_pass(%pc, %mem, 3:i64)
+  %k4: i64 = call cpu_pass(%pc, %mem, 4:i64)
+  %k5: i64 = call cpu_pass(%pc, %mem, 5:i64)
+  %k6: i64 = call cpu_pass(%pc, %mem, 6:i64)
+  %k7: i64 = call cpu_pass(%pc, %mem, 7:i64)
+  %k8: i64 = call cpu_pass(%pc, %mem, 8:i64)
+  %ka: i64 = or.i64 %k1, %k2
+  %kb: i64 = or.i64 %k3, %k4
+  %kc: i64 = or.i64 %k5, %k6
+  %kd: i64 = or.i64 %k7, %k8
+  %ke: i64 = or.i64 %ka, %kb
+  %kf: i64 = or.i64 %kc, %kd
+  %kg: i64 = or.i64 %ke, %kf
+  %kh: i64 = or.i64 %c0, %c1
+  %k: i64 = or.i64 %kg, %kh
+  %kok: bool = eq.i64 %k, 0:i64
+  br %kok, cmpa, e13
+cmpa:
+  %seen: ptr = alloca 4096:i64
+  %v1: bool = call inv(%pa, %ta, $N, $CAPA, %seen)
+  %v2: bool = call inv(%ca, %cta, $N, $CAPA, %seen)
+  %v12: bool = and.bool %v1, %v2
+  br %v12, cmpa2, e14
+cmpa2:
+  %sl: bool = call same_live(%ta, %cta, $N)
+  %sh: bool = call same_hdr(%pa, %ca)
+  %fa: i64 = call ld(%pa, $GPOOL_FAILED)
+  %fa0: bool = eq.i64 %fa, 0:i64
+  %aa: i64 = call ld(%pa, $GPOOL_ALLOC)
+  %ah: i64 = call ld(%pa, $GPOOL_HIGH)
+  %aal: bool = gt.i64 %aa, 2048:i64
+  %ahl: bool = ge.i64 %ah, %aa
+  %aok: bool = and.bool %aal, %ahl
+  %s0: bool = and.bool %sl, %sh
+  %s0b: bool = and.bool %s0, %aok
+  %s1: bool = and.bool %s0b, %fa0
+  br %s1, cmpb, e15
+cmpb:
+  %v3: bool = call inv(%pb, %tb, $N, $CAPB, %seen)
+  %v4: bool = call inv(%cb, %ctb, $N, $CAPB, %seen)
+  %v34: bool = and.bool %v3, %v4
+  br %v34, cmpb2, e16
+cmpb2:
+  %gsn: ptr = ptradd.ptr %heap, $SNAP
+  %csn: ptr = ptradd.ptr %mem, $SNAP
+  %ss: bool = call same_hdr(%gsn, %csn)
+  %fb: i64 = call ld(%gsn, $GPOOL_FAILED)
+  %fbp: bool = gt.i64 %fb, 0:i64
+  %ab: i64 = call ld(%gsn, $GPOOL_ALLOC)
+  %abf: bool = eq.i64 %ab, $CAPB
+  %fb2: i64 = call ld(%pb, $GPOOL_FAILED)
+  %fc2: i64 = call ld(%cb, $GPOOL_FAILED)
+  %fbq: bool = ge.i64 %fb2, %fb
+  %fcq: bool = ge.i64 %fc2, %fb
+  %t0: bool = and.bool %ss, %fbp
+  %t1: bool = and.bool %abf, %fbq
+  %t2: bool = and.bool %t0, %t1
+  %t3: bool = and.bool %t2, %fcq
+  br %t3, fin, e17
+fin:
+  call gpu_close(%g)
+  ret 0:i64
+e10:
+  ret 10:i64
+e11:
+  call gpu_close(%g)
+  ret 11:i64
+e12:
+  call gpu_close(%g)
+  ret 12:i64
+e13:
+  call gpu_close(%g)
+  ret 13:i64
+e14:
+  call gpu_close(%g)
+  ret 14:i64
+e15:
+  call gpu_close(%g)
+  ret 15:i64
+e16:
+  call gpu_close(%g)
+  ret 16:i64
+e17:
+  call gpu_close(%g)
+  ret 17:i64
+e19:
+  call gpu_close(%g)
+  ret 0:i64
+}

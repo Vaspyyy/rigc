@@ -1,0 +1,261 @@
+import "std/gpu.rig"
+
+const GPOOL_TOP: i64 = 0:i64
+const GPOOL_PEND: i64 = 4:i64
+const GPOOL_ALLOC: i64 = 8:i64
+const GPOOL_HIGH: i64 = 12:i64
+const GPOOL_FAILED: i64 = 16:i64
+const GPOOL_CAP: i64 = 20:i64
+const GPOOL_STACK: i64 = 64:i64
+const GPOOL_MAX: i64 = 268435456:i64
+
+fn gpool_bytes(%cap: i64) -> i64
+  require {
+    %c0: bool = gt.i64 %cap, 0:i64
+    check %c0
+    %c1: bool = le.i64 %cap, $GPOOL_MAX
+    check %c1
+  }
+{
+entry:
+  %b: i64 = shl.i64 %cap, 3:i64
+  %r: i64 = add.i64 %b, $GPOOL_STACK
+  ret %r
+}
+
+fn gpool_slot(%pool: ptr, %i: i32) -> ptr {
+entry:
+  %i64: i64 = zext.i64 %i
+  %o: i64 = shl.i64 %i64, 2:i64
+  %o2: i64 = add.i64 %o, $GPOOL_STACK
+  %p: ptr = ptradd.ptr %pool, %o2
+  ret %p
+}
+
+fn gpool_pslot(%pool: ptr, %i: i32) -> ptr {
+entry:
+  %cp: ptr = ptradd.ptr %pool, $GPOOL_CAP
+  %cap: i32 = load.i32 %cp
+  %j: i32 = add.i32 %cap, %i
+  %p: ptr = call gpool_slot(%pool, %j)
+  ret %p
+}
+
+fn gpool_got(%pool: ptr) -> void {
+entry:
+  %ap: ptr = ptradd.ptr %pool, $GPOOL_ALLOC
+  %a: i32 = atomic_add.i32 %ap, 1:i32
+  %a1: i32 = add.i32 %a, 1:i32
+  %hp: ptr = ptradd.ptr %pool, $GPOOL_HIGH
+  %h: i32 = atomic_max.i32 %hp, %a1
+  ret
+}
+
+fn gpool_fail(%pool: ptr) -> void {
+entry:
+  %fp: ptr = ptradd.ptr %pool, $GPOOL_FAILED
+  %f: i32 = atomic_add.i32 %fp, 1:i32
+  ret
+}
+
+fn gpool_alloc(%pool: ptr) -> i32 {
+entry:
+  %tp: ptr = ptradd.ptr %pool, $GPOOL_TOP
+  %old: i32 = atomic_add.i32 %tp, -1:i32
+  %ok: bool = gt.i32 %old, 0:i32
+  br %ok, got, none
+got:
+  %s: i32 = sub.i32 %old, 1:i32
+  %sp: ptr = call gpool_slot(%pool, %s)
+  %idx: i32 = load.i32 %sp
+  call gpool_got(%pool)
+  ret %idx
+none:
+  %u: i32 = atomic_add.i32 %tp, 1:i32
+  call gpool_fail(%pool)
+  ret -1:i32
+}
+
+fn gpool_alloc_n(%pool: ptr, %n: i32) -> i32 {
+entry:
+  %tp: ptr = ptradd.ptr %pool, $GPOOL_TOP
+  %pos: bool = gt.i32 %n, 0:i32
+  br %pos, claim, zero
+zero:
+  ret 0:i32
+claim:
+  %neg: i32 = sub.i32 0:i32, %n
+  %o2: i32 = atomic_add.i32 %tp, %neg
+  %gp: bool = gt.i32 %o2, 0:i32
+  %g0: i32 = select.i32 %gp, %o2, 0:i32
+  %gn: bool = lt.i32 %g0, %n
+  %got: i32 = select.i32 %gn, %g0, %n
+  %back: i32 = sub.i32 %n, %got
+  %some: bool = gt.i32 %back, 0:i32
+  br %some, ret_back, done
+ret_back:
+  %u: i32 = atomic_add.i32 %tp, %back
+  br done
+done:
+  ret %o2
+}
+
+fn gpool_take(%pool: ptr, %base: i32, %k: i32) -> i32 {
+entry:
+  %b1: i32 = sub.i32 %base, 1:i32
+  %s: i32 = sub.i32 %b1, %k
+  %ok: bool = ge.i32 %s, 0:i32
+  br %ok, got, none
+got:
+  %sp: ptr = call gpool_slot(%pool, %s)
+  %idx: i32 = load.i32 %sp
+  call gpool_got(%pool)
+  ret %idx
+none:
+  call gpool_fail(%pool)
+  ret -1:i32
+}
+
+fn gpool_free(%pool: ptr, %idx: i32) -> void
+  require {
+    %fcp: ptr = ptradd.ptr %pool, $GPOOL_CAP
+    %fcap: i32 = load.i32 %fcp
+    %f0: bool = ge.i32 %idx, 0:i32
+    check %f0
+    %f1: bool = lt.i32 %idx, %fcap
+    check %f1
+  }
+{
+entry:
+  %pp: ptr = ptradd.ptr %pool, $GPOOL_PEND
+  %p: i32 = atomic_add.i32 %pp, 1:i32
+  %sp: ptr = call gpool_pslot(%pool, %p)
+  store.i32 %sp, %idx
+  ret
+}
+
+kernel fn gpool_reset(%pool: ptr, %cap: i32) -> void {
+entry:
+  %g: i64 = global_id 0:i64
+  %i: i32 = trunc.i32 %g
+  %in: bool = lt.i32 %i, %cap
+  br %in, body, hdr
+body:
+  %c1: i32 = sub.i32 %cap, 1:i32
+  %v: i32 = sub.i32 %c1, %i
+  %sp: ptr = call gpool_slot(%pool, %i)
+  store.i32 %sp, %v
+  br hdr
+hdr:
+  %z: bool = eq.i32 %i, 0:i32
+  br %z, h0, done
+h0:
+  %tp: ptr = ptradd.ptr %pool, $GPOOL_TOP
+  store.i32 %tp, %cap
+  %pp: ptr = ptradd.ptr %pool, $GPOOL_PEND
+  store.i32 %pp, 0:i32
+  %ap: ptr = ptradd.ptr %pool, $GPOOL_ALLOC
+  store.i32 %ap, 0:i32
+  %hp: ptr = ptradd.ptr %pool, $GPOOL_HIGH
+  store.i32 %hp, 0:i32
+  %fp: ptr = ptradd.ptr %pool, $GPOOL_FAILED
+  store.i32 %fp, 0:i32
+  %cp: ptr = ptradd.ptr %pool, $GPOOL_CAP
+  store.i32 %cp, %cap
+  br done
+done:
+  ret
+}
+
+kernel fn gpool_commit(%pool: ptr) -> void {
+entry:
+  %g: i64 = global_id 0:i64
+  %i: i32 = trunc.i32 %g
+  %pp: ptr = ptradd.ptr %pool, $GPOOL_PEND
+  %n: i32 = load.i32 %pp
+  %in: bool = lt.i32 %i, %n
+  br %in, body, done
+body:
+  %tp: ptr = ptradd.ptr %pool, $GPOOL_TOP
+  %t: i32 = load.i32 %tp
+  %src: ptr = call gpool_pslot(%pool, %i)
+  %v: i32 = load.i32 %src
+  %j: i32 = add.i32 %t, %i
+  %dst: ptr = call gpool_slot(%pool, %j)
+  store.i32 %dst, %v
+  br done
+done:
+  ret
+}
+
+kernel fn gpool_commit_fix(%pool: ptr) -> void
+  workgroup [1, 1, 1]
+{
+entry:
+  %pp: ptr = ptradd.ptr %pool, $GPOOL_PEND
+  %n: i32 = load.i32 %pp
+  %tp: ptr = ptradd.ptr %pool, $GPOOL_TOP
+  %t: i32 = load.i32 %tp
+  %t2: i32 = add.i32 %t, %n
+  store.i32 %tp, %t2
+  %ap: ptr = ptradd.ptr %pool, $GPOOL_ALLOC
+  %a: i32 = load.i32 %ap
+  %a2: i32 = sub.i32 %a, %n
+  store.i32 %ap, %a2
+  store.i32 %pp, 0:i32
+  ret
+}
+
+kernel fn gpool_stats_reset(%pool: ptr) -> void
+  workgroup [1, 1, 1]
+{
+entry:
+  %ap: ptr = ptradd.ptr %pool, $GPOOL_ALLOC
+  %a: i32 = load.i32 %ap
+  %hp: ptr = ptradd.ptr %pool, $GPOOL_HIGH
+  store.i32 %hp, %a
+  %fp: ptr = ptradd.ptr %pool, $GPOOL_FAILED
+  store.i32 %fp, 0:i32
+  ret
+}
+
+fn gpool_groups(%cap: i64) -> i64 {
+entry:
+  %c: i64 = add.i64 %cap, 64:i64
+  %g: i64 = shr.i64 %c, 6:i64
+  ret %g
+}
+
+fn gpool_add_reset(%g: ptr, %pool: ptr, %cap: i64) -> i64 {
+entry:
+  %pc: ptr = call gpu_pc(%g)
+  store.ptr %pc, %pool
+  %p1: ptr = ptradd.ptr %pc, 8:i64
+  store32.i64 %p1, %cap
+  %nm: ptr = str "gpool_reset\0"
+  %gr: i64 = call gpool_groups(%cap)
+  %r: i64 = call gpu_add_dispatch(%g, %nm, %gr, 1:i64, 1:i64)
+  ret %r
+}
+
+fn gpool_add_commit(%g: ptr, %pool: ptr, %cap: i64) -> i64 {
+entry:
+  %pc: ptr = call gpu_pc(%g)
+  store.ptr %pc, %pool
+  %nm: ptr = str "gpool_commit\0"
+  %gr: i64 = call gpool_groups(%cap)
+  %r0: i64 = call gpu_add_dispatch(%g, %nm, %gr, 1:i64, 1:i64)
+  %nf: ptr = str "gpool_commit_fix\0"
+  %r1: i64 = call gpu_add_dispatch(%g, %nf, 1:i64, 1:i64, 1:i64)
+  %r: i64 = or.i64 %r0, %r1
+  ret %r
+}
+
+fn gpool_add_stats_reset(%g: ptr, %pool: ptr) -> i64 {
+entry:
+  %pc: ptr = call gpu_pc(%g)
+  store.ptr %pc, %pool
+  %nm: ptr = str "gpool_stats_reset\0"
+  %r: i64 = call gpu_add_dispatch(%g, %nm, 1:i64, 1:i64, 1:i64)
+  ret %r
+}
