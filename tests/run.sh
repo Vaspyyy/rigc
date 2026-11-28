@@ -297,7 +297,12 @@ if command -v spirv-val >/dev/null; then
     spirv-val --target-env vulkan1.2 "$T/$k.spv" 2>"$T/$k.val" && ok "spirv_val:$k" || bad "spirv_val:$k" "$(head -3 "$T/$k.val")"
   done
 else echo '{"test":"spirv_val","skipped":"spirv-val not installed"}'; fi
-if [ -f /usr/include/vulkan/vulkan.h ] && make -s build/rigvk >/dev/null 2>&1 && command -v vulkaninfo >/dev/null && vulkaninfo --summary >/dev/null 2>&1; then
+VI=""; gpu_hw=0
+ls /dev/nvidia0 /dev/dri/renderD* >/dev/null 2>&1 && gpu_hw=1
+if [ -f /usr/include/vulkan/vulkan.h ] && command -v vulkaninfo >/dev/null; then
+  for _ in $(seq 30); do VI=$(vulkaninfo 2>/dev/null) && break; VI=""; sleep 2; done
+fi
+if [ -n "$VI" ] && make -s build/rigvk >/dev/null 2>&1; then
   fails=0
   for i in 1 2 3 4 5; do timeout 60 "$T/gpu_e2e"; c=$?; [ "$c" = 12 ] || fails=$((fails+1)); done
   [ "$fails" = 0 ] && ok gpu:e2e5 || bad gpu:e2e5 "$fails failures (last exit $c)"
@@ -306,7 +311,7 @@ if [ -f /usr/include/vulkan/vulkan.h ] && make -s build/rigvk >/dev/null 2>&1 &&
   done
   lc=$(timeout 60 "$T/gpu_e2e_listcost"); c=$?
   m=$(echo "$lc" | sed -n 's/.*"mean_ns":\([0-9]*\).*/\1/p')
-  lim=2000; vulkaninfo --summary 2>/dev/null | grep -q 'deviceName.*RTX 3070' || lim=999999999
+  lim=2000; echo "$VI" | grep -q 'deviceName.*RTX 3070' || lim=999999999
   if [ "$c" = 0 ] && echo "$lc" | grep -q '"records":401,.*"time_matches_steps":1' && [ -n "$m" ] && [ "$m" -lt "$lim" ]; then ok "gpu:listcost:mean_ns=$m"
   else bad gpu:listcost "exit $c $lc"; fi
   gco=$(timeout 60 "$T/gpu_e2e_contract" 2>"$T/contract.err"); c=$?
@@ -321,7 +326,7 @@ if [ -f /usr/include/vulkan/vulkan.h ] && make -s build/rigvk >/dev/null 2>&1 &&
   [ "$c" = 134 ] && [ "$e" = '{"contract":"check","fn":"kfail","check":0}' ] && ok gpu:contract:cpu_dispatch || bad gpu:contract:cpu_dispatch "exit $c $e"
   $R tests/gpu/e2e_contract.rig -o "$T/gpu_e2e_contract_nc" --no-contracts && e=$(timeout 60 "$T/gpu_e2e_contract_nc" n 2>&1); c=$?
   [ "$c" = 0 ] && [ -z "$e" ] && ok gpu:contract:no_contracts || bad gpu:contract:no_contracts "exit $c $e"
-  if vulkaninfo 2>/dev/null | grep -q VK_EXT_memory_budget; then
+  if echo "$VI" | grep -q VK_EXT_memory_budget; then
     if cc -std=c11 -O2 -pthread tools/rigvk.c tests/gpu/vram_wait.c -Wl,--wrap=vkGetPhysicalDeviceMemoryProperties2,--wrap=vkAllocateMemory,--wrap=vkCreateDevice -lvulkan -o "$T/rigvk_vram" && $R tests/gpu/vram_wait.rig -o "$T/vram_wait" && $R tests/gpu/vram_tex.rig -o "$T/vram_tex"; then
       vw() { timeout 30 "$T/vram_wait" "$T/rigvk_vram" 2>"$T/vw.err"; }
       o=$(unset RIGVK_VRAM_WAIT_MS; RIGVK_TEST_BUDGET_FAILS=-1 vw)
@@ -364,6 +369,51 @@ if [ -f /usr/include/vulkan/vulkan.h ] && make -s build/rigvk >/dev/null 2>&1 &&
       [ "$o" = open=1 ] && ! grep -q '"err"' "$T/vw.err" && ok gpu:vram_wait:heap_alloc_retry || bad gpu:vram_wait:heap_alloc_retry "$o $(cat "$T/vw.err")"
     else bad gpu:vram_budget:build failed; fi
   else echo '{"test":"gpu:vram_budget","skipped":"no VK_EXT_memory_budget"}'; fi
+  if $R tests/gpu/slot_hold.rig -o "$T/slot_hold"; then
+    SH="$T/slot_hold"; RV=build/rigvk
+    slot_wait_open() { for _ in $(seq 300); do grep -q 'open st=' "$1" 2>/dev/null && return 0; sleep 0.1; done; return 1; }
+    D=$T/slots_unset; rm -rf "$D"
+    o=$(env -u RIGVK_GPU_SLOTS RIGVK_GPU_SLOT_DIR="$D" timeout 60 "$SH" $RV 0 0 0 2>&1)
+    [ "$o" = "open st=0
+closed 0" ] && [ ! -e "$D" ] && ok gpu:slots:unset_untouched || bad gpu:slots:unset_untouched "$o $(ls -a "$D" 2>&1)"
+    D=$T/slots_w; rm -rf "$D"
+    t0=$(date +%s); o=$(RIGVK_GPU_SLOTS=2 RIGVK_GPU_SLOT_WEIGHT=3 RIGVK_GPU_SLOT_DIR="$D" timeout 60 "$SH" $RV 0 0 0 2>"$T/sl.err"); t1=$(date +%s)
+    [ "$o" = "open st=-3" ] && [ $((t1 - t0)) -lt 5 ] && [ "$(cat "$T/sl.err")" = '{"err":"rigvk_slot","reason":"weight","weight":3,"total":2}' ] && ok gpu:slots:weight_too_big || bad gpu:slots:weight_too_big "$o $(cat "$T/sl.err")"
+    o=$(RIGVK_GPU_SLOTS=2 RIGVK_GPU_SLOT_DIR="$D" timeout 60 "$SH" $RV 0 629145600 0 2>"$T/sl.err")
+    [ "$o" = "open st=-3" ] && [ "$(cat "$T/sl.err")" = '{"err":"rigvk_slot","reason":"weight","weight":3,"total":2}' ] && ok gpu:slots:weight_from_vram || bad gpu:slots:weight_from_vram "$o $(cat "$T/sl.err")"
+    D=$T/slots_own; rm -rf "$D"
+    o=$(RIGVK_GPU_SLOTS=1 RIGVK_GPU_SLOT_WAIT_MS=3000 RIGVK_GPU_SLOT_DIR="$D" timeout 60 "$SH" $RV 0 0 1 2>&1)
+    [ "$o" = "open st=0
+open2 st=0
+closed 0" ] && ok gpu:slots:same_owner_two_sessions || bad gpu:slots:same_owner_two_sessions "$o"
+    D=$T/slots_fifo; rm -rf "$D" "$T/sl.order"
+    ( RIGVK_GPU_SLOTS=3 RIGVK_GPU_SLOT_WEIGHT=2 RIGVK_GPU_SLOT_DIR="$D" timeout 60 "$SH" $RV 2500 0 0 2>&1 | sed -u 's/^/A /' >> "$T/sl.order" ) &
+    slot_wait_open "$T/sl.order"
+    ( RIGVK_GPU_SLOTS=3 RIGVK_GPU_SLOT_WEIGHT=3 RIGVK_GPU_SLOT_DIR="$D" timeout 60 "$SH" $RV 500 0 0 2>&1 | sed -u 's/^/B /' >> "$T/sl.order" ) &
+    sleep 0.5
+    ( RIGVK_GPU_SLOTS=3 RIGVK_GPU_SLOT_WEIGHT=1 RIGVK_GPU_SLOT_DIR="$D" timeout 60 "$SH" $RV 0 0 0 2>&1 | sed -u 's/^/C /' >> "$T/sl.order" ) &
+    wait
+    [ "$(tr '\n' ' ' < "$T/sl.order")" = "A open st=0 A closed 0 B open st=0 B closed 0 C open st=0 C closed 0 " ] && ok gpu:slots:fifo_no_overtake || bad gpu:slots:fifo_no_overtake "$(tr '\n' ' ' < "$T/sl.order")"
+    D=$T/slots_kill; rm -rf "$D"
+    RIGVK_GPU_SLOTS=1 RIGVK_GPU_SLOT_DIR="$D" timeout 60 "$SH" $RV 30000 0 0 > "$T/sl.a" 2>&1 & apid=$!
+    slot_wait_open "$T/sl.a"
+    t0=$(date +%s)
+    RIGVK_GPU_SLOTS=1 RIGVK_GPU_SLOT_WAIT_MS=20000 RIGVK_GPU_SLOT_DIR="$D" timeout 60 "$SH" $RV 0 0 0 > "$T/sl.b" 2>&1 & bpid=$!
+    sleep 1; pre=$(cat "$T/sl.b"); kill -9 $apid; wait $apid 2>/dev/null; wait $bpid; t1=$(date +%s)
+    [ -z "$pre" ] && [ "$(head -1 "$T/sl.b")" = "open st=0" ] && [ $((t1 - t0)) -lt 15 ] && ok gpu:slots:killed_holder_frees || bad gpu:slots:killed_holder_frees "$((t1 - t0))s pre=$pre $(cat "$T/sl.b")"
+    D=$T/slots_qkill; rm -rf "$D"
+    RIGVK_GPU_SLOTS=1 RIGVK_GPU_SLOT_DIR="$D" timeout 60 "$SH" $RV 2000 0 0 > "$T/sl.a" 2>&1 & apid=$!
+    slot_wait_open "$T/sl.a"
+    RIGVK_GPU_SLOTS=1 RIGVK_GPU_SLOT_DIR="$D" timeout 60 "$SH" $RV 0 0 0 > "$T/sl.b" 2>&1 & bpid=$!
+    sleep 0.5; pre=$(cat "$T/sl.b"); kill -9 $bpid; wait $bpid 2>/dev/null
+    o=$(RIGVK_GPU_SLOTS=1 RIGVK_GPU_SLOT_WAIT_MS=20000 RIGVK_GPU_SLOT_DIR="$D" timeout 60 "$SH" $RV 0 0 0 2>&1); wait $apid
+    [ -z "$pre" ] && [ "$(echo "$o" | head -1)" = "open st=0" ] && [ "$(head -1 "$T/sl.a")" = "open st=0" ] && ok gpu:slots:dead_waiter_skipped || bad gpu:slots:dead_waiter_skipped "pre=$pre $o"
+    D=$T/slots_to; rm -rf "$D"
+    RIGVK_GPU_SLOTS=1 RIGVK_GPU_SLOT_DIR="$D" timeout 60 "$SH" $RV 3000 0 0 > "$T/sl.a" 2>&1 & apid=$!
+    slot_wait_open "$T/sl.a"
+    o=$(RIGVK_GPU_SLOTS=1 RIGVK_GPU_SLOT_WAIT_MS=300 RIGVK_GPU_SLOT_DIR="$D" timeout 60 "$SH" $RV 0 0 0 2>"$T/sl.err"); wait $apid
+    [ "$o" = "open st=-3" ] && grep -qxE '\{"err":"rigvk_slot","reason":"timeout","waited_ms":([3-9][0-9]{2}|[1-9][0-9]{3,}),"pos":1,"weight":1,"used":1,"total":1\}' "$T/sl.err" && ok gpu:slots:wait_limit || bad gpu:slots:wait_limit "$o $(cat "$T/sl.err")"
+  else bad gpu:slots:build failed; fi
   if cc -std=gnu11 -O2 -pthread tools/rigvk.c tests/gpu/driver_crash.c -Wl,--wrap=vkCreateComputePipelines -lvulkan -o "$T/rigvk_crash" && $R tests/gpu/driver_crash.rig -o "$T/driver_crash"; then
     o=$( (ulimit -c 0; RIGVK_PIPELINE_CACHE=off RIGVK_TEST_CRASH=1 timeout 30 "$T/driver_crash" "$T/rigvk_crash") 2>"$T/crash.err")
     [ "$o" = status=-8 ] && grep -qxF '{"err":"rigvk_driver_crash","signal":11,"entry":"crashme"}' "$T/crash.err" && ok gpu:driver_crash:reported || bad gpu:driver_crash:reported "$o $(cat "$T/crash.err")"
@@ -385,7 +435,7 @@ if [ -f /usr/include/vulkan/vulkan.h ] && make -s build/rigvk >/dev/null 2>&1 &&
   else bad gpu:texture_oom failed; fi
   mkdir -p "$T/export"
   if cc -O1 tests/gpu/dmabuf_check.c -lvulkan -o "$T/dmabuf_check" && timeout 120 "$T/gpu_e2e_export" "$T/dmabuf_check" "$T/export" >"$T/export.out" && [ ! -s "$T/export.out" ]; then
-    want=0; vi=$(vulkaninfo 2>/dev/null)
+    want=0; vi=$VI
     for e in VK_EXT_image_drm_format_modifier VK_EXT_external_memory_dma_buf VK_KHR_external_memory_fd VK_EXT_queue_family_foreign; do echo "$vi" | grep -q "$e" || want=x; done
     [ "$want" = 0 ] && want=6 || want=0
     n=$(ls "$T/export" | grep -c '\.txt$'); [ "$n" = "$want" ] && ok "gpu:e2e_export:dmabuf_import:$n" || bad gpu:e2e_export:dmabuf_import "$n manifests, want $want"
@@ -411,7 +461,7 @@ if [ -f /usr/include/vulkan/vulkan.h ] && make -s build/rigvk >/dev/null 2>&1 &&
   [ "$r" = "pcache=0 $h0" ] && [ ! -e "$T/pcache" ] && ok gpu:pcache:off || bad gpu:pcache:off "$r"
   [ ! -s "$T/pcache.err" ] && ok gpu:pcache:quiet || bad gpu:pcache:quiet "$(head -3 "$T/pcache.err")"
   if ls /dev/dri/renderD* >/dev/null 2>&1; then
-    vulkaninfo 2>/dev/null | grep -q VK_KHR_external_semaphore_fd && sw="mode=1" || sw="mode=2"
+    echo "$VI" | grep -q VK_KHR_external_semaphore_fd && sw="mode=1" || sw="mode=2"
     s1=$(timeout 60 "$T/gpu_e2e_signal" 2>/dev/null); c1=$?
     s2=$(RIGVK_SYNC_CPU=1 timeout 60 "$T/gpu_e2e_signal" 2>/dev/null); c2=$?
     [ "$c1:$s1" = "0:$sw" ] && ok "gpu:signal:$sw" || bad gpu:signal "exit $c1 out $s1 want $sw"
@@ -426,7 +476,9 @@ if [ -f /usr/include/vulkan/vulkan.h ] && make -s build/rigvk >/dev/null 2>&1 &&
   done
   $R tests/gpu/lifecycle.rig -o "$T/gpu_lifecycle" && timeout 30 python3 tests/gpu/lifecycle.py "$T" && ok gpu:lifecycle || bad gpu:lifecycle failed
   . tests/gpu/video.sh
-else echo '{"test":"gpu:e2e","skipped":"no vulkan headers/device"}'; fi
+elif [ "$gpu_hw" = 1 ] && [ -f /usr/include/vulkan/vulkan.h ] && command -v vulkaninfo >/dev/null; then
+  [ -z "$VI" ] && bad gpu:tier "GPU present but vulkaninfo failed for 60 s" || bad gpu:tier "make build/rigvk failed"
+else echo '{"test":"gpu:e2e","skipped":"no vulkan headers/vulkaninfo/device"}'; fi
 err not_in_kernel
 err bad_literal_i32 bad_literal
 err bad_literal_i32_neg bad_literal

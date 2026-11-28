@@ -1,0 +1,67 @@
+import "std/gpu.rig"
+import "std/fmt.rig"
+import "std/str.rig"
+import "std/time.rig"
+
+fn arg_i64(%argv: ptr, %k: i64) -> i64 {
+entry:
+  %o: i64 = mul.i64 %k, 8:i64
+  %p: ptr = ptradd.ptr %argv, %o
+  %s: ptr = load.ptr %p
+  %v: ptr = alloca 8:i64
+  store.i64 %v, 0:i64
+  %ok: bool = call parse_i64_cstr(%s, %v)
+  %r: i64 = load.i64 %v
+  ret %r
+}
+
+fn say(%w: ptr, %what: ptr, %st: i64) -> void {
+entry:
+  call w_cstr(%w, %what)
+  call w_i64(%w, %st)
+  call w_char(%w, 10:i64)
+  %f: i64 = call w_flush(%w)
+  ret
+}
+
+fn main(%argc: i64, %argv: ptr, %envp: ptr) -> i64 {
+entry:
+  %a1: ptr = ptradd.ptr %argv, 8:i64
+  %helper: ptr = load.ptr %a1
+  %hold: i64 = call arg_i64(%argv, 2:i64)
+  %vram: i64 = call arg_i64(%argv, 3:i64)
+  %two: i64 = call arg_i64(%argv, 4:i64)
+  %w: ptr = call w_new(1:i64, 256:i64)
+  %gp: ptr = alloca 8:i64
+  %st: i64 = call gpu_open_checked(%helper, 1048576:i64, %vram, 0:i64, %gp)
+  %s1: ptr = str "open st=\0"
+  call say(%w, %s1, %st)
+  %g: ptr = load.ptr %gp
+  %bad: bool = ne.i64 %st, 0:i64
+  br %bad, out, second
+second:
+  %want2: bool = ne.i64 %two, 0:i64
+  br %want2, open2, held(0:ptr)
+open2:
+  %gp2: ptr = alloca 8:i64
+  %st2: i64 = call gpu_open_checked(%helper, 1048576:i64, %vram, 0:i64, %gp2)
+  %s2: ptr = str "open2 st=\0"
+  call say(%w, %s2, %st2)
+  %g2: ptr = load.ptr %gp2
+  br held(%g2)
+held(%h2: ptr):
+  %ns: i64 = mul.i64 %hold, 1000000:i64
+  call time_sleep_ns(%ns)
+  %has2: bool = ne.ptr %h2, 0:ptr
+  br %has2, close2, close1
+close2:
+  call gpu_close(%h2)
+  br close1
+close1:
+  call gpu_close(%g)
+  %s3: ptr = str "closed \0"
+  call say(%w, %s3, 0:i64)
+  br out
+out:
+  ret 0:i64
+}

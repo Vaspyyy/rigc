@@ -2155,6 +2155,146 @@ static int submit_plain(Step *steps, uint64_t count) {
   return gc_report();
 }
 
+static int slot_fd = -1;
+static void slot_fail(const char *reason, const char *extra) {
+  fprintf(stderr, "{\"err\":\"rigvk_slot\",\"reason\":\"%s\"%s}\n", reason, extra);
+  *ctl(C_STATUS) = (uint64_t)-3;
+  __atomic_store_n(ctl(C_FAULT), (uint64_t)-3, __ATOMIC_RELEASE);
+  __atomic_store_n(ctl(C_READY), (uint64_t)-1, __ATOMIC_RELEASE);
+  wake(C_READY);
+  _exit(1);
+}
+static int env_long(const char *name, long *out) {
+  const char *e = getenv(name);
+  if (!e || !*e) return 0;
+  char *end;
+  errno = 0;
+  long v = strtol(e, &end, 10);
+  if (*end || errno) return -1;
+  *out = v;
+  return 1;
+}
+static int slot_alive(int dfd, const char *name) {
+  int fd = openat(dfd, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+  if (fd < 0) return 0;
+  int alive = flock(fd, LOCK_SH | LOCK_NB) != 0 && errno == EWOULDBLOCK;
+  close(fd);
+  return alive;
+}
+typedef struct { long used; int owner; long ahead; } SlotScan;
+static void slot_scan(int dfd, const char *key, uint64_t ticket, SlotScan *s) {
+  memset(s, 0, sizeof *s);
+  int d2 = openat(dfd, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  DIR *d = d2 >= 0 ? fdopendir(d2) : NULL;
+  if (!d) { if (d2 >= 0) close(d2); slot_fail("dir_read", ""); }
+  struct dirent *e;
+  while ((e = readdir(d))) {
+    const char *n = e->d_name;
+    int h = n[0] == 'h' && n[1] == '-', q = n[0] == 'q' && n[1] == '-';
+    if (!h && !q) continue;
+    if (!slot_alive(dfd, n)) { unlinkat(dfd, n, 0); continue; }
+    if (q) { if (strtoull(n + 2, NULL, 10) < ticket) s->ahead++; continue; }
+    char b[600] = {0};
+    int fd = openat(dfd, n, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    if (fd < 0) continue;
+    ssize_t r = read(fd, b, sizeof b - 1);
+    close(fd);
+    if (r <= 0) continue;
+    b[r] = 0;
+    char *sp = strchr(b, ' '), *nl = strchr(b, '\n');
+    if (!sp || !nl) continue;
+    *nl = 0;
+    s->used += strtol(b, NULL, 10);
+    if (!strcmp(sp + 1, key)) s->owner = 1;
+  }
+  closedir(d);
+}
+static int slot_lock(int dfd) {
+  int fd = openat(dfd, "lock", O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
+  if (fd < 0 || flock(fd, LOCK_EX)) slot_fail("lock", "");
+  return fd;
+}
+static int slot_file(int dfd, const char *name, const char *body) {
+  int fd = openat(dfd, name, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
+  if (fd < 0 || flock(fd, LOCK_EX | LOCK_NB)) slot_fail("create", "");
+  size_t n = strlen(body);
+  if (write(fd, body, n) != (ssize_t)n) slot_fail("create", "");
+  return fd;
+}
+static void slot_take(void) {
+  long total = 0, weight = 0, limit = -1;
+  int ht = env_long("RIGVK_GPU_SLOTS", &total);
+  if (!ht) return;
+  char x[256];
+  if (ht < 0 || total <= 0) slot_fail("bad_slots", "");
+  int hw = env_long("RIGVK_GPU_SLOT_WEIGHT", &weight);
+  if (hw < 0 || (hw && weight <= 0)) slot_fail("bad_weight", "");
+  if (!hw) {
+    uint64_t v = *ctl(C_VRAM_SIZE);
+    weight = v ? (long)((v + ((uint64_t)1 << 28) - 1) >> 28) : 1;
+  }
+  if (env_long("RIGVK_GPU_SLOT_WAIT_MS", &limit) < 0 || (getenv("RIGVK_GPU_SLOT_WAIT_MS") && *getenv("RIGVK_GPU_SLOT_WAIT_MS") && limit < 0)) slot_fail("bad_wait", "");
+  if (weight > total) {
+    snprintf(x, sizeof x, ",\"weight\":%ld,\"total\":%ld", weight, total);
+    slot_fail("weight", x);
+  }
+  char dir[4096];
+  const char *sd = getenv("RIGVK_GPU_SLOT_DIR"), *rt = getenv("XDG_RUNTIME_DIR");
+  if (sd && *sd) snprintf(dir, sizeof dir, "%s", sd);
+  else if (rt && *rt) snprintf(dir, sizeof dir, "%s/rigvk-slots", rt);
+  else slot_fail("no_dir", "");
+  if (mkdir(dir, 0700) && errno != EEXIST) slot_fail("dir", "");
+  int dfd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+  struct stat st;
+  if (dfd < 0 || fstat(dfd, &st) || st.st_uid != getuid()) slot_fail("dir", "");
+  char key[512];
+  const char *ek = getenv("RIGVK_GPU_SLOT_KEY");
+  if (ek && *ek) snprintf(key, sizeof key, "%s", ek);
+  else snprintf(key, sizeof key, "pid:%llu", (unsigned long long)*ctl(C_PARENT));
+  for (char *c = key; *c; ++c) if (*c == '\n') *c = ' ';
+  int lk = slot_lock(dfd);
+  uint64_t ticket = 0;
+  int tf = openat(dfd, "ticket", O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
+  if (tf < 0) slot_fail("ticket", "");
+  if (pread(tf, &ticket, 8, 0) != 8) ticket = 0;
+  ticket++;
+  if (pwrite(tf, &ticket, 8, 0) != 8) slot_fail("ticket", "");
+  close(tf);
+  char qn[64], hn[64], body[600];
+  snprintf(qn, sizeof qn, "q-%020llu-%d", (unsigned long long)ticket, (int)getpid());
+  int qf = slot_file(dfd, qn, "");
+  close(lk);
+  uint64_t t0 = now_us(), waited = 0;
+  SlotScan sc;
+  for (;;) {
+    lk = slot_lock(dfd);
+    slot_scan(dfd, key, ticket, &sc);
+    long take = sc.owner ? 0 : weight;
+    if (sc.owner || (!sc.ahead && sc.used + weight <= total)) {
+      snprintf(hn, sizeof hn, "h-%d-%llu", (int)getpid(), (unsigned long long)now_us());
+      snprintf(body, sizeof body, "%ld %s\n", take, key);
+      slot_fd = slot_file(dfd, hn, body);
+      unlinkat(dfd, qn, 0);
+      close(qf);
+      close(lk);
+      break;
+    }
+    close(lk);
+    waited = (now_us() - t0) / 1000;
+    if (limit >= 0 && waited >= (uint64_t)limit) {
+      snprintf(x, sizeof x, ",\"waited_ms\":%llu,\"pos\":%ld,\"weight\":%ld,\"used\":%ld,\"total\":%ld",
+               (unsigned long long)waited, sc.ahead + 1, weight, sc.used, total);
+      slot_fail("timeout", x);
+    }
+    struct timespec ts = {0, 50 * 1000000L};
+    nanosleep(&ts, NULL);
+  }
+  close(dfd);
+  if (trace_time && now_us() - t0 > 50000)
+    fprintf(stderr, "{\"rigvk_time\":\"slot_wait\",\"name\":\"\",\"us\":%llu,\"weight\":%ld,\"joined\":%d}\n",
+            (unsigned long long)(now_us() - t0), weight, sc.owner);
+}
+
 int main(void) {
   if (!freopen("/dev/null", "w", stdout)) { fprintf(stderr, "{\"err\":\"rigvk_stdout\"}\n"); return 1; }
   struct stat sb;
@@ -2172,6 +2312,7 @@ int main(void) {
   crash_guard();
   compile_guard();
   trace_time = getenv("RIGVK_TIME") != NULL;
+  slot_take();
   uint64_t t_init = now_us();
   init_vulkan();
   cache_open();
