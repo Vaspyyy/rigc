@@ -3673,7 +3673,11 @@ static void sg_traps(void) {
     bs(&b, "{\"err\":\"stack_smash\",\"fn\":\"");
     for (u32 i = 0; i < w->fname_n && i < 64; i++) *b.p++ = (char)src[w->fname_s + i];
     bs(&b, "\",\"alloca\":\"");
-    for (u32 i = (u32)x->disp; i < (u32)x->disp + 64 && src[i] != ':' && src[i] > 0x20; i++) {
+    u32 ne = (u32)x->disp;
+    while (src[ne] > 0x20) ne++;
+    ne--;
+    if (ne > (u32)x->disp + 64) ne = (u32)x->disp + 64;
+    for (u32 i = (u32)x->disp; i < ne; i++) {
       if (src[i] == '\\' || src[i] == '"') *b.p++ = '\\';
       *b.p++ = (char)src[i];
     }
@@ -4469,7 +4473,7 @@ static void emit_fn(void) {
     for (u32 i = 0; i < w->nins; i++) { na += w->ins[i].op == O_ALLOCA; nret += w->ins[i].op == O_RET; }
     w->sgi = TA(u32, na + 1);
     for (u32 i = 0; i < w->nins; i++) if (w->ins[i].op == O_ALLOCA) w->sgi[w->nsg++] = i;
-    cap += (u64)na * ((u64)(nret + 1) * 64 + 400);
+    cap += (u64)na * ((u64)nret * 96 + 512);
   }
   w->fbuf = ra(&w->tmp, cap, 64);
   cp = w->fbuf;

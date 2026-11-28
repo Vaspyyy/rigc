@@ -251,12 +251,26 @@ ops stack_guard '49 83 e3 c0 +\sand +r11,0xffffffffffffffc0' '49 c7 83 00 01 00 
   '49 81 bb 00 01 00 00 +\scmp +QWORD PTR \[r11\+0x100\],0xffffffffa5a5a5a5'
 for f in "--threads 1" "--regs 0 --threads 3 --chunk 1"; do
   $R tests/rig/stack_guard.rig -o "$T/sg_v" --stack-guard $f 2>/dev/null || bad "stack_guard:smash:compile:$f" "compile"
-  for m in 1:main:%st 2:main:%st 3:smash:%buf 4:main:%ib; do
+  for m in 1:main:%st 2:main:%st 3:smash:%buf 4:main:%ib:x; do
     a=${m%%:*}; r=${m#*:}; fn=${r%%:*}; al=${r#*:}
     e=$("$T/sg_v" $a 2>&1 >/dev/null); c=$?
     [ "$c" = 134 ] && [ "$e" = "{\"err\":\"stack_smash\",\"fn\":\"$fn\",\"alloca\":\"$al\"}" ] && ok "stack_guard:smash$a:$f" || bad "stack_guard:smash$a:$f" "$c $e"
   done
 done
+python3 -c '
+N = 400
+L = ["fn main(%argc: i64, %argv: ptr, %envp: ptr) -> i64 {", "entry:"]
+L += ["  %%a%d: ptr = alloca 8:i64" % i for i in range(N)] + ["  store.i64 %%a%d, %d:i64" % (i, i) for i in range(N)] + ["  br c0(0:i64)"]
+for i in range(N):
+  nx = "c%d(%%s%d)" % (i + 1, i) if i + 1 < N else "fin(%%s%d)" % i
+  L += ["c%d(%%k%d: i64):" % (i, i), "  %%v%d: i64 = load.i64 %%a%d" % (i, i), "  %%s%d: i64 = add.i64 %%k%d, %%v%d" % (i, i, i),
+        "  %%e%d: bool = eq.i64 %%argc, %d:i64" % (i, i + 2), "  br %%e%d, r%d(%%s%d), %s" % (i, i, i, nx), "r%d(%%q%d: i64):" % (i, i), "  ret %%q%d" % i]
+L += ["fin(%t: i64):", "  %%ok: bool = eq.i64 %%t, %d:i64" % (N * (N - 1) // 2), "  %rc: i64 = select.i64 %ok, 0:i64, 1:i64", "  ret %rc", "}"]
+print("\n".join(L))' > "$T/sg_many.rig"
+if $R "$T/sg_many.rig" -o "$T/sg_many" --stack-guard --threads 1 2>"$T/sg_many.err"; then
+  "$T/sg_many"; c0=$?; "$T/sg_many" a b; c=$?
+  [ "$c0" = 0 ] && [ "$c" = 1 ] && ok stack_guard:many_allocas_rets || bad stack_guard:many_allocas_rets "exit $c0 $c"
+else bad stack_guard:many_allocas_rets "$(head -c 200 "$T/sg_many.err")"; fi
 $R tests/rig/stack_guard.rig -o "$T/sg_off" && nops sg_off 'a5 a5 a5 a5'
 rm -f "$T/sg.cache"
 $R tests/rig/stack_guard.rig -o "$T/sg_c0" --cache "$T/sg.cache" && $R tests/rig/stack_guard.rig -o "$T/sg_c1" --cache "$T/sg.cache" --stack-guard \

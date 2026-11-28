@@ -44,9 +44,9 @@ entry:
 
 fn ibuf(%n: i64) -> i64 @inline {
 entry:
-  %ib: ptr = alloca 64:i64
-  call fill(%ib, %n)
-  %r: i64 = call sum(%ib, %n)
+  %ib:x: ptr = alloca 64:i64
+  call fill(%ib:x, %n)
+  %r: i64 = call sum(%ib:x, %n)
   ret %r
 }
 
