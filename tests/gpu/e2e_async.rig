@@ -1,0 +1,146 @@
+import "std/gpu.rig"
+
+fn spin(%seed: i32, %n: i32) -> i32 {
+entry:
+  br loop(0:i32, %seed)
+loop(%i: i32, %s: i32):
+  %m: i32 = mul.i32 %s, 1664525:i32
+  %a: i32 = add.i32 %m, 1013904223:i32
+  %sh: i32 = shr.i32 %a, 13:i32
+  %x: i32 = xor.i32 %a, %sh
+  %i2: i32 = add.i32 %i, 1:i32
+  %more: bool = lt.i32 %i2, %n
+  br %more, loop(%i2, %x), done
+done:
+  ret %x
+}
+
+kernel fn slow(%out: ptr, %n: i32) -> void {
+entry:
+  %g: i64 = global_id 0:i64
+  %gi: i32 = trunc.i32 %g
+  %v: i32 = call spin(%gi, %n)
+  %o: i64 = mul.i64 %g, 4:i64
+  %p: ptr = ptradd.ptr %out, %o
+  store.i32 %p, %v
+  ret
+}
+
+fn check(%out: ptr, %cnt: i64, %n: i32) -> bool {
+entry:
+  br l(0:i64)
+l(%i: i64):
+  %more: bool = lt.i64 %i, %cnt
+  br %more, c(%i), yes
+c(%j: i64):
+  %ji: i32 = trunc.i32 %j
+  %want: i32 = call spin(%ji, %n)
+  %o: i64 = mul.i64 %j, 4:i64
+  %p: ptr = ptradd.ptr %out, %o
+  %got: i32 = load.i32 %p
+  store.i32 %p, 0:i32
+  %e: bool = eq.i32 %got, %want
+  %j2: i64 = add.i64 %j, 1:i64
+  br %e, l(%j2), no
+yes:
+  ret 1:bool
+no:
+  ret 0:bool
+}
+
+fn main() -> i64 {
+entry:
+  %helper: ptr = str "build/rigvk\0"
+  %g: ptr = call gpu_open(%helper, 1048576:i64, 0:i64)
+  %null: bool = eq.ptr %g, 0:ptr
+  br %null, e10, loaded
+loaded:
+  %mod: ptr = spirv_module
+  %lr: i64 = call gpu_load(%g, %mod)
+  %heap: ptr = call gpu_heap(%g)
+  %pc: ptr = call gpu_pc(%g)
+  %dh: ptr = call gpu_addr(%g, %heap)
+  store.ptr %pc, %dh
+  %pc1: ptr = ptradd.ptr %pc, 8:i64
+  store.i32 %pc1, 20000:i32
+  call gpu_begin(%g)
+  %name: ptr = str "slow\0"
+  %ad: i64 = call gpu_add_dispatch(%g, %name, 64:i64, 1:i64, 1:i64)
+  %idle0: i64 = call gpu_poll(%g)
+  %w0: i64 = call gpu_wait(%g)
+  %a0: bool = eq.i64 %idle0, 1:i64
+  %b0: bool = eq.i64 %w0, 0:i64
+  %ok0: bool = and.bool %a0, %b0
+  br %ok0, sub1, e20
+sub1:
+  %s1: i64 = call gpu_submit_async(%g)
+  %s1ok: bool = eq.i64 %s1, 0:i64
+  br %s1ok, busy, e21
+busy:
+  %s2: i64 = call gpu_submit_async(%g)
+  %s2ok: bool = eq.i64 %s2, -1:i64
+  br %s2ok, poll(0:i64, 0:i64), e22
+poll(%np: i64, %work: i64):
+  %w1: i32 = trunc.i32 %np
+  %cpu: i32 = call spin(%w1, 200:i32)
+  %cz: i64 = zext.i64 %cpu
+  %work2: i64 = xor.i64 %work, %cz
+  %pr: i64 = call gpu_poll(%g)
+  %np2: i64 = add.i64 %np, 1:i64
+  %fin: bool = eq.i64 %pr, 1:i64
+  %neg: bool = lt.i64 %pr, 0:i64
+  br %neg, e23, cont(%np2, %work2, %fin)
+cont(%np3: i64, %work3: i64, %fin2: bool):
+  br %fin2, waited, poll(%np3, %work3)
+waited:
+  %w2: i64 = call gpu_wait(%g)
+  %w2ok: bool = eq.i64 %w2, 0:i64
+  br %w2ok, chk1, e24
+chk1:
+  %c1: bool = call check(%heap, 4096:i64, 20000:i32)
+  br %c1, replay, e25
+replay:
+  %s3: i64 = call gpu_submit_async(%g)
+  %s4: i64 = call gpu_submit(%g)
+  %r34: i64 = or.i64 %s3, %s4
+  %r34ok: bool = eq.i64 %r34, 0:i64
+  br %r34ok, chk2, e26
+chk2:
+  %c2: bool = call check(%heap, 4096:i64, 20000:i32)
+  br %c2, last, e27
+last:
+  %s5: i64 = call gpu_submit_async(%g)
+  %s5ok: bool = eq.i64 %s5, 0:i64
+  call gpu_close(%g)
+  br %s5ok, fin, e28
+fin:
+  ret 0:i64
+e10:
+  ret 10:i64
+e20:
+  call gpu_close(%g)
+  ret 20:i64
+e21:
+  call gpu_close(%g)
+  ret 21:i64
+e22:
+  call gpu_close(%g)
+  ret 22:i64
+e23:
+  call gpu_close(%g)
+  ret 23:i64
+e24:
+  call gpu_close(%g)
+  ret 24:i64
+e25:
+  call gpu_close(%g)
+  ret 25:i64
+e26:
+  call gpu_close(%g)
+  ret 26:i64
+e27:
+  call gpu_close(%g)
+  ret 27:i64
+e28:
+  ret 28:i64
+}

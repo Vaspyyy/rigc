@@ -30,6 +30,7 @@ const GPU_TEX_BYTES: i64 = 560:i64
 const GPU_ATOMIC_ADD: i64 = 568:i64
 const GPU_LIMIT: i64 = 576:i64
 const GPU_TEXTURES: i64 = 584:i64
+const GPU_PENDING: i64 = 592:i64
 const GPU_ARGV: i64 = 600:i64
 const GPU_ARGV1: i64 = add.i64 $GPU_ARGV, 8:i64
 const GPU_TS_SEC: i64 = 704:i64
@@ -274,7 +275,7 @@ entry:
   ret %m
 }
 
-fn gpu_request(%g: ptr, %cmd: i64) -> i64 {
+fn gpu_send(%g: ptr, %cmd: i64) -> i64 {
 entry:
   %faultp: ptr = ptradd.ptr %g, $GPU_FAULT
   %prior: i64 = atomic_load.i64 %faultp
@@ -288,10 +289,16 @@ send:
   %old: i64 = atomic_add.i64 %g, 1:i64
   %seq: i64 = add.i64 %old, 1:i64
   %wk: i64 = syscall 202:i64, %g, 1:i64, 1:i64
+  ret %seq
+}
+
+fn gpu_finish(%g: ptr, %seq: i64) -> i64 {
+entry:
   %got: i64 = call gpu_wait_word(%g, $GPU_DONE, %seq)
   %dead: bool = eq.i64 %got, -2:i64
   br %dead, died, ok
 died:
+  %faultp: ptr = ptradd.ptr %g, $GPU_FAULT
   %f: i64 = atomic_load.i64 %faultp
   %known: bool = ne.i64 %f, 0:i64
   %reason: i64 = select.i64 %known, %f, -2:i64
@@ -299,6 +306,83 @@ died:
 ok:
   %sp: ptr = ptradd.ptr %g, $GPU_STATUS
   %st: i64 = load.i64 %sp
+  ret %st
+}
+
+fn gpu_request(%g: ptr, %cmd: i64) -> i64 {
+entry:
+  %drain: i64 = call gpu_wait(%g)
+  %seq: i64 = call gpu_send(%g, %cmd)
+  %bad: bool = lt.i64 %seq, 0:i64
+  br %bad, fail(%seq), wait
+fail(%e: i64):
+  ret %e
+wait:
+  %st: i64 = call gpu_finish(%g, %seq)
+  ret %st
+}
+
+fn gpu_submit_async(%g: ptr) -> i64 {
+entry:
+  %pp: ptr = ptradd.ptr %g, $GPU_PENDING
+  %pend: i64 = load.i64 %pp
+  %busy: bool = ne.i64 %pend, 0:i64
+  br %busy, fail(-1:i64), send
+send:
+  %seq: i64 = call gpu_send(%g, $GPU_CMD_SUBMIT)
+  %bad: bool = lt.i64 %seq, 0:i64
+  br %bad, fail(%seq), ok
+ok:
+  store.i64 %pp, %seq
+  ret 0:i64
+fail(%e: i64):
+  ret %e
+}
+
+fn gpu_poll(%g: ptr) -> i64 {
+entry:
+  %pp: ptr = ptradd.ptr %g, $GPU_PENDING
+  %pend: i64 = load.i64 %pp
+  %idle: bool = eq.i64 %pend, 0:i64
+  br %idle, done, check
+check:
+  %dp: ptr = ptradd.ptr %g, $GPU_DONE
+  %d: i64 = atomic_load.i64 %dp
+  %d32: i64 = and.i64 %d, 0xffffffff:i64
+  %p32: i64 = and.i64 %pend, 0xffffffff:i64
+  %fin: bool = eq.i64 %d32, %p32
+  br %fin, done, alive
+alive:
+  %pidp: ptr = ptradd.ptr %g, $GPU_PID
+  %pid: i64 = load.i64 %pidp
+  %r: i64 = syscall 61:i64, %pid, 0:i64, 1:i64, 0:i64
+  %gone: bool = eq.i64 %r, %pid
+  %reaped: bool = eq.i64 %r, -10:i64
+  %dead: bool = or.bool %gone, %reaped
+  br %dead, died, running
+running:
+  ret 0:i64
+died:
+  %faultp: ptr = ptradd.ptr %g, $GPU_FAULT
+  %f: i64 = atomic_load.i64 %faultp
+  %known: bool = ne.i64 %f, 0:i64
+  %reason: i64 = select.i64 %known, %f, -2:i64
+  ret %reason
+done:
+  ret 1:i64
+}
+
+fn gpu_wait(%g: ptr) -> i64 {
+entry:
+  %pp: ptr = ptradd.ptr %g, $GPU_PENDING
+  %pend: i64 = load.i64 %pp
+  %idle: bool = eq.i64 %pend, 0:i64
+  br %idle, none, wait
+none:
+  ret 0:i64
+wait:
+  store.i64 %pp, 0:i64
+  %st: i64 = call gpu_finish(%g, %pend)
   ret %st
 }
 
