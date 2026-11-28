@@ -155,6 +155,18 @@ entry:
 
 fn gpu_open_checked(%helper: ptr, %heap: i64, %vram: i64, %force_copy: i64, %out: ptr) -> i64 {
 entry:
+  %st: i64 = call gpu_open_flags(%helper, %heap, %vram, %force_copy, %out, 0:i64)
+  ret %st
+}
+
+fn gpu_open_video(%helper: ptr, %heap: i64, %vram: i64, %force_copy: i64, %out: ptr) -> i64 {
+entry:
+  %st: i64 = call gpu_open_flags(%helper, %heap, %vram, %force_copy, %out, $GPU_OPEN_VIDEO)
+  ret %st
+}
+
+fn gpu_open_flags(%helper: ptr, %heap: i64, %vram: i64, %force_copy: i64, %out: ptr, %flags: i64) -> i64 {
+entry:
   store.ptr %out, 0:ptr
   %zero: bool = le.i64 %heap, 0:i64
   %big: bool = gt.i64 %heap, $GPU_HEAP_MAX
@@ -198,6 +210,8 @@ mapped:
   store.i64 %argv1, 0:i64
   %vp: ptr = ptradd.ptr %g, $GPU_VRAM_SIZE
   store.i64 %vp, %vram
+  %ofp: ptr = ptradd.ptr %g, $GPU_OPEN_FLAGS
+  store.i64 %ofp, %flags
   %pp: ptr = ptradd.ptr %g, $GPU_PARENT
   %self: i64 = syscall 39:i64
   store.i64 %pp, %self
@@ -882,4 +896,252 @@ yes:
   ret %r
 no:
   ret 0:ptr
+}
+
+const GPU_VIDEO: i64 = 832:i64
+const GPU_OPEN_FLAGS: i64 = 840:i64
+const GPU_OPEN_VIDEO: i64 = 1:i64
+const GPU_VID_ARGS: i64 = 2560:i64
+const GPU_VID_OUT: i64 = 2688:i64
+const GPU_ONE: i64 = 3072:i64
+const GPU_ONE_NS: i64 = add.i64 $GPU_ONE, $GPU_REC_NS
+const GPU_CMD_VIDEO_CAPS: i64 = 10:i64
+const GPU_CMD_VIDEO_SESSION: i64 = 11:i64
+const GPU_CMD_ONE: i64 = 12:i64
+const GPU_STEP_VIDEO_DECODE: i64 = 9:i64
+const GPU_STEP_VIDEO_COPY: i64 = 10:i64
+const GPU_VIDEO_UNSUPPORTED: i64 = -10:i64
+const GPU_VIDEO_H264: i64 = 1:i64
+const GPU_VIDEO_H265: i64 = 2:i64
+const GPU_VIDEO_AV1: i64 = 3:i64
+const GPU_VIDEO_BIT_H264: i64 = 1:i64
+const GPU_VIDEO_BIT_H265: i64 = 2:i64
+const GPU_VIDEO_BIT_AV1: i64 = 4:i64
+const GPU_VCAP_OK: i64 = 0:i64
+const GPU_VCAP_MAX_W: i64 = 8:i64
+const GPU_VCAP_MAX_H: i64 = 16:i64
+const GPU_VCAP_MIN_W: i64 = 24:i64
+const GPU_VCAP_MIN_H: i64 = 32:i64
+const GPU_VCAP_SLOTS: i64 = 40:i64
+const GPU_VCAP_REFS: i64 = 48:i64
+const GPU_VCAP_GRAN_W: i64 = 56:i64
+const GPU_VCAP_GRAN_H: i64 = 64:i64
+const GPU_VCAP_BS_ALIGN: i64 = 72:i64
+const GPU_VCAP_BS_SIZE_ALIGN: i64 = 80:i64
+const GPU_VCAP_FLAGS: i64 = 88:i64
+const GPU_VCAP_DPB_FORMAT: i64 = 96:i64
+const GPU_VCAP_OUT_FORMAT: i64 = 104:i64
+const GPU_VCAP_MAX_LEVEL: i64 = 112:i64
+const GPU_VCAP_STD_VERSION: i64 = 120:i64
+const GPU_VCAP_BYTES: i64 = 128:i64
+const GPU_VCAP_COINCIDE: i64 = 1:i64
+const GPU_VCAP_DISTINCT: i64 = 2:i64
+const GPU_VCAP_SEPARATE_IMAGES: i64 = 4:i64
+const GPU_VFORMAT_NV12: i64 = 1000156003:i64
+const GPU_VFORMAT_P010: i64 = 1000156013:i64
+const GPU_VS_CODEC: i64 = 0:i64
+const GPU_VS_PROFILE: i64 = 8:i64
+const GPU_VS_DEPTH: i64 = 16:i64
+const GPU_VS_MAX_W: i64 = 24:i64
+const GPU_VS_MAX_H: i64 = 32:i64
+const GPU_VS_SLOTS: i64 = 40:i64
+const GPU_VS_REFS: i64 = 48:i64
+const GPU_VS_BS_BYTES: i64 = 56:i64
+const GPU_VS_FLAGS: i64 = 64:i64
+const GPU_VS_DESC_BYTES: i64 = 72:i64
+const GPU_VS_FILM_GRAIN: i64 = 1:i64
+const GPU_VS_MAX: i64 = 8:i64
+const GPU_VSO_FORMAT: i64 = 0:i64
+const GPU_VSO_COINCIDE: i64 = 8:i64
+const GPU_VSO_BS_CAP: i64 = 16:i64
+const GPU_VSO_BYTES: i64 = 24:i64
+const GPU_VSO_OUT_BYTES: i64 = 32:i64
+const GPU_VDR_BS_ADDR: i64 = 0:i64
+const GPU_VDR_BS_BYTES: i64 = 8:i64
+const GPU_VDR_SESSION: i64 = 16:i64
+const GPU_VDR_FLAGS: i64 = 20:i64
+const GPU_VDR_SETUP_SLOT: i64 = 24:i64
+const GPU_VDR_NREF: i64 = 28:i64
+const GPU_VDR_WIDTH: i64 = 32:i64
+const GPU_VDR_HEIGHT: i64 = 36:i64
+const GPU_VDR_PIC: i64 = 40:i64
+const GPU_VDR_SETUP_REF: i64 = 44:i64
+const GPU_VDR_PS0: i64 = 48:i64
+const GPU_VDR_PS1: i64 = 52:i64
+const GPU_VDR_PS2: i64 = 56:i64
+const GPU_VDR_NSLICE: i64 = 60:i64
+const GPU_VDR_SLICES: i64 = 64:i64
+const GPU_VDR_TILE_SIZES: i64 = 68:i64
+const GPU_VDR_FRAME_HEADER: i64 = 72:i64
+const GPU_VDR_AV1_REF_SLOT: i64 = 80:i64
+const GPU_VDR_REFS: i64 = 112:i64
+const GPU_VDR_REF_BYTES: i64 = 8:i64
+const GPU_VDR_MAX_REFS: i64 = 16:i64
+const GPU_VDR_HEAD: i64 = 256:i64
+const GPU_VDR_MAX: i64 = 65536:i64
+const GPU_VDR_RESET: i64 = 1:i64
+
+fn gpu_video(%g: ptr) -> i64 {
+entry:
+  %p: ptr = ptradd.ptr %g, $GPU_VIDEO
+  %v: i64 = load.i64 %p
+  ret %v
+}
+
+fn gpu_video_caps(%g: ptr, %codec: i64, %profile: i64, %depth: i64, %flags: i64, %out: ptr) -> i64 {
+entry:
+  %a: ptr = ptradd.ptr %g, $GPU_VID_ARGS
+  store.i64 %a, %codec
+  %a1: ptr = ptradd.ptr %a, 8:i64
+  store.i64 %a1, %profile
+  %a2: ptr = ptradd.ptr %a, 16:i64
+  store.i64 %a2, %depth
+  %a3: ptr = ptradd.ptr %a, 24:i64
+  store.i64 %a3, %flags
+  %st: i64 = call gpu_request(%g, $GPU_CMD_VIDEO_CAPS)
+  %o: ptr = ptradd.ptr %g, $GPU_VID_OUT
+  call mem_copy(%out, %o, $GPU_VCAP_BYTES)
+  ret %st
+}
+
+fn gpu_video_session(%g: ptr, %id: i64, %desc: ptr, %out: ptr) -> i64 {
+entry:
+  %a: ptr = ptradd.ptr %g, $GPU_VID_ARGS
+  store.i64 %a, %id
+  %a1: ptr = ptradd.ptr %a, 8:i64
+  call mem_copy(%a1, %desc, $GPU_VS_DESC_BYTES)
+  %st: i64 = call gpu_request(%g, $GPU_CMD_VIDEO_SESSION)
+  %none: bool = eq.ptr %out, 0:ptr
+  br %none, done, copy
+copy:
+  %o: ptr = ptradd.ptr %g, $GPU_VID_OUT
+  call mem_copy(%out, %o, 32:i64)
+  br done
+done:
+  ret %st
+}
+
+fn gpu_video_session_destroy(%g: ptr, %id: i64) -> i64 {
+entry:
+  %a: ptr = ptradd.ptr %g, $GPU_VID_ARGS
+  store.i64 %a, %id
+  %a1: ptr = ptradd.ptr %a, 8:i64
+  call mem_set(%a1, 0:i64, $GPU_VS_DESC_BYTES)
+  %st: i64 = call gpu_request(%g, $GPU_CMD_VIDEO_SESSION)
+  ret %st
+}
+
+fn gpu_video_copy_bytes(%w: i64, %h: i64, %depth: i64) -> i64 {
+entry:
+  %hi: bool = gt.i64 %depth, 8:i64
+  %bps: i64 = select.i64 %hi, 2:i64, 1:i64
+  %w1: i64 = add.i64 %w, 1:i64
+  %cw: i64 = sar.i64 %w1, 1:i64
+  %h1: i64 = add.i64 %h, 1:i64
+  %ch: i64 = sar.i64 %h1, 1:i64
+  %wh: i64 = mul.i64 %w, %h
+  %yb: i64 = mul.i64 %wh, %bps
+  %y3: i64 = add.i64 %yb, 3:i64
+  %co: i64 = and.i64 %y3, -4:i64
+  %cc: i64 = mul.i64 %cw, %ch
+  %cb: i64 = mul.i64 %cc, %bps
+  %cb2: i64 = shl.i64 %cb, 1:i64
+  %total: i64 = add.i64 %co, %cb2
+  ret %total
+}
+
+fn gpu_video_chroma_offset(%w: i64, %h: i64, %depth: i64) -> i64 {
+entry:
+  %hi: bool = gt.i64 %depth, 8:i64
+  %bps: i64 = select.i64 %hi, 2:i64, 1:i64
+  %wh: i64 = mul.i64 %w, %h
+  %yb: i64 = mul.i64 %wh, %bps
+  %y3: i64 = add.i64 %yb, 3:i64
+  %co: i64 = and.i64 %y3, -4:i64
+  ret %co
+}
+
+fn gpu_video_rec(%s: ptr, %rect: ptr) -> void {
+entry:
+  %pc: ptr = ptradd.ptr %s, $GPU_REC_PC
+  call mem_set(%pc, 0:i64, $GPU_PC_BYTES)
+  %none: bool = eq.ptr %rect, 0:ptr
+  br %none, done, copy
+copy:
+  call mem_copy(%pc, %rect, 32:i64)
+  br done
+done:
+  ret
+}
+
+fn gpu_add_video_decode(%g: ptr, %req: ptr, %bytes: i64) -> i64 {
+entry:
+  %ga: ptr = call gpu_addr(%g, %req)
+  %a: i64 = ptrtoint.i64 %ga
+  %s: ptr = call gpu_step(%g, $GPU_STEP_VIDEO_DECODE, %a, %bytes, 0:i64)
+  %full: bool = eq.ptr %s, 0:ptr
+  br %full, fail, fill
+fail:
+  ret -1:i64
+fill:
+  call gpu_video_rec(%s, 0:ptr)
+  ret 0:i64
+}
+
+fn gpu_add_video_copy_rect(%g: ptr, %session: i64, %slot: i64, %dst: ptr, %rect: ptr) -> i64 {
+entry:
+  %c: i64 = ptrtoint.i64 %dst
+  %s: ptr = call gpu_step(%g, $GPU_STEP_VIDEO_COPY, %session, %slot, %c)
+  %full: bool = eq.ptr %s, 0:ptr
+  br %full, fail, fill
+fail:
+  ret -1:i64
+fill:
+  call gpu_video_rec(%s, %rect)
+  ret 0:i64
+}
+
+fn gpu_add_video_copy(%g: ptr, %session: i64, %slot: i64, %dst: ptr) -> i64 {
+entry:
+  %r: i64 = call gpu_add_video_copy_rect(%g, %session, %slot, %dst, 0:ptr)
+  ret %r
+}
+
+fn gpu_one(%g: ptr, %kind: i64, %a: i64, %b: i64, %c: i64, %rect: ptr) -> i64 {
+entry:
+  %drain: i64 = call gpu_wait(%g)
+  %s: ptr = ptradd.ptr %g, $GPU_ONE
+  call mem_set(%s, 0:i64, $GPU_REC_BYTES)
+  store.i64 %s, %kind
+  %pa: ptr = ptradd.ptr %s, $GPU_REC_A
+  store.i64 %pa, %a
+  %pb: ptr = ptradd.ptr %s, $GPU_REC_B
+  store.i64 %pb, %b
+  %pc: ptr = ptradd.ptr %s, $GPU_REC_C
+  store.i64 %pc, %c
+  call gpu_video_rec(%s, %rect)
+  %st: i64 = call gpu_request(%g, $GPU_CMD_ONE)
+  ret %st
+}
+
+fn gpu_video_decode(%g: ptr, %req: ptr, %bytes: i64) -> i64 {
+entry:
+  %ga: ptr = call gpu_addr(%g, %req)
+  %a: i64 = ptrtoint.i64 %ga
+  %st: i64 = call gpu_one(%g, $GPU_STEP_VIDEO_DECODE, %a, %bytes, 0:i64, 0:ptr)
+  ret %st
+}
+
+fn gpu_video_copy(%g: ptr, %session: i64, %slot: i64, %dst: ptr) -> i64 {
+entry:
+  %c: i64 = ptrtoint.i64 %dst
+  %st: i64 = call gpu_one(%g, $GPU_STEP_VIDEO_COPY, %session, %slot, %c, 0:ptr)
+  ret %st
+}
+
+fn gpu_one_ns(%g: ptr) -> i64 {
+entry:
+  %p: ptr = ptradd.ptr %g, $GPU_ONE_NS
+  %v: i64 = load.i64 %p
+  ret %v
 }

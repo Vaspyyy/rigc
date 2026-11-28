@@ -600,6 +600,88 @@ static void start_texture(const Texture *t) {
   vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0,NULL,0,NULL,1,&barrier);
 }
 
+enum { C_VIDEO = 832, C_OPEN_FLAGS = 840, OPEN_VIDEO = 1, C_VID_ARGS = 2560, C_VID_OUT = 2688, C_ONE = 3072, CMD_VIDEO_CAPS = 10, CMD_VIDEO_SESSION = 11, CMD_ONE = 12,
+       STEP_DECODE = 9, STEP_VCOPY = 10, VS_MAX = 8, VS_SLOTS = 32, VS_REFS = 16, VDR_HEAD = 256, VDR_MAX = 65536, SEG_MAX = 64,
+       VC_H264 = 1, VC_H265 = 2, VC_AV1 = 3, VS_BS_MAX = 256 << 20, REL_ARENA = 1 << 20, VID_UNSUPPORTED = -10 };
+static uint32_t video_ops, vqfam = UINT32_MAX;
+static VkQueue vqueue;
+static VkCommandPool vpool;
+static VkCommandBuffer ccmds[SEG_MAX], vcmds[SEG_MAX];
+static VkSemaphore segsem[SEG_MAX];
+static PFN_vkGetPhysicalDeviceVideoCapabilitiesKHR vk_vcaps;
+static PFN_vkGetPhysicalDeviceVideoFormatPropertiesKHR vk_vfmts;
+static PFN_vkCreateVideoSessionKHR vk_vcreate;
+static PFN_vkDestroyVideoSessionKHR vk_vdestroy;
+static PFN_vkGetVideoSessionMemoryRequirementsKHR vk_vmemreq;
+static PFN_vkBindVideoSessionMemoryKHR vk_vbind;
+static PFN_vkCreateVideoSessionParametersKHR vk_pcreate;
+static PFN_vkDestroyVideoSessionParametersKHR vk_pdestroy;
+static PFN_vkCmdBeginVideoCodingKHR vk_vbegin;
+static PFN_vkCmdEndVideoCodingKHR vk_vend;
+static PFN_vkCmdControlVideoCodingKHR vk_vcontrol;
+static PFN_vkCmdDecodeVideoKHR vk_vdecode;
+static PFN_vkCmdPipelineBarrier2KHR vk_barrier2;
+
+typedef struct {
+  VkVideoProfileInfoKHR p;
+  VkVideoDecodeH264ProfileInfoKHR h264;
+  VkVideoDecodeH265ProfileInfoKHR h265;
+  VkVideoDecodeAV1ProfileInfoKHR av1;
+  VkVideoProfileListInfoKHR list;
+} VProfile;
+typedef struct {
+  VkVideoDecodeH264CapabilitiesKHR h264;
+  VkVideoDecodeH265CapabilitiesKHR h265;
+  VkVideoDecodeAV1CapabilitiesKHR av1;
+  VkVideoDecodeCapabilitiesKHR dec;
+  VkVideoCapabilitiesKHR caps;
+} VCaps;
+typedef struct {
+  VkImageLayout lay[VS_SLOTS], olay[VS_SLOTS];
+  uint8_t active[VS_SLOTS], decoded[VS_SLOTS];
+  uint32_t ew[VS_SLOTS], eh[VS_SLOTS];
+  int fresh;
+} VState;
+typedef struct {
+  int live, coincide;
+  uint32_t codec, depth, slots, refs, w, h, minw, minh;
+  VProfile vp;
+  VkVideoSessionKHR session;
+  VkDeviceMemory smem[16];
+  uint32_t nsmem;
+  VkImage dpb, out;
+  VkDeviceMemory dpb_mem, out_mem;
+  VkImageView dpb_view, out_view;
+  VkBuffer bs;
+  VkDeviceMemory bs_mem;
+  uint8_t *bs_map;
+  VkDeviceSize bs_cap, bs_align, bs_size_align, bs_used, bytes;
+  VkFormat fmt;
+  VkVideoSessionParametersKHR params, pend;
+  uint8_t *key, *pkey;
+  size_t klen, pklen;
+  VState st;
+} VSession;
+static VSession vs[VS_MAX];
+static VState vsaved[VS_MAX];
+static VkVideoSessionParametersKHR vmade[MAX_STEPS];
+static uint32_t vmade_s[MAX_STEPS], nvmade;
+static _Alignas(64) uint8_t vzero[65536];
+static _Alignas(64) uint8_t vblk[VDR_MAX];
+static _Alignas(64) uint8_t rel_arena[REL_ARENA];
+static uint8_t rel_key[VDR_MAX * 2];
+
+typedef struct {
+  uint64_t bs_addr, bs_bytes;
+  uint32_t session, flags, setup_slot, nref, width, height, pic, setup_ref, ps[3], nslice, slices, tile_sizes, frame_header, reserved0;
+  int32_t av1_ref_slot[7];
+  uint32_t reserved1;
+  struct { uint32_t slot, info; } ref[VS_REFS];
+  uint8_t reserved2[16];
+} VdrHead;
+_Static_assert(sizeof(VdrHead) == VDR_HEAD && offsetof(VdrHead, pic) == 40 && offsetof(VdrHead, nslice) == 60 && offsetof(VdrHead, av1_ref_slot) == 80 && offsetof(VdrHead, ref) == 112, "decode request layout");
+
+
 static void init_vulkan(void) {
   VWait ow;
   vw_init(&ow);
@@ -650,7 +732,7 @@ static void init_vulkan(void) {
     lim->maxPerStageDescriptorStorageImages >= TEX_COUNT && lim->maxDescriptorSetStorageImages >= TEX_COUNT && lim->maxPerStageResources >= 2*TEX_COUNT;
   f2.features.shaderStorageImageReadWithoutFormat = f2.features.shaderStorageImageWriteWithoutFormat = texture_support;
   f2.features.shaderSampledImageArrayDynamicIndexing = f2.features.shaderStorageImageArrayDynamicIndexing = texture_support;
-  const char *exts[12];
+  const char *exts[24];
   uint32_t next = 0;
   if (host_import) exts[next++] = VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME;
   export_support = texture_support && has_ext(VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME) && has_ext(VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME) &&
@@ -680,11 +762,68 @@ static void init_vulkan(void) {
     if (dp.hasRender) snprintf(render_node, sizeof render_node, "/dev/dri/renderD%lld", (long long)dp.renderMinor);
   }
   memory_budget = has_ext(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
-  VkDeviceCreateInfo dci = {.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &f2, .queueCreateInfoCount = 1, .pQueueCreateInfos = &qci,
+  VkDeviceQueueCreateInfo qcis[2] = {qci, qci};
+  uint32_t nqci = 1;
+  VkPhysicalDeviceSynchronization2FeaturesKHR s2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES_KHR};
+  const char *novideo = getenv("RIGVK_NO_VIDEO");
+  if ((*ctl(C_OPEN_FLAGS) & OPEN_VIDEO) && !(novideo && *novideo && strcmp(novideo, "0")) && has_ext(VK_KHR_VIDEO_QUEUE_EXTENSION_NAME) && has_ext(VK_KHR_VIDEO_DECODE_QUEUE_EXTENSION_NAME) &&
+      has_ext(VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME)) {
+    VkPhysicalDeviceFeatures2 sf = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &s2};
+    vkGetPhysicalDeviceFeatures2(pd, &sf);
+    uint32_t want = (has_ext(VK_KHR_VIDEO_DECODE_H264_EXTENSION_NAME) ? VK_VIDEO_CODEC_OPERATION_DECODE_H264_BIT_KHR : 0) |
+                    (has_ext(VK_KHR_VIDEO_DECODE_H265_EXTENSION_NAME) ? VK_VIDEO_CODEC_OPERATION_DECODE_H265_BIT_KHR : 0) |
+                    (has_ext(VK_KHR_VIDEO_DECODE_AV1_EXTENSION_NAME) ? VK_VIDEO_CODEC_OPERATION_DECODE_AV1_BIT_KHR : 0);
+    VkQueueFamilyVideoPropertiesKHR vprops[32];
+    VkQueueFamilyProperties2 qp2[32];
+    uint32_t nq2 = 0;
+    vkGetPhysicalDeviceQueueFamilyProperties2(pd, &nq2, NULL);
+    if (nq2 > 32) nq2 = 32;
+    for (uint32_t i = 0; i < nq2; ++i) {
+      vprops[i] = (VkQueueFamilyVideoPropertiesKHR){.sType = VK_STRUCTURE_TYPE_QUEUE_FAMILY_VIDEO_PROPERTIES_KHR};
+      qp2[i] = (VkQueueFamilyProperties2){.sType = VK_STRUCTURE_TYPE_QUEUE_FAMILY_PROPERTIES_2, .pNext = &vprops[i]};
+    }
+    vkGetPhysicalDeviceQueueFamilyProperties2(pd, &nq2, qp2);
+    for (uint32_t i = 0; i < nq2 && !video_ops; ++i)
+      if ((qp2[i].queueFamilyProperties.queueFlags & VK_QUEUE_VIDEO_DECODE_BIT_KHR) && (vprops[i].videoCodecOperations & want)) {
+        vqfam = i;
+        video_ops = vprops[i].videoCodecOperations & want;
+      }
+    vk_vcaps = (PFN_vkGetPhysicalDeviceVideoCapabilitiesKHR)vkGetInstanceProcAddr(inst, "vkGetPhysicalDeviceVideoCapabilitiesKHR");
+    vk_vfmts = (PFN_vkGetPhysicalDeviceVideoFormatPropertiesKHR)vkGetInstanceProcAddr(inst, "vkGetPhysicalDeviceVideoFormatPropertiesKHR");
+    if (!s2.synchronization2 || !vk_vcaps || !vk_vfmts) video_ops = 0;
+    if (video_ops) {
+      exts[next++] = VK_KHR_VIDEO_QUEUE_EXTENSION_NAME;
+      exts[next++] = VK_KHR_VIDEO_DECODE_QUEUE_EXTENSION_NAME;
+      exts[next++] = VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME;
+      if (video_ops & VK_VIDEO_CODEC_OPERATION_DECODE_H264_BIT_KHR) exts[next++] = VK_KHR_VIDEO_DECODE_H264_EXTENSION_NAME;
+      if (video_ops & VK_VIDEO_CODEC_OPERATION_DECODE_H265_BIT_KHR) exts[next++] = VK_KHR_VIDEO_DECODE_H265_EXTENSION_NAME;
+      if (video_ops & VK_VIDEO_CODEC_OPERATION_DECODE_AV1_BIT_KHR) exts[next++] = VK_KHR_VIDEO_DECODE_AV1_EXTENSION_NAME;
+      s2 = (VkPhysicalDeviceSynchronization2FeaturesKHR){.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES_KHR, .synchronization2 = VK_TRUE};
+      VkBaseOutStructure *tail = (VkBaseOutStructure *)&f12;
+      while (tail->pNext) tail = tail->pNext;
+      tail->pNext = (VkBaseOutStructure *)&s2;
+      if (vqfam != qf) qcis[nqci++].queueFamilyIndex = vqfam;
+    } else vqfam = UINT32_MAX;
+  }
+  VkDeviceCreateInfo dci = {.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &f2, .queueCreateInfoCount = nqci, .pQueueCreateInfos = qcis,
                             .enabledExtensionCount = next, .ppEnabledExtensionNames = exts};
   VKM(vkCreateDevice(pd, &dci, 0, &dev), UINT32_MAX, 0, 1);
   vkGetDeviceQueue(dev, qf, 0, &queue);
   qfam = qf;
+  if (video_ops) {
+    vkGetDeviceQueue(dev, vqfam, 0, &vqueue);
+#define VPROC(v, T, n) (v = (T)vkGetDeviceProcAddr(dev, n))
+    if (!VPROC(vk_vcreate, PFN_vkCreateVideoSessionKHR, "vkCreateVideoSessionKHR") || !VPROC(vk_vdestroy, PFN_vkDestroyVideoSessionKHR, "vkDestroyVideoSessionKHR") ||
+        !VPROC(vk_vmemreq, PFN_vkGetVideoSessionMemoryRequirementsKHR, "vkGetVideoSessionMemoryRequirementsKHR") ||
+        !VPROC(vk_vbind, PFN_vkBindVideoSessionMemoryKHR, "vkBindVideoSessionMemoryKHR") ||
+        !VPROC(vk_pcreate, PFN_vkCreateVideoSessionParametersKHR, "vkCreateVideoSessionParametersKHR") ||
+        !VPROC(vk_pdestroy, PFN_vkDestroyVideoSessionParametersKHR, "vkDestroyVideoSessionParametersKHR") ||
+        !VPROC(vk_vbegin, PFN_vkCmdBeginVideoCodingKHR, "vkCmdBeginVideoCodingKHR") || !VPROC(vk_vend, PFN_vkCmdEndVideoCodingKHR, "vkCmdEndVideoCodingKHR") ||
+        !VPROC(vk_vcontrol, PFN_vkCmdControlVideoCodingKHR, "vkCmdControlVideoCodingKHR") || !VPROC(vk_vdecode, PFN_vkCmdDecodeVideoKHR, "vkCmdDecodeVideoKHR") ||
+        !VPROC(vk_barrier2, PFN_vkCmdPipelineBarrier2KHR, "vkCmdPipelineBarrier2KHR")) video_ops = 0;
+#undef VPROC
+    *ctl(C_VIDEO) = video_ops & 7;
+  }
   if (sem_fd_ok) sem_fd_ok = !!(get_semaphore_fd = (PFN_vkGetSemaphoreFdKHR)vkGetDeviceProcAddr(dev, "vkGetSemaphoreFdKHR"));
   if (export_support) {
     get_memory_fd = (PFN_vkGetMemoryFdKHR)vkGetDeviceProcAddr(dev, "vkGetMemoryFdKHR");
@@ -787,6 +926,11 @@ static void init_vulkan(void) {
   VK(vkCreateCommandPool(dev, &cpci, 0, &cpool));
   VkCommandBufferAllocateInfo cbai = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = cpool, .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1};
   VK(vkAllocateCommandBuffers(dev, &cbai, &cmd));
+  ccmds[0] = cmd;
+  if (video_ops && vqfam != qf) {
+    VkCommandPoolCreateInfo vpci = {.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, .queueFamilyIndex = vqfam};
+    VK(vkCreateCommandPool(dev, &vpci, 0, &vpool));
+  } else if (video_ops) vpool = cpool;
   VkFenceCreateInfo fci = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
   VK(vkCreateFence(dev, &fci, 0, &fence));
   open_wait = NULL;
@@ -1176,6 +1320,566 @@ static int texture_step(const Step *s) {
   }
 }
 
+static int vprofile(VProfile *v, uint64_t codec, uint64_t profile, uint64_t depth, uint64_t flags) {
+  static const VkVideoCodecOperationFlagBitsKHR ops[4] = {0, VK_VIDEO_CODEC_OPERATION_DECODE_H264_BIT_KHR, VK_VIDEO_CODEC_OPERATION_DECODE_H265_BIT_KHR, VK_VIDEO_CODEC_OPERATION_DECODE_AV1_BIT_KHR};
+  if (!video_ops) return VID_UNSUPPORTED;
+  if (codec < 1 || codec > 3 || (depth != 8 && depth != 10) || profile > 255 || flags > 1 || (flags && codec != VC_AV1)) return -1;
+  if (!(video_ops & ops[codec])) return VID_UNSUPPORTED;
+  *v = (VProfile){0};
+  v->h264 = (VkVideoDecodeH264ProfileInfoKHR){.sType = VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_PROFILE_INFO_KHR, .stdProfileIdc = (StdVideoH264ProfileIdc)profile,
+    .pictureLayout = VK_VIDEO_DECODE_H264_PICTURE_LAYOUT_PROGRESSIVE_KHR};
+  v->h265 = (VkVideoDecodeH265ProfileInfoKHR){.sType = VK_STRUCTURE_TYPE_VIDEO_DECODE_H265_PROFILE_INFO_KHR, .stdProfileIdc = (StdVideoH265ProfileIdc)profile};
+  v->av1 = (VkVideoDecodeAV1ProfileInfoKHR){.sType = VK_STRUCTURE_TYPE_VIDEO_DECODE_AV1_PROFILE_INFO_KHR, .stdProfile = (StdVideoAV1Profile)profile, .filmGrainSupport = (VkBool32)(flags & 1)};
+  VkVideoComponentBitDepthFlagsKHR bd = depth == 8 ? VK_VIDEO_COMPONENT_BIT_DEPTH_8_BIT_KHR : VK_VIDEO_COMPONENT_BIT_DEPTH_10_BIT_KHR;
+  v->p = (VkVideoProfileInfoKHR){.sType = VK_STRUCTURE_TYPE_VIDEO_PROFILE_INFO_KHR,
+    .pNext = codec == VC_H264 ? (void *)&v->h264 : codec == VC_H265 ? (void *)&v->h265 : (void *)&v->av1,
+    .videoCodecOperation = ops[codec], .chromaSubsampling = VK_VIDEO_CHROMA_SUBSAMPLING_420_BIT_KHR, .lumaBitDepth = bd, .chromaBitDepth = bd};
+  v->list = (VkVideoProfileListInfoKHR){.sType = VK_STRUCTURE_TYPE_VIDEO_PROFILE_LIST_INFO_KHR, .profileCount = 1, .pProfiles = &v->p};
+  return 0;
+}
+
+static VkResult vcaps(const VProfile *v, uint64_t codec, VCaps *c) {
+  *c = (VCaps){.h264 = {.sType = VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_CAPABILITIES_KHR}, .h265 = {.sType = VK_STRUCTURE_TYPE_VIDEO_DECODE_H265_CAPABILITIES_KHR},
+    .av1 = {.sType = VK_STRUCTURE_TYPE_VIDEO_DECODE_AV1_CAPABILITIES_KHR}, .dec = {.sType = VK_STRUCTURE_TYPE_VIDEO_DECODE_CAPABILITIES_KHR},
+    .caps = {.sType = VK_STRUCTURE_TYPE_VIDEO_CAPABILITIES_KHR}};
+  c->dec.pNext = codec == VC_H264 ? (void *)&c->h264 : codec == VC_H265 ? (void *)&c->h265 : (void *)&c->av1;
+  c->caps.pNext = &c->dec;
+  return vk_vcaps(pd, &v->p, &c->caps);
+}
+
+static VkFormat vformat(const VProfile *v, VkImageUsageFlags usage) {
+  VkPhysicalDeviceVideoFormatInfoKHR fi = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VIDEO_FORMAT_INFO_KHR, .pNext = &v->list, .imageUsage = usage};
+  VkVideoFormatPropertiesKHR f[16];
+  uint32_t n = 0;
+  if (vk_vfmts(pd, &fi, &n, NULL) != VK_SUCCESS || !n) return VK_FORMAT_UNDEFINED;
+  if (n > 16) n = 16;
+  for (uint32_t i = 0; i < n; ++i) f[i] = (VkVideoFormatPropertiesKHR){.sType = VK_STRUCTURE_TYPE_VIDEO_FORMAT_PROPERTIES_KHR};
+  VkResult r = vk_vfmts(pd, &fi, &n, f);
+  if (r != VK_SUCCESS && r != VK_INCOMPLETE) return VK_FORMAT_UNDEFINED;
+  for (uint32_t i = 0; i < n; ++i)
+    if ((f[i].imageUsageFlags & (usage | VK_IMAGE_USAGE_TRANSFER_SRC_BIT)) == (usage | VK_IMAGE_USAGE_TRANSFER_SRC_BIT) && f[i].imageTiling == VK_IMAGE_TILING_OPTIMAL &&
+        (f[i].format == VK_FORMAT_G8_B8R8_2PLANE_420_UNORM || f[i].format == VK_FORMAT_G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16)) return f[i].format;
+  return VK_FORMAT_UNDEFINED;
+}
+
+static int video_caps_request(void) {
+  volatile uint64_t *a = ctl(C_VID_ARGS), *o = ctl(C_VID_OUT);
+  for (int i = 0; i < 16; ++i) o[i] = 0;
+  VProfile vp;
+  int r = vprofile(&vp, a[0], a[1], a[2], a[3]);
+  if (r) return r;
+  VCaps c;
+  if (vcaps(&vp, a[0], &c) != VK_SUCCESS) return 0;
+  int coincide = !!(c.dec.flags & VK_VIDEO_DECODE_CAPABILITY_DPB_AND_OUTPUT_COINCIDE_BIT_KHR);
+  VkFormat dpb = vformat(&vp, VK_IMAGE_USAGE_VIDEO_DECODE_DPB_BIT_KHR | (coincide ? VK_IMAGE_USAGE_VIDEO_DECODE_DST_BIT_KHR : 0));
+  VkFormat out = coincide ? dpb : vformat(&vp, VK_IMAGE_USAGE_VIDEO_DECODE_DST_BIT_KHR);
+  if (dpb == VK_FORMAT_UNDEFINED || out == VK_FORMAT_UNDEFINED || !(c.dec.flags & (VK_VIDEO_DECODE_CAPABILITY_DPB_AND_OUTPUT_COINCIDE_BIT_KHR | VK_VIDEO_DECODE_CAPABILITY_DPB_AND_OUTPUT_DISTINCT_BIT_KHR))) return 0;
+  o[0] = 1;
+  o[1] = c.caps.maxCodedExtent.width; o[2] = c.caps.maxCodedExtent.height;
+  o[3] = c.caps.minCodedExtent.width; o[4] = c.caps.minCodedExtent.height;
+  o[5] = c.caps.maxDpbSlots < VS_SLOTS ? c.caps.maxDpbSlots : VS_SLOTS;
+  o[6] = c.caps.maxActiveReferencePictures < VS_REFS ? c.caps.maxActiveReferencePictures : VS_REFS;
+  o[7] = c.caps.pictureAccessGranularity.width; o[8] = c.caps.pictureAccessGranularity.height;
+  o[9] = c.caps.minBitstreamBufferOffsetAlignment; o[10] = c.caps.minBitstreamBufferSizeAlignment;
+  o[11] = (uint64_t)coincide | (c.dec.flags & VK_VIDEO_DECODE_CAPABILITY_DPB_AND_OUTPUT_DISTINCT_BIT_KHR ? 2 : 0) |
+          (c.caps.flags & VK_VIDEO_CAPABILITY_SEPARATE_REFERENCE_IMAGES_BIT_KHR ? 4 : 0);
+  o[12] = (uint64_t)dpb; o[13] = (uint64_t)out;
+  o[14] = a[0] == VC_H264 ? (uint64_t)c.h264.maxLevelIdc : a[0] == VC_H265 ? (uint64_t)c.h265.maxLevelIdc : (uint64_t)c.av1.maxLevel;
+  o[15] = c.caps.stdHeaderVersion.specVersion;
+  return 0;
+}
+
+static VkResult vmem_alloc(VWait *v, const VkMemoryRequirements *req, VkMemoryPropertyFlags want, VkDeviceMemory *m) {
+  uint32_t mt = find_mem(req->memoryTypeBits, want);
+  if (mt == UINT32_MAX && !(want & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)) mt = find_mem(req->memoryTypeBits, 0);
+  oom_mt = mt; oom_ask = req->size;
+  if (mt == UINT32_MAX) return VK_ERROR_FORMAT_NOT_SUPPORTED;
+  VkMemoryAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = req->size, .memoryTypeIndex = mt};
+  for (;;) {
+    VkResult r = fits_budget(mt, req->size) ? vkAllocateMemory(dev, &ai, NULL, m) : VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    if (r == VK_SUCCESS || !vram_retry(v, r, VK_ERROR_OUT_OF_DEVICE_MEMORY, mt, req->size)) return r;
+  }
+}
+
+static void vsession_free(VSession *S) {
+  if (S->params) vk_pdestroy(dev, S->params, NULL);
+  if (S->pend && S->pend != S->params) vk_pdestroy(dev, S->pend, NULL);
+  if (S->session) vk_vdestroy(dev, S->session, NULL);
+  for (uint32_t i = 0; i < S->nsmem; ++i) vkFreeMemory(dev, S->smem[i], NULL);
+  vkDestroyImageView(dev, S->dpb_view, NULL);
+  vkDestroyImageView(dev, S->out_view, NULL);
+  vkDestroyImage(dev, S->dpb, NULL);
+  vkDestroyImage(dev, S->out, NULL);
+  vkFreeMemory(dev, S->dpb_mem, NULL);
+  vkFreeMemory(dev, S->out_mem, NULL);
+  if (S->bs_map) vkUnmapMemory(dev, S->bs_mem);
+  vkDestroyBuffer(dev, S->bs, NULL);
+  vkFreeMemory(dev, S->bs_mem, NULL);
+  free(S->key);
+  free(S->pkey);
+  memset(S, 0, sizeof *S);
+}
+
+static VkResult vimage(VWait *v, VSession *S, VkImageUsageFlags usage, VkImage *img, VkDeviceMemory *mem, VkImageView *view) {
+  uint32_t fams[2] = {qfam, vqfam};
+  VkImageCreateInfo im = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .pNext = &S->vp.list, .imageType = VK_IMAGE_TYPE_2D, .format = S->fmt,
+    .extent = {S->w, S->h, 1}, .mipLevels = 1, .arrayLayers = S->slots, .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL,
+    .usage = usage | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, .sharingMode = qfam != vqfam ? VK_SHARING_MODE_CONCURRENT : VK_SHARING_MODE_EXCLUSIVE,
+    .queueFamilyIndexCount = qfam != vqfam ? 2 : 0, .pQueueFamilyIndices = fams};
+  VkResult r = vkCreateImage(dev, &im, NULL, img);
+  if (r != VK_SUCCESS) return r;
+  VkMemoryRequirements req;
+  vkGetImageMemoryRequirements(dev, *img, &req);
+  r = vmem_alloc(v, &req, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, mem);
+  if (r != VK_SUCCESS) return r;
+  S->bytes += req.size;
+  r = vkBindImageMemory(dev, *img, *mem, 0);
+  if (r != VK_SUCCESS) return r;
+  VkImageViewUsageCreateInfo vu = {.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO, .usage = usage};
+  VkImageViewCreateInfo vi = {.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .pNext = &vu, .image = *img, .viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY, .format = S->fmt,
+    .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, S->slots}};
+  return vkCreateImageView(dev, &vi, NULL, view);
+}
+
+static VkResult vsession_make(VSession *S, VWait *v, const volatile uint64_t *a) {
+  VCaps c;
+  VkResult r = vcaps(&S->vp, S->codec, &c);
+  if (r != VK_SUCCESS) return VK_ERROR_FORMAT_NOT_SUPPORTED;
+  int distinct = !!(c.dec.flags & VK_VIDEO_DECODE_CAPABILITY_DPB_AND_OUTPUT_DISTINCT_BIT_KHR);
+  S->coincide = !!(c.dec.flags & VK_VIDEO_DECODE_CAPABILITY_DPB_AND_OUTPUT_COINCIDE_BIT_KHR) && !(distinct && S->codec == VC_AV1 && S->vp.av1.filmGrainSupport);
+  if (!S->coincide && !distinct) return VK_ERROR_FORMAT_NOT_SUPPORTED;
+  VkImageUsageFlags du = VK_IMAGE_USAGE_VIDEO_DECODE_DPB_BIT_KHR | (S->coincide ? VK_IMAGE_USAGE_VIDEO_DECODE_DST_BIT_KHR : 0);
+  S->fmt = vformat(&S->vp, du);
+  VkFormat ofmt = S->coincide ? S->fmt : vformat(&S->vp, VK_IMAGE_USAGE_VIDEO_DECODE_DST_BIT_KHR);
+  if (S->fmt == VK_FORMAT_UNDEFINED || ofmt != S->fmt) return VK_ERROR_FORMAT_NOT_SUPPORTED;
+  uint64_t w = a[4], h = a[5], slots = a[6], refs = a[7], bs = a[8];
+  if (w < c.caps.minCodedExtent.width || h < c.caps.minCodedExtent.height || w > c.caps.maxCodedExtent.width || h > c.caps.maxCodedExtent.height ||
+      (w | h) & 1 || !slots || slots > c.caps.maxDpbSlots || slots > VS_SLOTS || refs > c.caps.maxActiveReferencePictures || refs > VS_REFS || refs >= slots ||
+      !bs || bs > VS_BS_MAX) return VK_ERROR_FORMAT_NOT_SUPPORTED;
+  S->w = (uint32_t)w; S->h = (uint32_t)h; S->slots = (uint32_t)slots; S->refs = (uint32_t)refs;
+  S->minw = c.caps.minCodedExtent.width; S->minh = c.caps.minCodedExtent.height;
+  S->bs_align = c.caps.minBitstreamBufferOffsetAlignment ? c.caps.minBitstreamBufferOffsetAlignment : 1;
+  S->bs_size_align = c.caps.minBitstreamBufferSizeAlignment ? c.caps.minBitstreamBufferSizeAlignment : 1;
+  VkVideoSessionCreateInfoKHR si = {.sType = VK_STRUCTURE_TYPE_VIDEO_SESSION_CREATE_INFO_KHR, .queueFamilyIndex = vqfam, .pVideoProfile = &S->vp.p,
+    .pictureFormat = S->fmt, .maxCodedExtent = {S->w, S->h}, .referencePictureFormat = S->fmt, .maxDpbSlots = S->slots,
+    .maxActiveReferencePictures = S->refs, .pStdHeaderVersion = &c.caps.stdHeaderVersion};
+  r = vk_vcreate(dev, &si, NULL, &S->session);
+  if (r != VK_SUCCESS) return r;
+  VkVideoSessionMemoryRequirementsKHR mr[16];
+  uint32_t n = 0;
+  r = vk_vmemreq(dev, S->session, &n, NULL);
+  if (r != VK_SUCCESS || n > 16) return r != VK_SUCCESS ? r : VK_ERROR_FORMAT_NOT_SUPPORTED;
+  for (uint32_t i = 0; i < n; ++i) mr[i] = (VkVideoSessionMemoryRequirementsKHR){.sType = VK_STRUCTURE_TYPE_VIDEO_SESSION_MEMORY_REQUIREMENTS_KHR};
+  r = vk_vmemreq(dev, S->session, &n, mr);
+  if (r != VK_SUCCESS) return r;
+  VkBindVideoSessionMemoryInfoKHR bind[16];
+  for (uint32_t i = 0; i < n; ++i) {
+    r = vmem_alloc(v, &mr[i].memoryRequirements, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &S->smem[i]);
+    if (r != VK_SUCCESS) return r;
+    S->nsmem = i + 1;
+    S->bytes += mr[i].memoryRequirements.size;
+    bind[i] = (VkBindVideoSessionMemoryInfoKHR){.sType = VK_STRUCTURE_TYPE_BIND_VIDEO_SESSION_MEMORY_INFO_KHR, .memoryBindIndex = mr[i].memoryBindIndex,
+      .memory = S->smem[i], .memoryOffset = 0, .memorySize = mr[i].memoryRequirements.size};
+  }
+  if (n && (r = vk_vbind(dev, S->session, n, bind)) != VK_SUCCESS) return r;
+  if ((r = vimage(v, S, du, &S->dpb, &S->dpb_mem, &S->dpb_view)) != VK_SUCCESS) return r;
+  if (!S->coincide && (r = vimage(v, S, VK_IMAGE_USAGE_VIDEO_DECODE_DST_BIT_KHR, &S->out, &S->out_mem, &S->out_view)) != VK_SUCCESS) return r;
+  S->bs_cap = (bs + S->bs_size_align - 1) / S->bs_size_align * S->bs_size_align;
+  VkBufferCreateInfo bci = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .pNext = &S->vp.list, .size = S->bs_cap, .usage = VK_BUFFER_USAGE_VIDEO_DECODE_SRC_BIT_KHR,
+    .sharingMode = VK_SHARING_MODE_EXCLUSIVE};
+  if ((r = vkCreateBuffer(dev, &bci, NULL, &S->bs)) != VK_SUCCESS) return r;
+  VkMemoryRequirements breq;
+  vkGetBufferMemoryRequirements(dev, S->bs, &breq);
+  if ((r = vmem_alloc(v, &breq, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, &S->bs_mem)) != VK_SUCCESS) return r;
+  if ((r = vkBindBufferMemory(dev, S->bs, S->bs_mem, 0)) != VK_SUCCESS) return r;
+  if ((r = vkMapMemory(dev, S->bs_mem, 0, VK_WHOLE_SIZE, 0, (void **)&S->bs_map)) != VK_SUCCESS) return r;
+  S->key = malloc(sizeof rel_key);
+  S->pkey = malloc(sizeof rel_key);
+  if (!S->key || !S->pkey) return VK_ERROR_OUT_OF_HOST_MEMORY;
+  S->st.fresh = 1;
+  return VK_SUCCESS;
+}
+
+static int video_session_request(void) {
+  volatile uint64_t *a = ctl(C_VID_ARGS), *o = ctl(C_VID_OUT);
+  uint64_t id = a[0], codec = a[1];
+  if (!video_ops) return VID_UNSUPPORTED;
+  if (id >= VS_MAX || a[9] > 1) return -1;
+  if (vs[id].live) {
+    *ctl(C_TEX_BYTES) -= vs[id].bytes;
+    vsession_free(&vs[id]);
+  }
+  if (!codec) return 0;
+  VSession *S = &vs[id];
+  int pr = vprofile(&S->vp, codec, a[2], a[3], a[9]);
+  if (pr) { memset(S, 0, sizeof *S); return pr; }
+  S->codec = (uint32_t)codec; S->depth = (uint32_t)a[3];
+  VWait v;
+  vw_init(&v);
+  oom_mt = UINT32_MAX; oom_ask = 0;
+  VkResult r = vsession_make(S, &v, a);
+  if (r != VK_SUCCESS) {
+    char nums[256] = "";
+    if (r == VK_ERROR_OUT_OF_DEVICE_MEMORY) oom_numbers(nums, sizeof nums, oom_mt, oom_ask, v.waited);
+    if (r != VK_ERROR_FORMAT_NOT_SUPPORTED) fprintf(stderr, "{\"err\":\"rigvk_video\",\"result\":%d%s}\n", r, nums);
+    vsession_free(S);
+    if (r == VK_ERROR_DEVICE_LOST) vkfail("video_session", r);
+    return r == VK_ERROR_OUT_OF_DEVICE_MEMORY || r == VK_ERROR_OUT_OF_HOST_MEMORY ? -3 : -1;
+  }
+  vw_done(&v, "video");
+  S->live = 1;
+  *ctl(C_TEX_BYTES) += S->bytes;
+  o[0] = (uint64_t)S->fmt; o[1] = (uint64_t)S->coincide; o[2] = S->bs_cap; o[3] = S->bytes;
+  return 0;
+}
+
+static int vinvalid(const char *why) {
+  fprintf(stderr, "{\"err\":\"rigvk_invalid_step\",\"video\":\"%s\"}\n", why);
+  return -1;
+}
+
+typedef struct { const uint8_t *raw; uint64_t n; size_t used, klen; int bad, keyed; } Rel;
+static void *rel_take(Rel *R, uint64_t off, size_t size, size_t align, uint64_t count, uint64_t extra, int required) {
+  if (!off) {
+    if (required || size * count > sizeof vzero) R->bad = 1;
+    return vzero;
+  }
+  if (!count) return vzero;
+  if (off % align || off < VDR_HEAD || off >= R->n || count > (R->n - off) / size) { R->bad = 1; return vzero; }
+  uint64_t have = (R->n - off) / size, c = count + extra <= have ? count + extra : have;
+  size_t bytes = size * c, at = (R->used + 63) & ~(size_t)63;
+  if (at + bytes + 64 > REL_ARENA) { R->bad = 1; return vzero; }
+  memcpy(rel_arena + at, R->raw + off, bytes);
+  memset(rel_arena + at + bytes, 0, 64);
+  R->used = at + bytes + 64;
+  if (R->keyed) {
+    if (R->klen + 8 + bytes > sizeof rel_key) R->bad = 1;
+    else { memcpy(rel_key + R->klen, &off, 8); memcpy(rel_key + R->klen + 8, R->raw + off, bytes); R->klen += 8 + bytes; }
+  }
+  return rel_arena + at;
+}
+#define REL(R, field, T, count, extra, req) ((field) = rel_take((R), (uint64_t)(uintptr_t)(field), sizeof(T), _Alignof(T), (count), (extra), (req)))
+#define TAKE(R, off, T) ((T *)rel_take((R), (off), sizeof(T), _Alignof(T), 1, 0, 1))
+
+static void rel_h265_hrd(Rel *R, const StdVideoH265HrdParameters **pp, uint32_t sub) {
+  StdVideoH265HrdParameters *h = (StdVideoH265HrdParameters *)REL(R, *pp, StdVideoH265HrdParameters, 1, 0, 0);
+  if (h == (void *)vzero) return;
+  REL(R, h->pSubLayerHrdParametersNal, StdVideoH265SubLayerHrdParameters, sub, 0, 0);
+  REL(R, h->pSubLayerHrdParametersVcl, StdVideoH265SubLayerHrdParameters, sub, 0, 0);
+}
+
+static int vdecode_params(Rel *R, VSession *S, const VdrHead *h, void *pic, const char **why) {
+  *why = "struct";
+  R->keyed = 1;
+  R->klen = 0;
+  VkVideoSessionParametersCreateInfoKHR pci = {.sType = VK_STRUCTURE_TYPE_VIDEO_SESSION_PARAMETERS_CREATE_INFO_KHR, .videoSession = S->session};
+  VkVideoDecodeH264SessionParametersAddInfoKHR a264 = {.sType = VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_SESSION_PARAMETERS_ADD_INFO_KHR};
+  VkVideoDecodeH264SessionParametersCreateInfoKHR c264 = {.sType = VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_SESSION_PARAMETERS_CREATE_INFO_KHR, .maxStdSPSCount = 1, .maxStdPPSCount = 1, .pParametersAddInfo = &a264};
+  VkVideoDecodeH265SessionParametersAddInfoKHR a265 = {.sType = VK_STRUCTURE_TYPE_VIDEO_DECODE_H265_SESSION_PARAMETERS_ADD_INFO_KHR};
+  VkVideoDecodeH265SessionParametersCreateInfoKHR c265 = {.sType = VK_STRUCTURE_TYPE_VIDEO_DECODE_H265_SESSION_PARAMETERS_CREATE_INFO_KHR, .maxStdVPSCount = 1, .maxStdSPSCount = 1, .maxStdPPSCount = 1, .pParametersAddInfo = &a265};
+  VkVideoDecodeAV1SessionParametersCreateInfoKHR cav1 = {.sType = VK_STRUCTURE_TYPE_VIDEO_DECODE_AV1_SESSION_PARAMETERS_CREATE_INFO_KHR};
+  uint32_t d8 = S->depth - 8;
+  if (S->codec == VC_H264) {
+    StdVideoH264SequenceParameterSet *sps = TAKE(R, h->ps[0], StdVideoH264SequenceParameterSet);
+    StdVideoH264PictureParameterSet *pps = TAKE(R, h->ps[1], StdVideoH264PictureParameterSet);
+    if (R->bad || h->ps[2]) return -1;
+    REL(R, sps->pOffsetForRefFrame, int32_t, sps->num_ref_frames_in_pic_order_cnt_cycle, 0, 0);
+    REL(R, sps->pScalingLists, StdVideoH264ScalingLists, 1, 0, 0);
+    StdVideoH264SequenceParameterSetVui *vui = (StdVideoH264SequenceParameterSetVui *)REL(R, sps->pSequenceParameterSetVui, StdVideoH264SequenceParameterSetVui, 1, 0, 0);
+    if (vui != (void *)vzero) REL(R, vui->pHrdParameters, StdVideoH264HrdParameters, 1, 0, 0);
+    REL(R, pps->pScalingLists, StdVideoH264ScalingLists, 1, 0, 0);
+    const StdVideoDecodeH264PictureInfo *p = pic;
+    if (R->bad) return -1;
+    *why = "format";
+    if (sps->chroma_format_idc != STD_VIDEO_H264_CHROMA_FORMAT_IDC_420 || sps->bit_depth_luma_minus8 != d8 || sps->bit_depth_chroma_minus8 != d8) return -1;
+    *why = "ids";
+    if (sps->seq_parameter_set_id != pps->seq_parameter_set_id || p->seq_parameter_set_id != sps->seq_parameter_set_id || p->pic_parameter_set_id != pps->pic_parameter_set_id) return -1;
+    *why = "field";
+    if (p->flags.field_pic_flag) return -1;
+    *why = "range";
+    if (sps->log2_max_frame_num_minus4 > 12 || sps->log2_max_pic_order_cnt_lsb_minus4 > 12 || sps->pic_order_cnt_type > 2) return -1;
+    *why = "size";
+    if ((uint64_t)(sps->pic_width_in_mbs_minus1 + 1) * 16 > S->w || (uint64_t)(sps->pic_height_in_map_units_minus1 + 1) * 16 * (2 - sps->flags.frame_mbs_only_flag) > S->h) return -1;
+    a264.stdSPSCount = 1; a264.pStdSPSs = sps; a264.stdPPSCount = 1; a264.pStdPPSs = pps;
+    pci.pNext = &c264;
+  } else if (S->codec == VC_H265) {
+    StdVideoH265VideoParameterSet *vps = TAKE(R, h->ps[0], StdVideoH265VideoParameterSet);
+    StdVideoH265SequenceParameterSet *sps = TAKE(R, h->ps[1], StdVideoH265SequenceParameterSet);
+    StdVideoH265PictureParameterSet *pps = TAKE(R, h->ps[2], StdVideoH265PictureParameterSet);
+    if (R->bad) return -1;
+    *why = "range";
+    if (vps->vps_max_sub_layers_minus1 > 6 || sps->sps_max_sub_layers_minus1 > 6) return -1;
+    *why = "struct";
+    REL(R, vps->pDecPicBufMgr, StdVideoH265DecPicBufMgr, 1, 0, 0);
+    rel_h265_hrd(R, &vps->pHrdParameters, vps->vps_max_sub_layers_minus1 + 1u);
+    REL(R, vps->pProfileTierLevel, StdVideoH265ProfileTierLevel, 1, 0, 0);
+    REL(R, sps->pProfileTierLevel, StdVideoH265ProfileTierLevel, 1, 0, 0);
+    REL(R, sps->pDecPicBufMgr, StdVideoH265DecPicBufMgr, 1, 0, 0);
+    REL(R, sps->pScalingLists, StdVideoH265ScalingLists, 1, 0, 0);
+    REL(R, sps->pShortTermRefPicSet, StdVideoH265ShortTermRefPicSet, sps->num_short_term_ref_pic_sets, 0, 0);
+    REL(R, sps->pLongTermRefPicsSps, StdVideoH265LongTermRefPicsSps, 1, 0, 0);
+    StdVideoH265SequenceParameterSetVui *vui = (StdVideoH265SequenceParameterSetVui *)REL(R, sps->pSequenceParameterSetVui, StdVideoH265SequenceParameterSetVui, 1, 0, 0);
+    if (vui != (void *)vzero) rel_h265_hrd(R, &vui->pHrdParameters, sps->sps_max_sub_layers_minus1 + 1u);
+    REL(R, sps->pPredictorPaletteEntries, StdVideoH265PredictorPaletteEntries, 1, 0, 0);
+    REL(R, pps->pScalingLists, StdVideoH265ScalingLists, 1, 0, 0);
+    REL(R, pps->pPredictorPaletteEntries, StdVideoH265PredictorPaletteEntries, 1, 0, 0);
+    const StdVideoDecodeH265PictureInfo *p = pic;
+    if (R->bad) return -1;
+    *why = "format";
+    if (sps->chroma_format_idc != STD_VIDEO_H265_CHROMA_FORMAT_IDC_420 || sps->bit_depth_luma_minus8 != d8 || sps->bit_depth_chroma_minus8 != d8) return -1;
+    *why = "ids";
+    if (sps->sps_video_parameter_set_id != vps->vps_video_parameter_set_id || pps->sps_video_parameter_set_id != vps->vps_video_parameter_set_id ||
+        pps->pps_seq_parameter_set_id != sps->sps_seq_parameter_set_id || p->sps_video_parameter_set_id != vps->vps_video_parameter_set_id ||
+        p->pps_seq_parameter_set_id != sps->sps_seq_parameter_set_id || p->pps_pic_parameter_set_id != pps->pps_pic_parameter_set_id) return -1;
+    *why = "size";
+    if (!sps->pic_width_in_luma_samples || !sps->pic_height_in_luma_samples || sps->pic_width_in_luma_samples > S->w || sps->pic_height_in_luma_samples > S->h) return -1;
+    a265.stdVPSCount = 1; a265.pStdVPSs = vps; a265.stdSPSCount = 1; a265.pStdSPSs = sps; a265.stdPPSCount = 1; a265.pStdPPSs = pps;
+    pci.pNext = &c265;
+  } else {
+    StdVideoAV1SequenceHeader *sh = TAKE(R, h->ps[0], StdVideoAV1SequenceHeader);
+    if (R->bad || h->ps[1] || h->ps[2]) return -1;
+    const StdVideoAV1ColorConfig *cc = REL(R, sh->pColorConfig, StdVideoAV1ColorConfig, 1, 0, 1);
+    REL(R, sh->pTimingInfo, StdVideoAV1TimingInfo, 1, 0, 0);
+    if (R->bad) return -1;
+    *why = "format";
+    if (cc->BitDepth != S->depth || cc->flags.mono_chrome || cc->subsampling_x != 1 || cc->subsampling_y != 1) return -1;
+    *why = "size";
+    if (sh->max_frame_width_minus_1 + 1u > S->w || sh->max_frame_height_minus_1 + 1u > S->h) return -1;
+    cav1.pStdSequenceHeader = sh;
+    pci.pNext = &cav1;
+  }
+  R->keyed = 0;
+  *why = "struct";
+  if (R->bad) return -1;
+  if (S->pend && R->klen == S->pklen && !memcmp(rel_key, S->pkey, R->klen)) return 0;
+  VkVideoSessionParametersKHR np;
+  VkResult r = vk_pcreate(dev, &pci, NULL, &np);
+  if (r == VK_ERROR_DEVICE_LOST) vkfail("video_parameters", r);
+  *why = "params";
+  if (r != VK_SUCCESS) { fprintf(stderr, "{\"err\":\"rigvk_video_parameters\",\"result\":%d}\n", r); return -1; }
+  vmade[nvmade] = np;
+  vmade_s[nvmade++] = (uint32_t)(S - vs);
+  S->pend = np;
+  memcpy(S->pkey, rel_key, R->klen);
+  S->pklen = R->klen;
+  return 0;
+}
+
+static void vbarrier(VkImageMemoryBarrier2 *b, VkImage img, uint32_t layer, VkImageLayout from, VkImageLayout to, VkPipelineStageFlags2 dst, VkAccessFlags2 access) {
+  *b = (VkImageMemoryBarrier2){.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2, .srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+    .srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT, .dstStageMask = dst, .dstAccessMask = access, .oldLayout = from, .newLayout = to,
+    .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .image = img, .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, layer, 1}};
+}
+
+static int decode_step(const Step *s, VkCommandBuffer vc) {
+  uint64_t bytes = s->b, ho = s->a - *ctl(C_DEV_BASE);
+  if (s->c || bytes < VDR_HEAD || bytes > VDR_MAX || ho >= heap_size || bytes > heap_size - ho) return vinvalid("block");
+  memcpy(vblk, shm + heap_off + ho, bytes);
+  VdrHead h;
+  memcpy(&h, vblk, sizeof h);
+  if (h.session >= VS_MAX || !vs[h.session].live) return vinvalid("session");
+  VSession *S = &vs[h.session];
+  VState *st = &S->st;
+  int reset = st->fresh || (h.flags & 1), av1 = S->codec == VC_AV1;
+  uint64_t bo = h.bs_addr - *ctl(C_DEV_BASE);
+  if (h.flags > 1 || h.reserved0 || h.reserved1 || (!av1 && (h.tile_sizes || h.frame_header))) return vinvalid("reserved");
+  for (int i = 0; i < 16; ++i) if (h.reserved2[i]) return vinvalid("reserved");
+  if (h.setup_slot >= S->slots) return vinvalid("slot");
+  if (h.nref > S->refs || (reset && h.nref)) return vinvalid("refs");
+  if (!h.width || !h.height || h.width < S->minw || h.height < S->minh || h.width > S->w || h.height > S->h) return vinvalid("extent");
+  if (!h.bs_bytes || bo >= heap_size || h.bs_bytes > heap_size - bo || (av1 && h.frame_header >= h.bs_bytes)) return vinvalid("bitstream");
+  if (!h.nslice || h.nslice > 4096) return vinvalid("slices");
+  uint32_t ref_slots[VS_REFS];
+  for (uint32_t i = 0; i < h.nref; ++i) {
+    uint32_t k = h.ref[i].slot;
+    if (k >= S->slots || k == h.setup_slot || !st->active[k]) return vinvalid("refs");
+    for (uint32_t j = 0; j < i; ++j) if (ref_slots[j] == k) return vinvalid("refs");
+    ref_slots[i] = k;
+  }
+  for (uint32_t i = h.nref; i < VS_REFS; ++i) if (h.ref[i].slot || h.ref[i].info) return vinvalid("reserved");
+  for (int i = 0; i < 7; ++i) {
+    int32_t k = h.av1_ref_slot[i];
+    if (!av1 && k) return vinvalid("reserved");
+    if (!av1 || k == -1) continue;
+    int found = 0;
+    for (uint32_t j = 0; j < h.nref; ++j) found |= (int32_t)ref_slots[j] == k;
+    if (!found) return vinvalid("av1_refs");
+  }
+  Rel R = {.raw = vblk, .n = bytes};
+  const uint32_t *slices = rel_take(&R, h.slices, 4, 4, h.nslice, 0, 1);
+  const uint32_t *tsizes = av1 ? rel_take(&R, h.tile_sizes, 4, 4, h.nslice, 0, 1) : NULL;
+  if (R.bad) return vinvalid("struct");
+  for (uint32_t i = 0; i < h.nslice; ++i)
+    if (slices[i] >= h.bs_bytes || (av1 && (!tsizes[i] || tsizes[i] > h.bs_bytes - slices[i]))) return vinvalid("slices");
+  size_t psz = S->codec == VC_H264 ? sizeof(StdVideoDecodeH264PictureInfo) : S->codec == VC_H265 ? sizeof(StdVideoDecodeH265PictureInfo) : sizeof(StdVideoDecodeAV1PictureInfo);
+  size_t rsz = S->codec == VC_H264 ? sizeof(StdVideoDecodeH264ReferenceInfo) : S->codec == VC_H265 ? sizeof(StdVideoDecodeH265ReferenceInfo) : sizeof(StdVideoDecodeAV1ReferenceInfo);
+  size_t pal = S->codec == VC_H264 ? _Alignof(StdVideoDecodeH264PictureInfo) : S->codec == VC_H265 ? _Alignof(StdVideoDecodeH265PictureInfo) : _Alignof(StdVideoDecodeAV1PictureInfo);
+  void *pic = rel_take(&R, h.pic, psz, pal, 1, 0, 1);
+  void *setup_info = rel_take(&R, h.setup_ref, rsz, 4, 1, 0, 1);
+  void *ref_info[VS_REFS];
+  for (uint32_t i = 0; i < h.nref; ++i) ref_info[i] = rel_take(&R, h.ref[i].info, rsz, 4, 1, 0, 1);
+  if (R.bad) return vinvalid("struct");
+  if (S->codec == VC_H265) {
+    const StdVideoDecodeH265PictureInfo *p = pic;
+    const uint8_t *lists[3] = {p->RefPicSetStCurrBefore, p->RefPicSetStCurrAfter, p->RefPicSetLtCurr};
+    for (int l = 0; l < 3; ++l)
+      for (uint32_t i = 0; i < STD_VIDEO_DECODE_H265_REF_PIC_SET_LIST_SIZE; ++i) {
+        int found = lists[l][i] == STD_VIDEO_H265_NO_REFERENCE_PICTURE;
+        for (uint32_t j = 0; j < h.nref; ++j) found |= lists[l][i] == ref_slots[j];
+        if (!found) return vinvalid("rps");
+      }
+  } else if (av1) {
+    StdVideoDecodeAV1PictureInfo *p = pic;
+    StdVideoAV1TileInfo *ti = (StdVideoAV1TileInfo *)REL(&R, p->pTileInfo, StdVideoAV1TileInfo, 1, 0, 1);
+    if (R.bad) return vinvalid("struct");
+    if (!ti->TileCols || !ti->TileRows || ti->TileCols > STD_VIDEO_AV1_MAX_TILE_COLS || ti->TileRows > STD_VIDEO_AV1_MAX_TILE_ROWS ||
+        h.nslice > (uint32_t)ti->TileCols * ti->TileRows) return vinvalid("tiles");
+    REL(&R, ti->pMiColStarts, uint16_t, ti->TileCols, 1, 1);
+    REL(&R, ti->pMiRowStarts, uint16_t, ti->TileRows, 1, 1);
+    REL(&R, ti->pWidthInSbsMinus1, uint16_t, ti->TileCols, 0, 1);
+    REL(&R, ti->pHeightInSbsMinus1, uint16_t, ti->TileRows, 0, 1);
+    REL(&R, p->pQuantization, StdVideoAV1Quantization, 1, 0, 0);
+    REL(&R, p->pSegmentation, StdVideoAV1Segmentation, 1, 0, 0);
+    REL(&R, p->pLoopFilter, StdVideoAV1LoopFilter, 1, 0, 0);
+    REL(&R, p->pCDEF, StdVideoAV1CDEF, 1, 0, 0);
+    REL(&R, p->pLoopRestoration, StdVideoAV1LoopRestoration, 1, 0, 0);
+    REL(&R, p->pGlobalMotion, StdVideoAV1GlobalMotion, 1, 0, 0);
+    REL(&R, p->pFilmGrain, StdVideoAV1FilmGrain, 1, 0, 0);
+    if (R.bad) return vinvalid("struct");
+    if (p->flags.apply_grain && (!S->vp.av1.filmGrainSupport || S->coincide)) return vinvalid("grain");
+  }
+  const char *why;
+  if (vdecode_params(&R, S, &h, pic, &why)) return vinvalid(why);
+  VkDeviceSize at = (S->bs_used + S->bs_align - 1) / S->bs_align * S->bs_align;
+  VkDeviceSize range = (h.bs_bytes + S->bs_size_align - 1) / S->bs_size_align * S->bs_size_align;
+  if (at > S->bs_cap || range > S->bs_cap - at) return vinvalid("capacity");
+  memcpy(S->bs_map + at, shm + heap_off + bo, h.bs_bytes);
+  memset(S->bs_map + at + h.bs_bytes, 0, range - h.bs_bytes);
+  S->bs_used = at + range;
+  if (reset) memset(st->active, 0, sizeof st->active);
+  VkImageMemoryBarrier2 ib[VS_REFS + 2];
+  uint32_t nb = 0;
+  if (st->lay[h.setup_slot] != VK_IMAGE_LAYOUT_VIDEO_DECODE_DPB_KHR)
+    vbarrier(&ib[nb++], S->dpb, h.setup_slot, st->lay[h.setup_slot], VK_IMAGE_LAYOUT_VIDEO_DECODE_DPB_KHR, VK_PIPELINE_STAGE_2_VIDEO_DECODE_BIT_KHR,
+             VK_ACCESS_2_VIDEO_DECODE_READ_BIT_KHR | VK_ACCESS_2_VIDEO_DECODE_WRITE_BIT_KHR);
+  if (!S->coincide && st->olay[h.setup_slot] != VK_IMAGE_LAYOUT_VIDEO_DECODE_DST_KHR)
+    vbarrier(&ib[nb++], S->out, h.setup_slot, st->olay[h.setup_slot], VK_IMAGE_LAYOUT_VIDEO_DECODE_DST_KHR, VK_PIPELINE_STAGE_2_VIDEO_DECODE_BIT_KHR, VK_ACCESS_2_VIDEO_DECODE_WRITE_BIT_KHR);
+  for (uint32_t i = 0; i < h.nref; ++i)
+    if (st->lay[ref_slots[i]] != VK_IMAGE_LAYOUT_VIDEO_DECODE_DPB_KHR)
+      vbarrier(&ib[nb++], S->dpb, ref_slots[i], st->lay[ref_slots[i]], VK_IMAGE_LAYOUT_VIDEO_DECODE_DPB_KHR, VK_PIPELINE_STAGE_2_VIDEO_DECODE_BIT_KHR, VK_ACCESS_2_VIDEO_DECODE_READ_BIT_KHR);
+  VkMemoryBarrier2 mb = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, .srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, .srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT,
+    .dstStageMask = VK_PIPELINE_STAGE_2_VIDEO_DECODE_BIT_KHR, .dstAccessMask = VK_ACCESS_2_VIDEO_DECODE_READ_BIT_KHR | VK_ACCESS_2_VIDEO_DECODE_WRITE_BIT_KHR};
+  VkDependencyInfo di = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1, .pMemoryBarriers = &mb, .imageMemoryBarrierCount = nb, .pImageMemoryBarriers = ib};
+  vk_barrier2(vc, &di);
+  VkVideoPictureResourceInfoKHR setup_res = {.sType = VK_STRUCTURE_TYPE_VIDEO_PICTURE_RESOURCE_INFO_KHR, .codedExtent = {h.width, h.height},
+    .baseArrayLayer = h.setup_slot, .imageViewBinding = S->dpb_view}, out_res = setup_res, ref_res[VS_REFS];
+  if (!S->coincide) out_res.imageViewBinding = S->out_view;
+  VkVideoDecodeH264DpbSlotInfoKHR d264[VS_REFS + 1];
+  VkVideoDecodeH265DpbSlotInfoKHR d265[VS_REFS + 1];
+  VkVideoDecodeAV1DpbSlotInfoKHR dav1[VS_REFS + 1];
+  VkVideoReferenceSlotInfoKHR begin_slots[VS_REFS + 1], dec_slots[VS_REFS + 1];
+  for (uint32_t i = 0; i <= h.nref; ++i) {
+    void *info = i < h.nref ? ref_info[i] : setup_info;
+    d264[i] = (VkVideoDecodeH264DpbSlotInfoKHR){.sType = VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_DPB_SLOT_INFO_KHR, .pStdReferenceInfo = info};
+    d265[i] = (VkVideoDecodeH265DpbSlotInfoKHR){.sType = VK_STRUCTURE_TYPE_VIDEO_DECODE_H265_DPB_SLOT_INFO_KHR, .pStdReferenceInfo = info};
+    dav1[i] = (VkVideoDecodeAV1DpbSlotInfoKHR){.sType = VK_STRUCTURE_TYPE_VIDEO_DECODE_AV1_DPB_SLOT_INFO_KHR, .pStdReferenceInfo = info};
+    void *dpb_info = S->codec == VC_H264 ? (void *)&d264[i] : S->codec == VC_H265 ? (void *)&d265[i] : (void *)&dav1[i];
+    if (i < h.nref) {
+      uint32_t k = ref_slots[i];
+      ref_res[i] = (VkVideoPictureResourceInfoKHR){.sType = VK_STRUCTURE_TYPE_VIDEO_PICTURE_RESOURCE_INFO_KHR, .codedExtent = {st->ew[k], st->eh[k]}, .baseArrayLayer = k, .imageViewBinding = S->dpb_view};
+      begin_slots[i] = (VkVideoReferenceSlotInfoKHR){.sType = VK_STRUCTURE_TYPE_VIDEO_REFERENCE_SLOT_INFO_KHR, .slotIndex = (int32_t)k, .pPictureResource = &ref_res[i]};
+      dec_slots[i] = begin_slots[i];
+      dec_slots[i].pNext = dpb_info;
+    } else {
+      begin_slots[i] = (VkVideoReferenceSlotInfoKHR){.sType = VK_STRUCTURE_TYPE_VIDEO_REFERENCE_SLOT_INFO_KHR, .slotIndex = -1, .pPictureResource = &setup_res};
+      dec_slots[i] = (VkVideoReferenceSlotInfoKHR){.sType = VK_STRUCTURE_TYPE_VIDEO_REFERENCE_SLOT_INFO_KHR, .pNext = dpb_info, .slotIndex = (int32_t)h.setup_slot, .pPictureResource = &setup_res};
+    }
+  }
+  VkVideoBeginCodingInfoKHR bi = {.sType = VK_STRUCTURE_TYPE_VIDEO_BEGIN_CODING_INFO_KHR, .videoSession = S->session, .videoSessionParameters = S->pend,
+    .referenceSlotCount = h.nref + 1, .pReferenceSlots = begin_slots};
+  vk_vbegin(vc, &bi);
+  if (reset) {
+    VkVideoCodingControlInfoKHR ci = {.sType = VK_STRUCTURE_TYPE_VIDEO_CODING_CONTROL_INFO_KHR, .flags = VK_VIDEO_CODING_CONTROL_RESET_BIT_KHR};
+    vk_vcontrol(vc, &ci);
+  }
+  VkVideoDecodeH264PictureInfoKHR p264 = {.sType = VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_PICTURE_INFO_KHR, .pStdPictureInfo = pic, .sliceCount = h.nslice, .pSliceOffsets = slices};
+  VkVideoDecodeH265PictureInfoKHR p265 = {.sType = VK_STRUCTURE_TYPE_VIDEO_DECODE_H265_PICTURE_INFO_KHR, .pStdPictureInfo = pic, .sliceSegmentCount = h.nslice, .pSliceSegmentOffsets = slices};
+  VkVideoDecodeAV1PictureInfoKHR pav1 = {.sType = VK_STRUCTURE_TYPE_VIDEO_DECODE_AV1_PICTURE_INFO_KHR, .pStdPictureInfo = pic, .frameHeaderOffset = h.frame_header,
+    .tileCount = h.nslice, .pTileOffsets = slices, .pTileSizes = tsizes};
+  memcpy(pav1.referenceNameSlotIndices, h.av1_ref_slot, sizeof h.av1_ref_slot);
+  VkVideoDecodeInfoKHR dinfo = {.sType = VK_STRUCTURE_TYPE_VIDEO_DECODE_INFO_KHR,
+    .pNext = S->codec == VC_H264 ? (void *)&p264 : S->codec == VC_H265 ? (void *)&p265 : (void *)&pav1,
+    .srcBuffer = S->bs, .srcBufferOffset = at, .srcBufferRange = range, .dstPictureResource = out_res,
+    .pSetupReferenceSlot = &dec_slots[h.nref], .referenceSlotCount = h.nref, .pReferenceSlots = dec_slots};
+  vk_vdecode(vc, &dinfo);
+  VkVideoEndCodingInfoKHR ei = {.sType = VK_STRUCTURE_TYPE_VIDEO_END_CODING_INFO_KHR};
+  vk_vend(vc, &ei);
+  st->lay[h.setup_slot] = VK_IMAGE_LAYOUT_VIDEO_DECODE_DPB_KHR;
+  for (uint32_t i = 0; i < h.nref; ++i) st->lay[ref_slots[i]] = VK_IMAGE_LAYOUT_VIDEO_DECODE_DPB_KHR;
+  if (!S->coincide) st->olay[h.setup_slot] = VK_IMAGE_LAYOUT_VIDEO_DECODE_DST_KHR;
+  int isref = S->codec == VC_H264 ? ((const StdVideoDecodeH264PictureInfo *)pic)->flags.is_reference :
+              S->codec == VC_H265 ? ((const StdVideoDecodeH265PictureInfo *)pic)->flags.IsReference :
+              ((const StdVideoDecodeAV1PictureInfo *)pic)->refresh_frame_flags != 0;
+  st->active[h.setup_slot] = (uint8_t)!!isref;
+  st->decoded[h.setup_slot] = 1;
+  st->ew[h.setup_slot] = h.width;
+  st->eh[h.setup_slot] = h.height;
+  st->fresh = 0;
+  return 0;
+}
+
+static int vcopy_step(const Step *s) {
+  if (s->a >= VS_MAX || !vs[s->a].live) return vinvalid("session");
+  VSession *S = &vs[s->a];
+  VState *st = &S->st;
+  uint64_t k = s->b, r[4];
+  memcpy(r, s->pc, sizeof r);
+  if (k >= S->slots || !st->decoded[k]) return vinvalid("slot");
+  for (int i = 4; i < PC_BYTES / 8; ++i) { uint64_t z; memcpy(&z, s->pc + 8 * i, 8); if (z) return vinvalid("reserved"); }
+  if (!r[2] && !r[3] && !r[0] && !r[1]) { r[2] = st->ew[k]; r[3] = st->eh[k]; }
+  if (!r[2] || !r[3] || (r[0] | r[1]) & 1 || r[0] > st->ew[k] || r[1] > st->eh[k] || r[2] > st->ew[k] - r[0] || r[3] > st->eh[k] - r[1]) return vinvalid("rect");
+  uint64_t bps = S->depth > 8 ? 2 : 1, cw = (r[2] + 1) / 2, ch = (r[3] + 1) / 2, yb = r[2] * r[3] * bps, co = (yb + 3) & ~3ull, total = co + cw * ch * 2 * bps;
+  Region d = region(s->c, total);
+  if (!d.buffer || (d.offset & 3)) return vinvalid("dst");
+  VkImage img = S->coincide ? S->dpb : S->out;
+  VkImageLayout *lay = S->coincide ? &st->lay[k] : &st->olay[k];
+  if (*lay != VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL) {
+    VkImageMemoryBarrier b = {.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT, .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
+      .oldLayout = *lay, .newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+      .image = img, .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, (uint32_t)k, 1}};
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1, &b);
+    *lay = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+  }
+  VkBufferImageCopy c[2] = {
+    {.bufferOffset = d.offset, .imageSubresource = {VK_IMAGE_ASPECT_PLANE_0_BIT, 0, (uint32_t)k, 1}, .imageOffset = {(int32_t)r[0], (int32_t)r[1], 0}, .imageExtent = {(uint32_t)r[2], (uint32_t)r[3], 1}},
+    {.bufferOffset = d.offset + co, .imageSubresource = {VK_IMAGE_ASPECT_PLANE_1_BIT, 0, (uint32_t)k, 1}, .imageOffset = {(int32_t)r[0] / 2, (int32_t)r[1] / 2, 0}, .imageExtent = {(uint32_t)cw, (uint32_t)ch, 1}}};
+  vkCmdCopyImageToBuffer(cmd, img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, d.buffer, 2, c);
+  return 0;
+}
+
+static void vlist_begin(void) {
+  nvmade = 0;
+  for (int i = 0; i < VS_MAX; ++i) { vsaved[i] = vs[i].st; vs[i].bs_used = 0; }
+}
+static void vlist_end(int queued) {
+  for (uint32_t i = 0; i < nvmade; ++i) {
+    VSession *S = &vs[vmade_s[i]];
+    if (!queued || vmade[i] != S->pend) vk_pdestroy(dev, vmade[i], NULL);
+  }
+  for (int i = 0; i < VS_MAX; ++i) {
+    VSession *S = &vs[i];
+    if (!S->live) continue;
+    if (!queued) { S->st = vsaved[i]; S->pend = S->params; S->pklen = S->klen; memcpy(S->pkey, S->key, S->klen); continue; }
+    if (S->pend != S->params) {
+      if (S->params) vk_pdestroy(dev, S->params, NULL);
+      S->params = S->pend;
+      memcpy(S->key, S->pkey, S->pklen);
+      S->klen = S->pklen;
+    }
+  }
+  nvmade = 0;
+}
+
 static const char *gc_find(uint32_t id, uint32_t *kind, uint32_t *k, char *ta, char *tb, const char **fn, uint32_t *fnlen) {
   uint64_t off = *ctl(C_SPV_OFF), nwords = *ctl(off) / 4;
   const uint32_t *w = (const uint32_t *)(shm + off + 8);
@@ -1260,9 +1964,140 @@ static int gc_report(void) {
   return -7;
 }
 
+static int record_compute_step(Step *s, uint64_t *hash, VkPipeline *bound) {
+  if (s->kind == 1) {
+    const uint32_t *max = props.limits.maxComputeWorkGroupCount;
+    if (!memchr(s->name, 0, sizeof s->name) || s->a > max[0] || s->b > max[1] || s->c > max[2]) return invalid();
+    if (!*hash) { *hash = module_hash(); if (gc_refuse()) return invalid(); }
+    VkPipeline p = get_pipeline(s->name, *hash);
+    if (p != *bound) { vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p); *bound = p; }
+    vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, PC_BYTES, s->pc);
+    vkCmdDispatch(cmd, s->a, s->b, s->c);
+  } else if (s->kind == STEP_VCOPY) {
+    if (vcopy_step(s)) return -1;
+  } else if (s->kind >= 4) {
+    if (texture_step(s)) return -1;
+  } else {
+    Region dst = region(s->a, s->c);
+    if (!dst.buffer || !s->c) return invalid();
+    if (s->kind == 2) {
+      Region src = region(s->b, s->c);
+      if (!src.buffer || (dst.buffer == src.buffer && dst.offset < src.offset+s->c && src.offset < dst.offset+s->c)) return invalid();
+      VkBufferCopy copy = {.srcOffset = src.offset, .dstOffset = dst.offset, .size = s->c};
+      vkCmdCopyBuffer(cmd, src.buffer, dst.buffer, 1, &copy);
+    } else if (s->kind == 3 && !((dst.offset | s->c) & 3))
+      vkCmdFillBuffer(cmd, dst.buffer, dst.offset, s->c, (uint32_t)s->b);
+    else return invalid();
+  }
+  return 0;
+}
+
+static VkCommandBuffer seg_buffer(int video, uint32_t i) {
+  VkCommandBuffer *b = video ? &vcmds[i] : &ccmds[i];
+  if (!*b) {
+    VkCommandBufferAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = video ? vpool : cpool, .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1};
+    VK(vkAllocateCommandBuffers(dev, &ai, b));
+  }
+  return *b;
+}
+
+static int submit_video(Step *steps, uint64_t count) {
+  uint64_t skip = *ctl(C_EXPORT_SKIP), seg_end[SEG_MAX];
+  uint32_t seg_q[SEG_MAX], nseg = 0, nc = 0, nv = 0;
+  int firstc = -1, lastc = -1;
+  if (!video_ops) return vinvalid("unsupported");
+  for (uint64_t i = 0; i < count; ++i) {
+    uint32_t q = steps[i].kind == STEP_DECODE;
+    if (!nseg || seg_q[nseg - 1] != q) { if (nseg == SEG_MAX) return vinvalid("segments"); seg_q[nseg++] = q; }
+    seg_end[nseg - 1] = i + 1;
+    steps[i].ns = 0;
+  }
+  VkCommandBuffer segcb[SEG_MAX];
+  for (uint32_t k = 0; k < nseg; ++k) {
+    segcb[k] = seg_q[k] ? seg_buffer(1, nv++) : seg_buffer(0, nc++);
+    if (!seg_q[k]) { if (firstc < 0) firstc = (int)k; lastc = (int)k; }
+    if (k + 1 < nseg && !segsem[k]) {
+      VkSemaphoreCreateInfo sci = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+      VK(vkCreateSemaphore(dev, &sci, NULL, &segsem[k]));
+    }
+  }
+  VkCommandBufferBeginInfo bi = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
+  const VkPipelineStageFlags list_stages = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT;
+  const VkMemoryBarrier first = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT,
+                                 .dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT};
+  const VkMemoryBarrier between = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
+                                   .dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT};
+  VkCommandBuffer main_cmd = cmd;
+  uint64_t i = 0, hash = 0;
+  for (uint32_t k = 0; k < nseg; ++k) {
+    VkCommandBuffer cb = segcb[k];
+    VK(vkResetCommandBuffer(cb, 0));
+    VK(vkBeginCommandBuffer(cb, &bi));
+    if (seg_q[k]) {
+      for (; i < seg_end[k]; ++i) if (decode_step(&steps[i], cb)) return -1;
+    } else {
+      cmd = cb;
+      if (descriptors) {
+        if ((int)k == firstc) {
+          for (int t = 0; t < 2; ++t) start_texture(&dummy[t]);
+          for (int t = 0; t < TEX_COUNT; ++t) start_texture(&textures[t]);
+          foreign_barriers(1, skip);
+        }
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &descriptors, 0, NULL);
+      }
+      if (gc_ok) vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_COMPUTE_BIT, PC_RING, 8, &gc_addr);
+      VkPipeline bound = VK_NULL_HANDLE;
+      for (uint64_t i0 = i; i < seg_end[k]; ++i) {
+        if (i == i0) vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &first, 0, NULL, 0, NULL);
+        else vkCmdPipelineBarrier(cmd, list_stages, list_stages, 0, 1, &between, 0, NULL, 0, NULL);
+        if (record_compute_step(&steps[i], &hash, &bound)) { cmd = main_cmd; return -1; }
+      }
+      if ((int)k == lastc) {
+        VkMemoryBarrier mb = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT, .dstAccessMask = VK_ACCESS_HOST_READ_BIT};
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
+        if (descriptors) foreign_barriers(0, skip);
+      }
+      cmd = main_cmd;
+    }
+    VK(vkEndCommandBuffer(cb));
+  }
+  if (copy_mode) memcpy(devmap, shm + heap_off, heap_size);
+  if (gc_ok) memset(gcmap, 0, 64);
+  VK(vkResetFences(dev, 1, &fence));
+  for (uint32_t k = 0; k < nseg; ++k) {
+    VkPipelineStageFlags ws = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+    int last = k + 1 == nseg, sig = last ? pending_point && tl_mode == TL_SYNC_FILE && !copy_mode : 1;
+    VkSubmitInfo si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .waitSemaphoreCount = k > 0, .pWaitSemaphores = k ? &segsem[k - 1] : NULL, .pWaitDstStageMask = &ws,
+                       .commandBufferCount = 1, .pCommandBuffers = &segcb[k], .signalSemaphoreCount = (uint32_t)sig, .pSignalSemaphores = last ? &tl_sem : &segsem[k]};
+    VK(vkQueueSubmit(seg_q[k] ? vqueue : queue, 1, &si, last ? fence : VK_NULL_HANDLE));
+  }
+  tl_attach();
+  VK(vkWaitForFences(dev, 1, &fence, VK_TRUE, UINT64_MAX));
+  *ctl(C_NS) = 0;
+  if (firstc >= 0) {
+    for (int t = 0; t < 2; ++t) dummy[t].initialized = 1;
+    for (int t = 0; t < TEX_COUNT; ++t) {
+      textures[t].initialized = !!textures[t].image;
+      if (descriptors && export_moves(t, skip)) textures[t].foreign = 1;
+    }
+  }
+  if (copy_mode) memcpy(shm + heap_off, devmap, heap_size);
+  return gc_report();
+}
+
+static int submit_plain(Step *steps, uint64_t count);
 static int submit(Step *steps, uint64_t count) {
   *ctl(C_GC_COUNT) = 0;
   if (count > MAX_STEPS) return invalid();
+  int video = 0;
+  for (uint64_t i = 0; i < count; ++i) video |= steps[i].kind == STEP_DECODE;
+  vlist_begin();
+  int r = video ? submit_video(steps, count) : submit_plain(steps, count);
+  vlist_end(r != -1);
+  return r;
+}
+
+static int submit_plain(Step *steps, uint64_t count) {
   uint64_t skip = *ctl(C_EXPORT_SKIP);
   VK(vkResetCommandBuffer(cmd, 0));
   VkCommandBufferBeginInfo bi = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
@@ -1289,28 +2124,7 @@ static int submit(Step *steps, uint64_t count) {
     Step *s = &steps[i];
     if (!i) vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &first, 0, NULL, 0, NULL);
     else vkCmdPipelineBarrier(cmd, list_stages, list_stages, 0, 1, &between, 0, NULL, 0, NULL);
-    if (s->kind == 1) {
-      const uint32_t *max = props.limits.maxComputeWorkGroupCount;
-      if (!memchr(s->name, 0, sizeof s->name) || s->a > max[0] || s->b > max[1] || s->c > max[2]) return invalid();
-      if (!hash) { hash = module_hash(); if (gc_refuse()) return invalid(); }
-      VkPipeline p = get_pipeline(s->name, hash);
-      if (p != bound) { vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p); bound = p; }
-      vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, PC_BYTES, s->pc);
-      vkCmdDispatch(cmd, s->a, s->b, s->c);
-    } else if (s->kind >= 4) {
-      if (texture_step(s)) return -1;
-    } else {
-      Region dst = region(s->a, s->c);
-      if (!dst.buffer || !s->c) return invalid();
-      if (s->kind == 2) {
-        Region src = region(s->b, s->c);
-        if (!src.buffer || (dst.buffer == src.buffer && dst.offset < src.offset+s->c && src.offset < dst.offset+s->c)) return invalid();
-        VkBufferCopy copy = {.srcOffset = src.offset, .dstOffset = dst.offset, .size = s->c};
-        vkCmdCopyBuffer(cmd, src.buffer, dst.buffer, 1, &copy);
-      } else if (s->kind == 3 && !((dst.offset | s->c) & 3))
-        vkCmdFillBuffer(cmd, dst.buffer, dst.offset, s->c, (uint32_t)s->b);
-      else return invalid();
-    }
+    if (record_compute_step(s, &hash, &bound)) return -1;
     if (queries) vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, queries, i+1);
   }
   VkMemoryBarrier mb = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT, .dstAccessMask = VK_ACCESS_HOST_READ_BIT};
@@ -1389,12 +2203,23 @@ int main(void) {
       trace("submit", "", t0);
     }
     else if (c == CMD_TIMELINE) *ctl(C_STATUS) = timeline_request();
+    else if (c == CMD_VIDEO_CAPS) *ctl(C_STATUS) = (uint64_t)(int64_t)video_caps_request();
+    else if (c == CMD_VIDEO_SESSION) *ctl(C_STATUS) = (uint64_t)(int64_t)video_session_request();
+    else if (c == CMD_ONE) {
+      Step one;
+      memcpy(&one, shm + C_ONE, sizeof one);
+      *ctl(C_STATUS) = submit(&one, 1);
+      *ctl(C_ONE + offsetof(Step, ns)) = one.ns;
+    }
     else *ctl(C_STATUS) = invalid();
     if (tl_settle() && !*ctl(C_STATUS)) *ctl(C_STATUS) = (uint64_t)-1;
     cache_save();
     __atomic_store_n(ctl(C_DONE), (uint64_t)r, __ATOMIC_RELEASE);
     wake(C_DONE);
   }
+  for (int i = 0; i < VS_MAX; ++i) if (vs[i].live) vsession_free(&vs[i]);
+  for (int i = 0; i < SEG_MAX; ++i) if (segsem[i]) vkDestroySemaphore(dev, segsem[i], NULL);
+  if (vpool && vpool != cpool) vkDestroyCommandPool(dev, vpool, NULL);
   vkDestroyCommandPool(dev, cpool, NULL);
   vkDestroyFence(dev, fence, NULL);
   vkDestroyQueryPool(dev, queries, NULL);
@@ -1412,6 +2237,9 @@ int main(void) {
   for (int i = 0; i < TEX_COUNT; ++i) if (textures[i].image) free_texture(&textures[i]);
   for (int i = 0; i < 2; ++i) free_texture(&dummy[i]);
   for (int i = 0; i < 4; ++i) vkDestroySampler(dev,samplers[i],NULL);
+  if (gcmap) vkUnmapMemory(dev, gcmem);
+  vkDestroyBuffer(dev, gcbuf, NULL);
+  vkFreeMemory(dev, gcmem, NULL);
   if (devmap) vkUnmapMemory(dev, mem);
   vkDestroyBuffer(dev, buf, NULL);
   vkDestroyBuffer(dev, vbuf, NULL);

@@ -268,8 +268,12 @@ err mxcsr_type type_mismatch
 err mxcsr_pure effect_violation
 err mxcsr_bits bad_literal
 
+if [ -d /usr/include/vk_video ]; then
+  python3 tools/vkstd_gen.py > "$T/vkstd_gen.c" && cc -std=c11 -O0 -Wall -Wextra -Werror -o "$T/vkstd_gen" "$T/vkstd_gen.c" && "$T/vkstd_gen" > "$T/vkvideo.rig" && cmp -s "$T/vkvideo.rig" std/vkvideo.rig \
+    && ok vkstd:regen || bad vkstd:regen "std/vkvideo.rig differs from the headers in /usr/include/vk_video"
+else echo '{"test":"vkstd:regen","skipped":"no /usr/include/vk_video"}'; fi
 GPU_E2E="e2e_texture_heap e2e_calls e2e_vram stencil e2e_fpops e2e_math e2e_cfg e2e_i32 e2e_trans e2e_vec4 e2e_vec4ops e2e_i32x4 e2e_uns e2e_atomics e2e_atomicf e2e_shared e2e_tex e2e_kcpu e2e_async e2e_export e2e_cfg2 e2e_noinline e2e_nestloop"
-GPU_VAL="dup_types tex_ops e2e_pcache e2e_signal e2e_listcost e2e_contract"
+GPU_VAL="dup_types tex_ops e2e_pcache e2e_signal e2e_listcost e2e_contract video"
 export RIGVK_PIPELINE_CACHE="$T/pcache_suite"
 export RIGVK_VRAM_WAIT_MS="${RIGVK_VRAM_WAIT_MS:-20000}"
 for k in kernels e2e $GPU_E2E $GPU_VAL; do
@@ -421,6 +425,7 @@ if [ -f /usr/include/vulkan/vulkan.h ] && make -s build/rigvk >/dev/null 2>&1 &&
     else bad "gpu:kcfgfuzz:seed$seed" "$(head -c 300 "$T/kcfg$seed.err")"; fi
   done
   $R tests/gpu/lifecycle.rig -o "$T/gpu_lifecycle" && timeout 30 python3 tests/gpu/lifecycle.py "$T" && ok gpu:lifecycle || bad gpu:lifecycle failed
+  . tests/gpu/video.sh
 else echo '{"test":"gpu:e2e","skipped":"no vulkan headers/device"}'; fi
 err not_in_kernel
 err bad_literal_i32 bad_literal

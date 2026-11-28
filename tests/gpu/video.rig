@@ -1,0 +1,1632 @@
+import "std/gpu.rig"
+import "std/vkvideo.rig"
+import "std/io.rig"
+import "std/fmt.rig"
+import "std/str.rig"
+
+const BLK: i64 = 4096:i64
+const O_SLICES: i64 = 256:i64
+const O_TSIZES: i64 = 264:i64
+const O_PIC: i64 = 320:i64
+const O_SETUP: i64 = 512:i64
+const O_REF0: i64 = 576:i64
+const O_PS0: i64 = 1024:i64
+const O_PS1: i64 = 1280:i64
+const O_PS2: i64 = 1536:i64
+const O_AUX0: i64 = 1792:i64
+const O_AUX1: i64 = 1920:i64
+const O_AV1: i64 = 2048:i64
+const H_STREAM: i64 = 0:i64
+const H_STREAM_CAP: i64 = 4194304:i64
+const H_BS: i64 = 4194304:i64
+const H_BS_STEP: i64 = 65536:i64
+const H_BLK: i64 = 6291456:i64
+const H_COPY: i64 = 7340032:i64
+const H_COPY_STEP: i64 = 131072:i64
+const H_OUT: i64 = 10485760:i64
+const HEAP: i64 = 16777216:i64
+const VRAM: i64 = 4194304:i64
+const MAXF: i64 = 16:i64
+const FR_FIELDS: i64 = 8:i64
+const CTX: i64 = 4096:i64
+const C_G: i64 = 0:i64
+const C_CFG: i64 = 8:i64
+const C_CODEC: i64 = 16:i64
+const C_DEPTH: i64 = 24:i64
+const C_W: i64 = 32:i64
+const C_H: i64 = 40:i64
+const C_MODE: i64 = 48:i64
+const C_NF: i64 = 56:i64
+const C_OUTLEN: i64 = 64:i64
+const C_TAB: i64 = 72:i64
+const C_REFPOC: i64 = 128:i64
+const C_REFNUM: i64 = 256:i64
+const C_FRAMES: i64 = 384:i64
+const C_PROFILE: i64 = 392:i64
+const C_SMW: i64 = 400:i64
+const C_SMH: i64 = 408:i64
+const SLOTS: i64 = 4:i64
+
+data CFG_H264_INTRA: i64 [ 3,
+  0, -1, 1, 0, 0, 0, 0, 0,
+  1, -1, 1, 0, 1, 0, 0, 0,
+  2, -1, 1, 0, 0, 0, 0, 0 ]
+
+data CFG_H264_IPP: i64 [ 3,
+  0, -1, 1, 0, 0, 0, 0, 0,
+  1, 0, 0, 1, 0, 2, 0, 0,
+  2, 1, 0, 2, 0, 4, 0, 0 ]
+
+data CFG_H265_INTRA: i64 [ 3,
+  0, -1, -1, 0, 0, 0, 0, 0,
+  1, -1, -1, 0, 0, 0, 0, 0,
+  2, -1, -1, 0, 0, 0, 0, 0 ]
+
+data CFG_H265_IPP: i64 [ 3,
+  0, -1, -1, 0, 0, 0, 0, 0,
+  1, 0, -1, 1, 6, 0, 0, 0,
+  2, 1, 0, 2, 8, 0, 0, 0 ]
+
+data CFG_AV1_KEY: i64 [ 1,
+  0, -1, 14, 0, 0, 0, 0, 0 ]
+
+data CFGS: i64 [
+  1, 1, 100, 8, 64, 64, 128, 128,
+  1, 2, 100, 8, 64, 64, 128, 128,
+  2, 3, 4, 8, 160, 144, 192, 160,
+  2, 4, 1, 8, 160, 144, 192, 160,
+  2, 4, 2, 10, 160, 144, 192, 160,
+  3, 5, 0, 8, 160, 128, 192, 160 ]
+
+fn s8(%b: ptr, %o: i64, %v: i64) -> void {
+entry:
+  %p: ptr = ptradd.ptr %b, %o
+  store8.i64 %p, %v
+  ret
+}
+
+fn s16(%b: ptr, %o: i64, %v: i64) -> void {
+entry:
+  %p: ptr = ptradd.ptr %b, %o
+  store16.i64 %p, %v
+  ret
+}
+
+fn s32(%b: ptr, %o: i64, %v: i64) -> void {
+entry:
+  %p: ptr = ptradd.ptr %b, %o
+  store32.i64 %p, %v
+  ret
+}
+
+fn s64(%b: ptr, %o: i64, %v: i64) -> void {
+entry:
+  %p: ptr = ptradd.ptr %b, %o
+  store.i64 %p, %v
+  ret
+}
+
+fn g64(%b: ptr, %o: i64) -> i64 {
+entry:
+  %p: ptr = ptradd.ptr %b, %o
+  %v: i64 = load.i64 %p
+  ret %v
+}
+
+fn sbit(%b: ptr, %o: i64, %bit: i64) -> void {
+entry:
+  %wi: i64 = shr.i64 %bit, 5:i64
+  %wo: i64 = shl.i64 %wi, 2:i64
+  %off: i64 = add.i64 %o, %wo
+  %p: ptr = ptradd.ptr %b, %off
+  %old: i64 = load32.i64 %p
+  %bi: i64 = and.i64 %bit, 31:i64
+  %m: i64 = shl.i64 1:i64, %bi
+  %new: i64 = or.i64 %old, %m
+  store32.i64 %p, %new
+  ret
+}
+
+fn tab(%c: ptr, %f: i64, %k: i64) -> i64 {
+entry:
+  %tp: ptr = ptradd.ptr %c, $C_FRAMES
+  %t: ptr = load.ptr %tp
+  %row: i64 = mul.i64 %f, $FR_FIELDS
+  %i: i64 = add.i64 %row, %k
+  %i1: i64 = add.i64 %i, 1:i64
+  %o: i64 = shl.i64 %i1, 3:i64
+  %p: ptr = ptradd.ptr %t, %o
+  %v: i64 = load.i64 %p
+  ret %v
+}
+
+fn sc_at(%b: ptr, %n: i64, %i: i64) -> bool {
+entry:
+  %i2: i64 = add.i64 %i, 2:i64
+  %room: bool = lt.i64 %i2, %n
+  br %room, look, no
+look:
+  %p: ptr = ptradd.ptr %b, %i
+  %a: i64 = load8.i64 %p
+  %p1: ptr = ptradd.ptr %p, 1:i64
+  %b1: i64 = load8.i64 %p1
+  %p2: ptr = ptradd.ptr %p, 2:i64
+  %c: i64 = load8.i64 %p2
+  %z0: bool = eq.i64 %a, 0:i64
+  %z1: bool = eq.i64 %b1, 0:i64
+  %o2: bool = eq.i64 %c, 1:i64
+  %z: bool = and.bool %z0, %z1
+  %r: bool = and.bool %z, %o2
+  ret %r
+no:
+  ret 0:bool
+}
+
+fn nal_next(%b: ptr, %n: i64, %i: i64) -> i64 {
+entry:
+  br loop(%i)
+loop(%j: i64):
+  %end: bool = ge.i64 %j, %n
+  br %end, none, test
+test:
+  %hit: bool = call sc_at(%b, %n, %j)
+  %j2: i64 = add.i64 %j, 1:i64
+  br %hit, found(%j), loop(%j2)
+found(%k: i64):
+  ret %k
+none:
+  ret %n
+}
+
+fn is_vcl(%codec: i64, %hdr: i64) -> bool {
+entry:
+  %h264: bool = eq.i64 %codec, $GPU_VIDEO_H264
+  br %h264, a, b
+a:
+  %t: i64 = and.i64 %hdr, 31:i64
+  %t1: bool = eq.i64 %t, 1:i64
+  %t5: bool = eq.i64 %t, 5:i64
+  %r: bool = or.bool %t1, %t5
+  ret %r
+b:
+  %t2: i64 = shr.i64 %hdr, 1:i64
+  %t3: i64 = and.i64 %t2, 63:i64
+  %v: bool = lt.i64 %t3, 32:i64
+  ret %v
+}
+
+fn h264_params(%b: ptr, %c: ptr) -> void {
+entry:
+  %cfg: i64 = call g64(%c, $C_CFG)
+  %ipp: bool = eq.i64 %cfg, 2:i64
+  %sps: ptr = ptradd.ptr %b, $O_PS0
+  %sf: i64 = add.i64 $StdVideoH264SequenceParameterSet_flags, 0:i64
+  br %ipp, flags_p, flags_i
+flags_i:
+  call sbit(%sps, %sf, $StdVideoH264SpsFlags_constraint_set3_flag_bit)
+  br flags
+flags_p:
+  br flags
+flags:
+  call sbit(%sps, %sf, $StdVideoH264SpsFlags_direct_8x8_inference_flag_bit)
+  call sbit(%sps, %sf, $StdVideoH264SpsFlags_frame_mbs_only_flag_bit)
+  call sbit(%sps, %sf, $StdVideoH264SpsFlags_vui_parameters_present_flag_bit)
+  call s32(%sps, $StdVideoH264SequenceParameterSet_profile_idc, $STD_VIDEO_H264_PROFILE_IDC_HIGH)
+  call s32(%sps, $StdVideoH264SequenceParameterSet_level_idc, $STD_VIDEO_H264_LEVEL_IDC_1_0)
+  call s32(%sps, $StdVideoH264SequenceParameterSet_chroma_format_idc, $STD_VIDEO_H264_CHROMA_FORMAT_IDC_420)
+  call s32(%sps, $StdVideoH264SequenceParameterSet_pic_order_cnt_type, $STD_VIDEO_H264_POC_TYPE_2)
+  %refs: i64 = select.i64 %ipp, 1:i64, 0:i64
+  call s8(%sps, $StdVideoH264SequenceParameterSet_max_num_ref_frames, %refs)
+  call s32(%sps, $StdVideoH264SequenceParameterSet_pic_width_in_mbs_minus1, 3:i64)
+  call s32(%sps, $StdVideoH264SequenceParameterSet_pic_height_in_map_units_minus1, 3:i64)
+  call s64(%sps, $StdVideoH264SequenceParameterSet_pSequenceParameterSetVui, $O_AUX0)
+  %vui: ptr = ptradd.ptr %b, $O_AUX0
+  %vf: i64 = add.i64 $StdVideoH264SequenceParameterSetVui_flags, 0:i64
+  call sbit(%vui, %vf, $StdVideoH264SpsVuiFlags_aspect_ratio_info_present_flag_bit)
+  call sbit(%vui, %vf, $StdVideoH264SpsVuiFlags_timing_info_present_flag_bit)
+  call s32(%vui, $StdVideoH264SequenceParameterSetVui_aspect_ratio_idc, $STD_VIDEO_H264_ASPECT_RATIO_IDC_SQUARE)
+  call s32(%vui, $StdVideoH264SequenceParameterSetVui_num_units_in_tick, 1:i64)
+  call s32(%vui, $StdVideoH264SequenceParameterSetVui_time_scale, 50:i64)
+  br %ipp, vui_p, pps
+vui_p:
+  call sbit(%vui, %vf, $StdVideoH264SpsVuiFlags_bitstream_restriction_flag_bit)
+  call s8(%vui, $StdVideoH264SequenceParameterSetVui_max_dec_frame_buffering, 1:i64)
+  br pps
+pps:
+  %pps: ptr = ptradd.ptr %b, $O_PS1
+  %pf: i64 = add.i64 $StdVideoH264PictureParameterSet_flags, 0:i64
+  call sbit(%pps, %pf, $StdVideoH264PpsFlags_transform_8x8_mode_flag_bit)
+  call sbit(%pps, %pf, $StdVideoH264PpsFlags_deblocking_filter_control_present_flag_bit)
+  call sbit(%pps, %pf, $StdVideoH264PpsFlags_entropy_coding_mode_flag_bit)
+  call s8(%pps, $StdVideoH264PictureParameterSet_pic_init_qp_minus26, -3:i64)
+  call s8(%pps, $StdVideoH264PictureParameterSet_chroma_qp_index_offset, -2:i64)
+  call s8(%pps, $StdVideoH264PictureParameterSet_second_chroma_qp_index_offset, -2:i64)
+  ret
+}
+
+fn h264_frame(%b: ptr, %c: ptr, %f: i64, %hdr: i64) -> void {
+entry:
+  %pic: ptr = ptradd.ptr %b, $O_PIC
+  %pf: i64 = add.i64 $StdVideoDecodeH264PictureInfo_flags, 0:i64
+  %intra: i64 = call tab(%c, %f, 2:i64)
+  %fnum: i64 = call tab(%c, %f, 3:i64)
+  %idr: i64 = call tab(%c, %f, 4:i64)
+  %poc: i64 = call tab(%c, %f, 5:i64)
+  %ty: i64 = and.i64 %hdr, 31:i64
+  %isidr: bool = eq.i64 %ty, 5:i64
+  %refidc: i64 = and.i64 %hdr, 96:i64
+  %isref: bool = ne.i64 %refidc, 0:i64
+  %in: bool = ne.i64 %intra, 0:i64
+  br %in, fi, f2
+fi:
+  call sbit(%pic, %pf, $StdVideoDecodeH264PictureInfoFlags_is_intra_bit)
+  br f2
+f2:
+  br %isidr, fd, f3
+fd:
+  call sbit(%pic, %pf, $StdVideoDecodeH264PictureInfoFlags_IdrPicFlag_bit)
+  br f3
+f3:
+  br %isref, fr, f4
+fr:
+  call sbit(%pic, %pf, $StdVideoDecodeH264PictureInfoFlags_is_reference_bit)
+  br f4
+f4:
+  call s16(%pic, $StdVideoDecodeH264PictureInfo_frame_num, %fnum)
+  call s16(%pic, $StdVideoDecodeH264PictureInfo_idr_pic_id, %idr)
+  %po: i64 = add.i64 $StdVideoDecodeH264PictureInfo_PicOrderCnt, 0:i64
+  call s32(%pic, %po, %poc)
+  %po1: i64 = add.i64 %po, 4:i64
+  call s32(%pic, %po1, %poc)
+  %setup: ptr = ptradd.ptr %b, $O_SETUP
+  call s16(%setup, $StdVideoDecodeH264ReferenceInfo_FrameNum, %fnum)
+  %ro: i64 = add.i64 $StdVideoDecodeH264ReferenceInfo_PicOrderCnt, 0:i64
+  call s32(%setup, %ro, %poc)
+  %ro1: i64 = add.i64 %ro, 4:i64
+  call s32(%setup, %ro1, %poc)
+  %slot: i64 = call tab(%c, %f, 0:i64)
+  %ref: i64 = call tab(%c, %f, 1:i64)
+  %so: i64 = shl.i64 %slot, 3:i64
+  %pa: i64 = add.i64 %so, $C_REFPOC
+  call s64(%c, %pa, %poc)
+  %na: i64 = add.i64 %so, $C_REFNUM
+  call s64(%c, %na, %fnum)
+  %has: bool = ge.i64 %ref, 0:i64
+  br %has, withref, done
+withref:
+  %r: ptr = ptradd.ptr %b, $O_REF0
+  %rs: i64 = shl.i64 %ref, 3:i64
+  %rpa: i64 = add.i64 %rs, $C_REFPOC
+  %rpoc: i64 = call g64(%c, %rpa)
+  %rna: i64 = add.i64 %rs, $C_REFNUM
+  %rnum: i64 = call g64(%c, %rna)
+  call s16(%r, $StdVideoDecodeH264ReferenceInfo_FrameNum, %rnum)
+  call s32(%r, %ro, %rpoc)
+  call s32(%r, %ro1, %rpoc)
+  br done
+done:
+  ret
+}
+
+fn build(%c: ptr, %f: i64, %nal: ptr, %len: i64) -> ptr {
+entry:
+  %g: ptr = load.ptr %c
+  %heap: ptr = call gpu_heap(%g)
+  %bso: i64 = mul.i64 %f, $H_BS_STEP
+  %bs0: ptr = ptradd.ptr %heap, $H_BS
+  %bs: ptr = ptradd.ptr %bs0, %bso
+  %codec: i64 = call g64(%c, $C_CODEC)
+  %isav1: bool = eq.i64 %codec, $GPU_VIDEO_AV1
+  %pre: i64 = select.i64 %isav1, 0:i64, 3:i64
+  call s8(%bs, 0:i64, 0:i64)
+  call s8(%bs, 1:i64, 0:i64)
+  call s8(%bs, 2:i64, 1:i64)
+  %bsd: ptr = ptradd.ptr %bs, %pre
+  call mem_copy(%bsd, %nal, %len)
+  %bo: i64 = mul.i64 %f, $BLK
+  %b0: ptr = ptradd.ptr %heap, $H_BLK
+  %b: ptr = ptradd.ptr %b0, %bo
+  call mem_set(%b, 0:i64, $BLK)
+  %ga: ptr = call gpu_addr(%g, %bs)
+  %gai: i64 = ptrtoint.i64 %ga
+  call s64(%b, $GPU_VDR_BS_ADDR, %gai)
+  %bytes: i64 = add.i64 %len, %pre
+  call s64(%b, $GPU_VDR_BS_BYTES, %bytes)
+  %slot: i64 = call tab(%c, %f, 0:i64)
+  %ref: i64 = call tab(%c, %f, 1:i64)
+  call s32(%b, $GPU_VDR_SETUP_SLOT, %slot)
+  %w: i64 = call g64(%c, $C_W)
+  %h: i64 = call g64(%c, $C_H)
+  call s32(%b, $GPU_VDR_WIDTH, %w)
+  call s32(%b, $GPU_VDR_HEIGHT, %h)
+  call s32(%b, $GPU_VDR_PIC, $O_PIC)
+  call s32(%b, $GPU_VDR_SETUP_REF, $O_SETUP)
+  call s32(%b, $GPU_VDR_PS0, $O_PS0)
+  call s32(%b, $GPU_VDR_PS1, $O_PS1)
+  call s32(%b, $GPU_VDR_NSLICE, 1:i64)
+  call s32(%b, $GPU_VDR_SLICES, $O_SLICES)
+  %hdr: i64 = load8.i64 %nal
+  %is264: bool = eq.i64 %codec, $GPU_VIDEO_H264
+  br %isav1, cav1, pick
+pick:
+  br %is264, c264, c265
+cav1:
+  call s32(%b, $GPU_VDR_PS1, 0:i64)
+  call av1_params(%b, %c)
+  call av1_frame(%b, %c, %f, %len)
+  ret %b
+c264:
+  %has: bool = ge.i64 %ref, 0:i64
+  br %has, withref, p264
+withref:
+  call vref(%b, 0:i64, %ref)
+  br p264
+p264:
+  call h264_params(%b, %c)
+  call h264_frame(%b, %c, %f, %hdr)
+  ret %b
+c265:
+  call s32(%b, $GPU_VDR_PS2, $O_PS2)
+  call h265_params(%b, %c)
+  call h265_frame(%b, %c, %f, %hdr)
+  ret %b
+}
+
+fn vref(%b: ptr, %i: i64, %slot: i64) -> void {
+entry:
+  %n: i64 = add.i64 %i, 1:i64
+  call s32(%b, $GPU_VDR_NREF, %n)
+  %ro: i64 = mul.i64 %i, $GPU_VDR_REF_BYTES
+  %rs: i64 = add.i64 $GPU_VDR_REFS, %ro
+  call s32(%b, %rs, %slot)
+  %ri: i64 = add.i64 %rs, 4:i64
+  %io: i64 = shl.i64 %i, 6:i64
+  %info: i64 = add.i64 $O_REF0, %io
+  call s32(%b, %ri, %info)
+  ret
+}
+
+fn av1_params(%b: ptr, %c: ptr) -> void {
+entry:
+  %sh: ptr = ptradd.ptr %b, $O_PS0
+  %sf: i64 = add.i64 $StdVideoAV1SequenceHeader_flags, 0:i64
+  call sbit(%sh, %sf, $StdVideoAV1SequenceHeaderFlags_enable_filter_intra_bit)
+  call sbit(%sh, %sf, $StdVideoAV1SequenceHeaderFlags_enable_intra_edge_filter_bit)
+  call sbit(%sh, %sf, $StdVideoAV1SequenceHeaderFlags_enable_masked_compound_bit)
+  call sbit(%sh, %sf, $StdVideoAV1SequenceHeaderFlags_enable_warped_motion_bit)
+  call sbit(%sh, %sf, $StdVideoAV1SequenceHeaderFlags_enable_order_hint_bit)
+  call sbit(%sh, %sf, $StdVideoAV1SequenceHeaderFlags_enable_ref_frame_mvs_bit)
+  call sbit(%sh, %sf, $StdVideoAV1SequenceHeaderFlags_enable_cdef_bit)
+  call sbit(%sh, %sf, $StdVideoAV1SequenceHeaderFlags_enable_restoration_bit)
+  call s32(%sh, $StdVideoAV1SequenceHeader_seq_profile, $STD_VIDEO_AV1_PROFILE_MAIN)
+  call s8(%sh, $StdVideoAV1SequenceHeader_frame_width_bits_minus_1, 7:i64)
+  call s8(%sh, $StdVideoAV1SequenceHeader_frame_height_bits_minus_1, 6:i64)
+  call s16(%sh, $StdVideoAV1SequenceHeader_max_frame_width_minus_1, 159:i64)
+  call s16(%sh, $StdVideoAV1SequenceHeader_max_frame_height_minus_1, 127:i64)
+  call s8(%sh, $StdVideoAV1SequenceHeader_order_hint_bits_minus_1, 6:i64)
+  call s8(%sh, $StdVideoAV1SequenceHeader_seq_force_integer_mv, $STD_VIDEO_AV1_SELECT_INTEGER_MV)
+  call s8(%sh, $StdVideoAV1SequenceHeader_seq_force_screen_content_tools, $STD_VIDEO_AV1_SELECT_SCREEN_CONTENT_TOOLS)
+  call s64(%sh, $StdVideoAV1SequenceHeader_pColorConfig, $O_AUX0)
+  %cc: ptr = ptradd.ptr %b, $O_AUX0
+  call s8(%cc, $StdVideoAV1ColorConfig_BitDepth, 8:i64)
+  call s8(%cc, $StdVideoAV1ColorConfig_subsampling_x, 1:i64)
+  call s8(%cc, $StdVideoAV1ColorConfig_subsampling_y, 1:i64)
+  call s32(%cc, $StdVideoAV1ColorConfig_color_primaries, $STD_VIDEO_AV1_COLOR_PRIMARIES_BT_UNSPECIFIED)
+  call s32(%cc, $StdVideoAV1ColorConfig_transfer_characteristics, $STD_VIDEO_AV1_TRANSFER_CHARACTERISTICS_UNSPECIFIED)
+  call s32(%cc, $StdVideoAV1ColorConfig_matrix_coefficients, $STD_VIDEO_AV1_MATRIX_COEFFICIENTS_UNSPECIFIED)
+  call s32(%cc, $StdVideoAV1ColorConfig_chroma_sample_position, $STD_VIDEO_AV1_CHROMA_SAMPLE_POSITION_UNKNOWN)
+  ret
+}
+
+const A_TILE: i64 = add.i64 $O_AV1, 0:i64
+const A_COLS: i64 = add.i64 $O_AV1, 64:i64
+const A_ROWS: i64 = add.i64 $O_AV1, 72:i64
+const A_WSB: i64 = add.i64 $O_AV1, 80:i64
+const A_HSB: i64 = add.i64 $O_AV1, 88:i64
+const A_QUANT: i64 = add.i64 $O_AV1, 128:i64
+const A_SEG: i64 = add.i64 $O_AV1, 192:i64
+const A_LF: i64 = add.i64 $O_AV1, 384:i64
+const A_CDEF: i64 = add.i64 $O_AV1, 448:i64
+const A_LR: i64 = add.i64 $O_AV1, 512:i64
+const A_GM: i64 = add.i64 $O_AV1, 576:i64
+const A_FG: i64 = add.i64 $O_AV1, 832:i64
+
+fn av1_frame(%b: ptr, %c: ptr, %f: i64, %len: i64) -> void {
+entry:
+  %rs: ptr = ptradd.ptr %b, $GPU_VDR_AV1_REF_SLOT
+  call mem_set(%rs, 255:i64, 28:i64)
+  call s32(%b, $GPU_VDR_TILE_SIZES, $O_TSIZES)
+  %toff: i64 = call tab(%c, %f, 2:i64)
+  call s32(%b, $O_SLICES, %toff)
+  %tsize: i64 = sub.i64 %len, %toff
+  call s32(%b, $O_TSIZES, %tsize)
+  %pic: ptr = ptradd.ptr %b, $O_PIC
+  %pf: i64 = add.i64 $StdVideoDecodeAV1PictureInfo_flags, 0:i64
+  call sbit(%pic, %pf, $StdVideoDecodeAV1PictureInfoFlags_error_resilient_mode_bit)
+  call sbit(%pic, %pf, $StdVideoDecodeAV1PictureInfoFlags_allow_screen_content_tools_bit)
+  call sbit(%pic, %pf, $StdVideoDecodeAV1PictureInfoFlags_force_integer_mv_bit)
+  call s32(%pic, $StdVideoDecodeAV1PictureInfo_frame_type, $STD_VIDEO_AV1_FRAME_TYPE_KEY)
+  call s8(%pic, $StdVideoDecodeAV1PictureInfo_primary_ref_frame, $STD_VIDEO_AV1_PRIMARY_REF_NONE)
+  call s8(%pic, $StdVideoDecodeAV1PictureInfo_refresh_frame_flags, 255:i64)
+  call s32(%pic, $StdVideoDecodeAV1PictureInfo_TxMode, $STD_VIDEO_AV1_TX_MODE_SELECT)
+  call s64(%pic, $StdVideoDecodeAV1PictureInfo_pTileInfo, $A_TILE)
+  call s64(%pic, $StdVideoDecodeAV1PictureInfo_pQuantization, $A_QUANT)
+  call s64(%pic, $StdVideoDecodeAV1PictureInfo_pSegmentation, $A_SEG)
+  call s64(%pic, $StdVideoDecodeAV1PictureInfo_pLoopFilter, $A_LF)
+  call s64(%pic, $StdVideoDecodeAV1PictureInfo_pCDEF, $A_CDEF)
+  call s64(%pic, $StdVideoDecodeAV1PictureInfo_pLoopRestoration, $A_LR)
+  call s64(%pic, $StdVideoDecodeAV1PictureInfo_pGlobalMotion, $A_GM)
+  call s64(%pic, $StdVideoDecodeAV1PictureInfo_pFilmGrain, $A_FG)
+  %ti: ptr = ptradd.ptr %b, $A_TILE
+  %tf: i64 = add.i64 $StdVideoAV1TileInfo_flags, 0:i64
+  call sbit(%ti, %tf, $StdVideoAV1TileInfoFlags_uniform_tile_spacing_flag_bit)
+  call s8(%ti, $StdVideoAV1TileInfo_TileCols, 1:i64)
+  call s8(%ti, $StdVideoAV1TileInfo_TileRows, 1:i64)
+  call s64(%ti, $StdVideoAV1TileInfo_pMiColStarts, $A_COLS)
+  call s64(%ti, $StdVideoAV1TileInfo_pMiRowStarts, $A_ROWS)
+  call s64(%ti, $StdVideoAV1TileInfo_pWidthInSbsMinus1, $A_WSB)
+  call s64(%ti, $StdVideoAV1TileInfo_pHeightInSbsMinus1, $A_HSB)
+  call s16(%b, $A_COLS, 0:i64)
+  %ac1: i64 = add.i64 $A_COLS, 2:i64
+  call s16(%b, %ac1, 40:i64)
+  call s16(%b, $A_ROWS, 0:i64)
+  %ar1: i64 = add.i64 $A_ROWS, 2:i64
+  call s16(%b, %ar1, 32:i64)
+  call s16(%b, $A_WSB, 2:i64)
+  call s16(%b, $A_HSB, 1:i64)
+  %q: ptr = ptradd.ptr %b, $A_QUANT
+  call s8(%q, $StdVideoAV1Quantization_base_q_idx, 128:i64)
+  %lf: ptr = ptradd.ptr %b, $A_LF
+  %lff: i64 = add.i64 $StdVideoAV1LoopFilter_flags, 0:i64
+  call sbit(%lf, %lff, $StdVideoAV1LoopFilterFlags_loop_filter_delta_enabled_bit)
+  %ll: i64 = add.i64 $StdVideoAV1LoopFilter_loop_filter_level, 0:i64
+  call s8(%lf, %ll, 4:i64)
+  %ll1: i64 = add.i64 %ll, 1:i64
+  call s8(%lf, %ll1, 4:i64)
+  %ll2: i64 = add.i64 %ll, 2:i64
+  call s8(%lf, %ll2, 6:i64)
+  %ll3: i64 = add.i64 %ll, 3:i64
+  call s8(%lf, %ll3, 12:i64)
+  %rd: i64 = add.i64 $StdVideoAV1LoopFilter_loop_filter_ref_deltas, 0:i64
+  call s8(%lf, %rd, 1:i64)
+  %rd4: i64 = add.i64 %rd, 4:i64
+  call s8(%lf, %rd4, -1:i64)
+  %rd6: i64 = add.i64 %rd, 6:i64
+  call s8(%lf, %rd6, -1:i64)
+  %rd7: i64 = add.i64 %rd, 7:i64
+  call s8(%lf, %rd7, -1:i64)
+  %cd: ptr = ptradd.ptr %b, $A_CDEF
+  call s8(%cd, $StdVideoAV1CDEF_cdef_damping_minus_3, 2:i64)
+  call s8(%cd, $StdVideoAV1CDEF_cdef_y_sec_strength, 2:i64)
+  call s8(%cd, $StdVideoAV1CDEF_cdef_uv_sec_strength, 2:i64)
+  %gm: ptr = ptradd.ptr %b, $A_GM
+  br gmloop(0:i64)
+gmloop(%r: i64):
+  %row: i64 = mul.i64 %r, 24:i64
+  %p2: i64 = add.i64 %row, 8:i64
+  %o2: i64 = add.i64 $StdVideoAV1GlobalMotion_gm_params, %p2
+  call s32(%gm, %o2, 65536:i64)
+  %p5: i64 = add.i64 %row, 20:i64
+  %o5: i64 = add.i64 $StdVideoAV1GlobalMotion_gm_params, %p5
+  call s32(%gm, %o5, 65536:i64)
+  %r2: i64 = add.i64 %r, 1:i64
+  %gmore: bool = lt.i64 %r2, 8:i64
+  br %gmore, gmloop(%r2), refinfo
+refinfo:
+  %setup: ptr = ptradd.ptr %b, $O_SETUP
+  call s32(%setup, $StdVideoDecodeAV1ReferenceInfo_frame_type, $STD_VIDEO_AV1_FRAME_TYPE_KEY)
+  ret
+}
+
+fn h265_params(%b: ptr, %c: ptr) -> void {
+entry:
+  %profile: i64 = call g64(%c, $C_PROFILE)
+  %depth: i64 = call g64(%c, $C_DEPTH)
+  %d8: i64 = sub.i64 %depth, 8:i64
+  %w: i64 = call g64(%c, $C_W)
+  %h: i64 = call g64(%c, $C_H)
+  %vps: ptr = ptradd.ptr %b, $O_PS0
+  %vf: i64 = add.i64 $StdVideoH265VideoParameterSet_flags, 0:i64
+  call sbit(%vps, %vf, $StdVideoH265VpsFlags_vps_temporal_id_nesting_flag_bit)
+  call sbit(%vps, %vf, $StdVideoH265VpsFlags_vps_sub_layer_ordering_info_present_flag_bit)
+  call s64(%vps, $StdVideoH265VideoParameterSet_pDecPicBufMgr, $O_AUX1)
+  call s64(%vps, $StdVideoH265VideoParameterSet_pProfileTierLevel, $O_AUX0)
+  %ptl: ptr = ptradd.ptr %b, $O_AUX0
+  %tf: i64 = add.i64 $StdVideoH265ProfileTierLevel_flags, 0:i64
+  call sbit(%ptl, %tf, $StdVideoH265ProfileTierLevelFlags_general_progressive_source_flag_bit)
+  call sbit(%ptl, %tf, $StdVideoH265ProfileTierLevelFlags_general_frame_only_constraint_flag_bit)
+  call s32(%ptl, $StdVideoH265ProfileTierLevel_general_profile_idc, %profile)
+  call s32(%ptl, $StdVideoH265ProfileTierLevel_general_level_idc, $STD_VIDEO_H265_LEVEL_IDC_2_0)
+  %dpb: ptr = ptradd.ptr %b, $O_AUX1
+  call s32(%dpb, $StdVideoH265DecPicBufMgr_max_latency_increase_plus1, 1:i64)
+  call s8(%dpb, $StdVideoH265DecPicBufMgr_max_dec_pic_buffering_minus1, 2:i64)
+  %sps: ptr = ptradd.ptr %b, $O_PS1
+  %sf: i64 = add.i64 $StdVideoH265SequenceParameterSet_flags, 0:i64
+  call sbit(%sps, %sf, $StdVideoH265SpsFlags_sps_temporal_id_nesting_flag_bit)
+  call sbit(%sps, %sf, $StdVideoH265SpsFlags_sps_sub_layer_ordering_info_present_flag_bit)
+  call sbit(%sps, %sf, $StdVideoH265SpsFlags_sample_adaptive_offset_enabled_flag_bit)
+  call sbit(%sps, %sf, $StdVideoH265SpsFlags_sps_temporal_mvp_enabled_flag_bit)
+  call sbit(%sps, %sf, $StdVideoH265SpsFlags_strong_intra_smoothing_enabled_flag_bit)
+  call sbit(%sps, %sf, $StdVideoH265SpsFlags_vui_parameters_present_flag_bit)
+  call s32(%sps, $StdVideoH265SequenceParameterSet_chroma_format_idc, $STD_VIDEO_H265_CHROMA_FORMAT_IDC_420)
+  call s32(%sps, $StdVideoH265SequenceParameterSet_pic_width_in_luma_samples, %w)
+  call s32(%sps, $StdVideoH265SequenceParameterSet_pic_height_in_luma_samples, %h)
+  call s8(%sps, $StdVideoH265SequenceParameterSet_bit_depth_luma_minus8, %d8)
+  call s8(%sps, $StdVideoH265SequenceParameterSet_bit_depth_chroma_minus8, %d8)
+  call s8(%sps, $StdVideoH265SequenceParameterSet_log2_max_pic_order_cnt_lsb_minus4, 4:i64)
+  call s8(%sps, $StdVideoH265SequenceParameterSet_log2_diff_max_min_luma_coding_block_size, 3:i64)
+  call s8(%sps, $StdVideoH265SequenceParameterSet_log2_diff_max_min_luma_transform_block_size, 3:i64)
+  call s64(%sps, $StdVideoH265SequenceParameterSet_pProfileTierLevel, $O_AUX0)
+  call s64(%sps, $StdVideoH265SequenceParameterSet_pDecPicBufMgr, $O_AUX1)
+  %pps: ptr = ptradd.ptr %b, $O_PS2
+  %pf: i64 = add.i64 $StdVideoH265PictureParameterSet_flags, 0:i64
+  call sbit(%pps, %pf, $StdVideoH265PpsFlags_sign_data_hiding_enabled_flag_bit)
+  call sbit(%pps, %pf, $StdVideoH265PpsFlags_cu_qp_delta_enabled_flag_bit)
+  call sbit(%pps, %pf, $StdVideoH265PpsFlags_pps_loop_filter_across_slices_enabled_flag_bit)
+  %intra: bool = eq.i64 %profile, $STD_VIDEO_H265_PROFILE_IDC_FORMAT_RANGE_EXTENSIONS
+  br %intra, pdone, pweight
+pweight:
+  call sbit(%pps, %pf, $StdVideoH265PpsFlags_weighted_pred_flag_bit)
+  br pdone
+pdone:
+  call s8(%pps, $StdVideoH265PictureParameterSet_diff_cu_qp_delta_depth, 1:i64)
+  ret
+}
+
+fn h265_frame(%b: ptr, %c: ptr, %f: i64, %hdr: i64) -> void {
+entry:
+  %pic: ptr = ptradd.ptr %b, $O_PIC
+  %pf: i64 = add.i64 $StdVideoDecodeH265PictureInfo_flags, 0:i64
+  %ty0: i64 = shr.i64 %hdr, 1:i64
+  %ty: i64 = and.i64 %ty0, 63:i64
+  %irap: bool = ge.i64 %ty, 16:i64
+  %idr19: bool = eq.i64 %ty, 19:i64
+  %idr20: bool = eq.i64 %ty, 20:i64
+  %idr: bool = or.bool %idr19, %idr20
+  %odd: i64 = and.i64 %ty, 1:i64
+  %oddb: bool = ne.i64 %odd, 0:i64
+  %isref: bool = or.bool %irap, %oddb
+  br %irap, fa, fb
+fa:
+  call sbit(%pic, %pf, $StdVideoDecodeH265PictureInfoFlags_IrapPicFlag_bit)
+  br fb
+fb:
+  br %idr, fc, fd
+fc:
+  call sbit(%pic, %pf, $StdVideoDecodeH265PictureInfoFlags_IdrPicFlag_bit)
+  br fd
+fd:
+  br %isref, fe, ff
+fe:
+  call sbit(%pic, %pf, $StdVideoDecodeH265PictureInfoFlags_IsReference_bit)
+  br ff
+ff:
+  %slot: i64 = call tab(%c, %f, 0:i64)
+  %r0: i64 = call tab(%c, %f, 1:i64)
+  %r1: i64 = call tab(%c, %f, 2:i64)
+  %poc: i64 = call tab(%c, %f, 3:i64)
+  %bits: i64 = call tab(%c, %f, 4:i64)
+  call s32(%pic, $StdVideoDecodeH265PictureInfo_PicOrderCntVal, %poc)
+  call s16(%pic, $StdVideoDecodeH265PictureInfo_NumBitsForSTRefPicSetInSlice, %bits)
+  %lb: ptr = ptradd.ptr %pic, $StdVideoDecodeH265PictureInfo_RefPicSetStCurrBefore
+  call mem_set(%lb, 255:i64, 24:i64)
+  %setup: ptr = ptradd.ptr %b, $O_SETUP
+  call s32(%setup, $StdVideoDecodeH265ReferenceInfo_PicOrderCntVal, %poc)
+  %so: i64 = shl.i64 %slot, 3:i64
+  %pa: i64 = add.i64 %so, $C_REFPOC
+  call s64(%c, %pa, %poc)
+  %h0: bool = ge.i64 %r0, 0:i64
+  br %h0, ref0, done
+ref0:
+  call vref(%b, 0:i64, %r0)
+  call s8(%lb, 0:i64, %r0)
+  %rr0: ptr = ptradd.ptr %b, $O_REF0
+  %q0: i64 = shl.i64 %r0, 3:i64
+  %qa0: i64 = add.i64 %q0, $C_REFPOC
+  %poc0: i64 = call g64(%c, %qa0)
+  call s32(%rr0, $StdVideoDecodeH265ReferenceInfo_PicOrderCntVal, %poc0)
+  %h1: bool = ge.i64 %r1, 0:i64
+  br %h1, ref1, done
+ref1:
+  call vref(%b, 1:i64, %r1)
+  call s8(%lb, 1:i64, %r1)
+  %ro1: i64 = add.i64 $O_REF0, 64:i64
+  %rr1: ptr = ptradd.ptr %b, %ro1
+  %q1: i64 = shl.i64 %r1, 3:i64
+  %qa1: i64 = add.i64 %q1, $C_REFPOC
+  %poc1: i64 = call g64(%c, %qa1)
+  call s32(%rr1, $StdVideoDecodeH265ReferenceInfo_PicOrderCntVal, %poc1)
+  br done
+done:
+  ret
+}
+
+fn cpu_split(%c: ptr, %src: ptr, %dst: ptr) -> i64 {
+entry:
+  %w: i64 = call g64(%c, $C_W)
+  %h: i64 = call g64(%c, $C_H)
+  %depth: i64 = call g64(%c, $C_DEPTH)
+  %co: i64 = call gpu_video_chroma_offset(%w, %h, %depth)
+  %ten: bool = gt.i64 %depth, 8:i64
+  %wh: i64 = mul.i64 %w, %h
+  %w1: i64 = add.i64 %w, 1:i64
+  %cw: i64 = sar.i64 %w1, 1:i64
+  %h1: i64 = add.i64 %h, 1:i64
+  %ch: i64 = sar.i64 %h1, 1:i64
+  %cn: i64 = mul.i64 %cw, %ch
+  br %ten, t10, t8
+t8:
+  call mem_copy(%dst, %src, %wh)
+  %u8: ptr = ptradd.ptr %dst, %wh
+  %v8: ptr = ptradd.ptr %u8, %cn
+  %s8: ptr = ptradd.ptr %src, %co
+  br l8(0:i64)
+l8(%i: i64):
+  %m8: bool = lt.i64 %i, %cn
+  br %m8, b8, d8
+b8:
+  %i2: i64 = shl.i64 %i, 1:i64
+  %ps: ptr = ptradd.ptr %s8, %i2
+  %uu: i64 = load8.i64 %ps
+  %ps1: ptr = ptradd.ptr %ps, 1:i64
+  %vv: i64 = load8.i64 %ps1
+  %pu: ptr = ptradd.ptr %u8, %i
+  store8.i64 %pu, %uu
+  %pv: ptr = ptradd.ptr %v8, %i
+  store8.i64 %pv, %vv
+  %in: i64 = add.i64 %i, 1:i64
+  br l8(%in)
+d8:
+  %n8a: i64 = shl.i64 %cn, 1:i64
+  %n8: i64 = add.i64 %wh, %n8a
+  ret %n8
+t10:
+  br ly(0:i64)
+ly(%j: i64):
+  %my: bool = lt.i64 %j, %wh
+  br %my, by, cs
+by:
+  %j2: i64 = shl.i64 %j, 1:i64
+  %py: ptr = ptradd.ptr %src, %j2
+  %y: i64 = load16.i64 %py
+  %y6: i64 = shr.i64 %y, 6:i64
+  %dy: ptr = ptradd.ptr %dst, %j2
+  store16.i64 %dy, %y6
+  %jn: i64 = add.i64 %j, 1:i64
+  br ly(%jn)
+cs:
+  %whb: i64 = shl.i64 %wh, 1:i64
+  %cnb: i64 = shl.i64 %cn, 1:i64
+  %u10: ptr = ptradd.ptr %dst, %whb
+  %v10: ptr = ptradd.ptr %u10, %cnb
+  %s10: ptr = ptradd.ptr %src, %co
+  br lc(0:i64)
+lc(%k: i64):
+  %mc: bool = lt.i64 %k, %cn
+  br %mc, bc, d10
+bc:
+  %k4: i64 = shl.i64 %k, 2:i64
+  %pk: ptr = ptradd.ptr %s10, %k4
+  %u: i64 = load16.i64 %pk
+  %pk2: ptr = ptradd.ptr %pk, 2:i64
+  %v: i64 = load16.i64 %pk2
+  %u6: i64 = shr.i64 %u, 6:i64
+  %v6: i64 = shr.i64 %v, 6:i64
+  %k2: i64 = shl.i64 %k, 1:i64
+  %du: ptr = ptradd.ptr %u10, %k2
+  store16.i64 %du, %u6
+  %dv: ptr = ptradd.ptr %v10, %k2
+  store16.i64 %dv, %v6
+  %kn: i64 = add.i64 %k, 1:i64
+  br lc(%kn)
+d10:
+  %n10a: i64 = shl.i64 %cn, 2:i64
+  %n10: i64 = add.i64 %whb, %n10a
+  ret %n10
+}
+
+kernel fn yuv_split(%src: ptr, %dst: ptr, %ywords: i32, %cwords: i32, %ten: i32) -> void {
+entry:
+  %gid: i32 = global_id.i32 0:i64
+  %isy: bool = lt.i32 %gid, %ywords
+  br %isy, luma, chroma
+luma:
+  %o: i64 = zext.i64 %gid
+  %o4: i64 = shl.i64 %o, 2:i64
+  %ps: ptr = ptradd.ptr %src, %o4
+  %v: i32 = load.i32 %ps
+  %t: bool = ne.i32 %ten, 0:i32
+  %lo: i32 = shr.i32 %v, 6:i32
+  %lom: i32 = and.i32 %lo, 1023:i32
+  %hi: i32 = shr.i32 %v, 22:i32
+  %hi16: i32 = shl.i32 %hi, 16:i32
+  %v10: i32 = or.i32 %lom, %hi16
+  %val: i32 = select.i32 %t, %v10, %v
+  %pd: ptr = ptradd.ptr %dst, %o4
+  store.i32 %pd, %val
+  ret
+chroma:
+  %j: i32 = sub.i32 %gid, %ywords
+  %isc: bool = lt.i32 %j, %cwords
+  br %isc, split, done
+split:
+  %yb: i64 = zext.i64 %ywords
+  %yb4: i64 = shl.i64 %yb, 2:i64
+  %cb: i64 = zext.i64 %cwords
+  %cb4: i64 = shl.i64 %cb, 2:i64
+  %jj: i64 = zext.i64 %j
+  %j8: i64 = shl.i64 %jj, 3:i64
+  %src0: ptr = ptradd.ptr %src, %yb4
+  %pa: ptr = ptradd.ptr %src0, %j8
+  %a: i32 = load.i32 %pa
+  %pb: ptr = ptradd.ptr %pa, 4:i64
+  %b: i32 = load.i32 %pb
+  %t2: bool = ne.i32 %ten, 0:i32
+  %a0: i32 = and.i32 %a, 255:i32
+  %a8: i32 = shr.i32 %a, 8:i32
+  %a1: i32 = and.i32 %a8, 65280:i32
+  %b0: i32 = and.i32 %b, 255:i32
+  %b16: i32 = shl.i32 %b0, 16:i32
+  %b8: i32 = shl.i32 %b, 8:i32
+  %b1: i32 = and.i32 %b8, -16777216:i32
+  %u01: i32 = or.i32 %a0, %a1
+  %u23: i32 = or.i32 %b16, %b1
+  %u8v: i32 = or.i32 %u01, %u23
+  %av0: i32 = and.i32 %a8, 255:i32
+  %a16: i32 = shr.i32 %a, 16:i32
+  %av1: i32 = and.i32 %a16, 65280:i32
+  %bv8: i32 = shr.i32 %b, 8:i32
+  %bv0: i32 = and.i32 %bv8, 255:i32
+  %bv16: i32 = shl.i32 %bv0, 16:i32
+  %bv1: i32 = and.i32 %b, -16777216:i32
+  %v01: i32 = or.i32 %av0, %av1
+  %v23: i32 = or.i32 %bv16, %bv1
+  %v8v: i32 = or.i32 %v01, %v23
+  %ua: i32 = and.i32 %a, 65535:i32
+  %ua6: i32 = shr.i32 %ua, 6:i32
+  %ub: i32 = and.i32 %b, 65535:i32
+  %ub6: i32 = shr.i32 %ub, 6:i32
+  %ub16: i32 = shl.i32 %ub6, 16:i32
+  %u10v: i32 = or.i32 %ua6, %ub16
+  %va6: i32 = shr.i32 %a, 22:i32
+  %vb6: i32 = shr.i32 %b, 22:i32
+  %vb16: i32 = shl.i32 %vb6, 16:i32
+  %v10v: i32 = or.i32 %va6, %vb16
+  %uval: i32 = select.i32 %t2, %u10v, %u8v
+  %vval: i32 = select.i32 %t2, %v10v, %v8v
+  %j4: i64 = shl.i64 %jj, 2:i64
+  %du0: ptr = ptradd.ptr %dst, %yb4
+  %du: ptr = ptradd.ptr %du0, %j4
+  store.i32 %du, %uval
+  %dv0: ptr = ptradd.ptr %du0, %cb4
+  %dv: ptr = ptradd.ptr %dv0, %j4
+  store.i32 %dv, %vval
+  ret
+done:
+  ret
+}
+
+fn out_bytes(%c: ptr) -> i64 {
+entry:
+  %w: i64 = call g64(%c, $C_W)
+  %h: i64 = call g64(%c, $C_H)
+  %depth: i64 = call g64(%c, $C_DEPTH)
+  %ten: bool = gt.i64 %depth, 8:i64
+  %bps: i64 = select.i64 %ten, 2:i64, 1:i64
+  %wh: i64 = mul.i64 %w, %h
+  %yb: i64 = mul.i64 %wh, %bps
+  %cb: i64 = sar.i64 %yb, 2:i64
+  %cb2: i64 = shl.i64 %cb, 1:i64
+  %t: i64 = add.i64 %yb, %cb2
+  ret %t
+}
+
+fn emit(%c: ptr, %src: ptr) -> i64 {
+entry:
+  %g: ptr = load.ptr %c
+  %heap: ptr = call gpu_heap(%g)
+  %ol: i64 = call g64(%c, $C_OUTLEN)
+  %o0: ptr = ptradd.ptr %heap, $H_OUT
+  %dst: ptr = ptradd.ptr %o0, %ol
+  %n: i64 = call cpu_split(%c, %src, %dst)
+  %ol2: i64 = add.i64 %ol, %n
+  call s64(%c, $C_OUTLEN, %ol2)
+  ret 0:i64
+}
+
+fn unit_next(%c: ptr, %pos: i64, %u: ptr) -> i64 {
+entry:
+  %g: ptr = load.ptr %c
+  %heap: ptr = call gpu_heap(%g)
+  %n: i64 = call g64(%c, $C_NF)
+  %codec: i64 = call g64(%c, $C_CODEC)
+  %av1: bool = eq.i64 %codec, $GPU_VIDEO_AV1
+  br %av1, obu(%pos), h26x
+h26x:
+  %p0: i64 = call nal_next(%heap, %n, %pos)
+  br nal(%p0)
+nal(%p: i64):
+  %more: bool = lt.i64 %p, %n
+  br %more, body, none
+body:
+  %st: i64 = add.i64 %p, 3:i64
+  %end: i64 = call nal_next(%heap, %n, %st)
+  %len0: i64 = sub.i64 %end, %st
+  br trim(%len0)
+trim(%len: i64):
+  %pos1: bool = gt.i64 %len, 0:i64
+  br %pos1, trim2, nal(%end)
+trim2:
+  %li: i64 = sub.i64 %len, 1:i64
+  %lp0: i64 = add.i64 %st, %li
+  %lp: ptr = ptradd.ptr %heap, %lp0
+  %lb: i64 = load8.i64 %lp
+  %zero: bool = eq.i64 %lb, 0:i64
+  br %zero, trim(%li), have(%len)
+have(%ln: i64):
+  %nalp: ptr = ptradd.ptr %heap, %st
+  %hdr: i64 = load8.i64 %nalp
+  %vcl: bool = call is_vcl(%codec, %hdr)
+  br %vcl, found(%st, %ln, %end), nal(%end)
+obu(%q: i64):
+  %omore: bool = lt.i64 %q, %n
+  br %omore, obody, none
+obody:
+  %hp: ptr = ptradd.ptr %heap, %q
+  %h: i64 = load8.i64 %hp
+  %ty0: i64 = shr.i64 %h, 3:i64
+  %ty: i64 = and.i64 %ty0, 15:i64
+  %ext: i64 = shr.i64 %h, 2:i64
+  %ext1: i64 = and.i64 %ext, 1:i64
+  %hl: i64 = add.i64 %ext1, 1:i64
+  %lq: i64 = add.i64 %q, %hl
+  br leb(%lq, 0:i64, 0:i64)
+leb(%lp2: i64, %acc: i64, %sh: i64):
+  %bp: ptr = ptradd.ptr %heap, %lp2
+  %byte: i64 = load8.i64 %bp
+  %low: i64 = and.i64 %byte, 127:i64
+  %part: i64 = shl.i64 %low, %sh
+  %acc2: i64 = or.i64 %acc, %part
+  %lp3: i64 = add.i64 %lp2, 1:i64
+  %sh2: i64 = add.i64 %sh, 7:i64
+  %cont: i64 = and.i64 %byte, 128:i64
+  %c1: bool = ne.i64 %cont, 0:i64
+  br %c1, leb(%lp3, %acc2, %sh2), sized(%lp3, %acc2)
+sized(%pay: i64, %size: i64):
+  %oend: i64 = add.i64 %pay, %size
+  %olen: i64 = sub.i64 %oend, %q
+  %isframe: bool = eq.i64 %ty, 6:i64
+  br %isframe, found(%q, %olen, %oend), obu(%oend)
+found(%fs: i64, %fl: i64, %fe: i64):
+  store.i64 %u, %fs
+  %u8: ptr = ptradd.ptr %u, 8:i64
+  store.i64 %u8, %fl
+  ret %fe
+none:
+  ret -1:i64
+}
+
+fn decode_all(%c: ptr) -> i64 {
+entry:
+  %g: ptr = load.ptr %c
+  %heap: ptr = call gpu_heap(%g)
+  %n: i64 = call g64(%c, $C_NF)
+  %codec: i64 = call g64(%c, $C_CODEC)
+  %mode: i64 = call g64(%c, $C_MODE)
+  %depth: i64 = call g64(%c, $C_DEPTH)
+  %w: i64 = call g64(%c, $C_W)
+  %h: i64 = call g64(%c, $C_H)
+  %cb: i64 = call gpu_video_copy_bytes(%w, %h, %depth)
+  %one: bool = eq.i64 %mode, 1:i64
+  br %one, begin1, start
+begin1:
+  call gpu_begin(%g)
+  br start
+start:
+  %u: ptr = alloca 16:i64
+  br nal(0:i64, 0:i64)
+nal(%pos: i64, %f: i64):
+  %np: i64 = call unit_next(%c, %pos, %u)
+  %fin: bool = lt.i64 %np, 0:i64
+  br %fin, finish(%f), unit
+unit:
+  %st: i64 = load.i64 %u
+  %u8: ptr = ptradd.ptr %u, 8:i64
+  %ln: i64 = load.i64 %u8
+  %nalp: ptr = ptradd.ptr %heap, %st
+  %end: i64 = add.i64 %np, 0:i64
+  br frame
+frame:
+  %b: ptr = call build(%c, %f, %nalp, %ln)
+  %slot: i64 = call tab(%c, %f, 0:i64)
+  %cpo: i64 = mul.i64 %f, $H_COPY_STEP
+  %cp0: ptr = ptradd.ptr %heap, $H_COPY
+  %cp: ptr = ptradd.ptr %cp0, %cpo
+  %gcp: ptr = call gpu_addr(%g, %cp)
+  %f2: i64 = add.i64 %f, 1:i64
+  %m0: bool = eq.i64 %mode, 0:i64
+  br %m0, standalone, m12
+standalone:
+  %ds: i64 = call gpu_video_decode(%g, %b, $BLK)
+  %dok: bool = eq.i64 %ds, 0:i64
+  br %dok, scopy, fail(%ds)
+scopy:
+  %cs: i64 = call gpu_video_copy(%g, 0:i64, %slot, %gcp)
+  %cok: bool = eq.i64 %cs, 0:i64
+  br %cok, semit, fail(%cs)
+semit:
+  %e0: i64 = call emit(%c, %cp)
+  br nal(%end, %f2)
+m12:
+  br %one, list, kern
+list:
+  %a1: i64 = call gpu_add_video_decode(%g, %b, $BLK)
+  %a2: i64 = call gpu_add_video_copy(%g, 0:i64, %slot, %gcp)
+  %a12: i64 = or.i64 %a1, %a2
+  %aok: bool = eq.i64 %a12, 0:i64
+  br %aok, next1, fail(-100:i64)
+next1:
+  br nal(%end, %f2)
+kern:
+  %vr: ptr = call gpu_vram(%g)
+  call gpu_begin(%g)
+  %k1: i64 = call gpu_add_video_decode(%g, %b, $BLK)
+  %k2: i64 = call gpu_add_video_copy(%g, 0:i64, %slot, %vr)
+  %pc: ptr = call gpu_pc(%g)
+  %vri: i64 = ptrtoint.i64 %vr
+  call s64(%pc, 0:i64, %vri)
+  %ol: i64 = call g64(%c, $C_OUTLEN)
+  %ob0: ptr = ptradd.ptr %heap, $H_OUT
+  %ob: ptr = ptradd.ptr %ob0, %ol
+  %gob: ptr = call gpu_addr(%g, %ob)
+  %gobi: i64 = ptrtoint.i64 %gob
+  call s64(%pc, 8:i64, %gobi)
+  %ten: bool = gt.i64 %depth, 8:i64
+  %bps: i64 = select.i64 %ten, 2:i64, 1:i64
+  %wh: i64 = mul.i64 %w, %h
+  %yb: i64 = mul.i64 %wh, %bps
+  %yw: i64 = shr.i64 %yb, 2:i64
+  %cw: i64 = shr.i64 %yw, 2:i64
+  call s64(%pc, 16:i64, %yw)
+  call s64(%pc, 24:i64, %cw)
+  %teni: i64 = zext.i64 %ten
+  call s64(%pc, 32:i64, %teni)
+  %tw: i64 = add.i64 %yw, %cw
+  %tw63: i64 = add.i64 %tw, 63:i64
+  %groups: i64 = shr.i64 %tw63, 6:i64
+  %kname: ptr = str "yuv_split\0"
+  %k3: i64 = call gpu_add_dispatch(%g, %kname, %groups, 1:i64, 1:i64)
+  %k12: i64 = or.i64 %k1, %k2
+  %k123: i64 = or.i64 %k12, %k3
+  %kok: bool = eq.i64 %k123, 0:i64
+  br %kok, ksub, fail(-101:i64)
+ksub:
+  %as: i64 = call gpu_submit_async(%g)
+  %ws: i64 = call gpu_wait(%g)
+  %aw: i64 = or.i64 %as, %ws
+  %awok: bool = eq.i64 %aw, 0:i64
+  br %awok, kdone, fail(%aw)
+kdone:
+  %ob2: i64 = call out_bytes(%c)
+  %ol2: i64 = add.i64 %ol, %ob2
+  call s64(%c, $C_OUTLEN, %ol2)
+  br nal(%end, %f2)
+finish(%nf: i64):
+  br %one, submit1, check(%nf)
+submit1:
+  %ss: i64 = call gpu_submit(%g)
+  %ssok: bool = eq.i64 %ss, 0:i64
+  br %ssok, emit1(0:i64), fail(%ss)
+emit1(%e: i64):
+  %em: bool = lt.i64 %e, %nf
+  br %em, emit1b, check(%nf)
+emit1b:
+  %eo: i64 = mul.i64 %e, $H_COPY_STEP
+  %ep0: ptr = ptradd.ptr %heap, $H_COPY
+  %ep: ptr = ptradd.ptr %ep0, %eo
+  %er: i64 = call emit(%c, %ep)
+  %e2: i64 = add.i64 %e, 1:i64
+  br emit1(%e2)
+check(%frames: i64):
+  %want: i64 = call g64(%c, $C_TAB)
+  %okn: bool = eq.i64 %frames, %want
+  br %okn, good, fail(-102:i64)
+good:
+  ret 0:i64
+fail(%why: i64):
+  ret %why
+}
+
+const H_NEG: i64 = 9437184:i64
+
+data NEG_TESTS: i64 [
+  16, 4, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  24, 4, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  28, 4, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  28, 4, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  32, 4, 256, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  32, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  8, 8, 1099511627776, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  8, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  60, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  256, 4, 100000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  40, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  40, 4, 321, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  40, 4, 4090, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  40, 4, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  1096, 8, 1048576, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  1284, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  1041, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  76, 4, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  20, 4, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  80, 4, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  120, 4, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  240, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  1060, 4, 100, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  1104, 8, 1793, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  48, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  64, 4, 258, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  325, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 ]
+
+data NEG_AFTER: i64 [
+  28, 4, 1, 112, 4, 1, 116, 4, 576, 0, 0, 0, 0, 0, 0,
+  24, 4, 1, 28, 4, 2, 116, 4, 576, 124, 4, 640, 0, 0, 0,
+  28, 4, 1, 116, 4, 576, 0, 0, 0, 0, 0, 0, 0, 0, 0 ]
+
+fn neg_line(%w: ptr, %name: ptr, %n: i64, %v: i64) -> void {
+entry:
+  call w_bytes(%w, %name, %n)
+  call w_char(%w, 61:i64)
+  call w_i64(%w, %v)
+  call w_char(%w, 10:i64)
+  ret
+}
+
+fn neg_put(%b: ptr, %off: i64, %size: i64, %v: i64) -> void {
+entry:
+  %is8: bool = eq.i64 %size, 8:i64
+  br %is8, w8, n4
+w8:
+  call s64(%b, %off, %v)
+  ret
+n4:
+  %is4: bool = eq.i64 %size, 4:i64
+  br %is4, w4, n1
+w4:
+  call s32(%b, %off, %v)
+  ret
+n1:
+  %is1: bool = eq.i64 %size, 1:i64
+  br %is1, w1, none
+w1:
+  call s8(%b, %off, %v)
+  ret
+none:
+  ret
+}
+
+fn neg_table(%c: ptr, %w: ptr, %t: ptr, %rows: i64, %base: ptr, %tag: i64) -> i64 {
+entry:
+  %g: ptr = load.ptr %c
+  %heap: ptr = call gpu_heap(%g)
+  %scratch: ptr = ptradd.ptr %heap, $H_NEG
+  br loop(0:i64, 0:i64)
+loop(%i: i64, %bad: i64):
+  %more: bool = lt.i64 %i, %rows
+  br %more, body, done(%bad)
+body:
+  call mem_copy(%scratch, %base, $BLK)
+  %ro: i64 = mul.i64 %i, 120:i64
+  %r: ptr = ptradd.ptr %t, %ro
+  br mut(0:i64)
+mut(%k: i64):
+  %km: bool = lt.i64 %k, 5:i64
+  br %km, mbody, go
+mbody:
+  %ko: i64 = mul.i64 %k, 24:i64
+  %off: i64 = call g64(%r, %ko)
+  %ko8: i64 = add.i64 %ko, 8:i64
+  %sz: i64 = call g64(%r, %ko8)
+  %ko16: i64 = add.i64 %ko, 16:i64
+  %val: i64 = call g64(%r, %ko16)
+  call neg_put(%scratch, %off, %sz, %val)
+  %k2: i64 = add.i64 %k, 1:i64
+  br mut(%k2)
+go:
+  %st: i64 = call gpu_video_decode(%g, %scratch, $BLK)
+  %name: ptr = str "decode"
+  call w_bytes(%w, %name, 6:i64)
+  call w_i64(%w, %tag)
+  call w_char(%w, 46:i64)
+  call w_i64(%w, %i)
+  call w_char(%w, 61:i64)
+  call w_i64(%w, %st)
+  call w_char(%w, 10:i64)
+  %ok: bool = eq.i64 %st, -1:i64
+  %b1: i64 = add.i64 %bad, 1:i64
+  %bad2: i64 = select.i64 %ok, %bad, %b1
+  %i2: i64 = add.i64 %i, 1:i64
+  br loop(%i2, %bad2)
+done(%nb: i64):
+  ret %nb
+}
+
+fn neg(%c: ptr) -> i64 {
+entry:
+  %g: ptr = load.ptr %c
+  %heap: ptr = call gpu_heap(%g)
+  %w: ptr = call w_new(1:i64, 65536:i64)
+  %u: ptr = alloca 16:i64
+  %np: i64 = call unit_next(%c, 0:i64, %u)
+  %st: i64 = load.i64 %u
+  %u8: ptr = ptradd.ptr %u, 8:i64
+  %ln: i64 = load.i64 %u8
+  %nalp: ptr = ptradd.ptr %heap, %st
+  %b: ptr = call build(%c, 0:i64, %nalp, %ln)
+  %t1: ptr = data NEG_TESTS
+  %bad1: i64 = call neg_table(%c, %w, %t1, 28:i64, %b, 1:i64)
+  %ga: ptr = call gpu_addr(%g, %b)
+  %gai: i64 = ptrtoint.i64 %ga
+  %s100: i64 = call gpu_one(%g, $GPU_STEP_VIDEO_DECODE, %gai, 100:i64, 0:i64, 0:ptr)
+  %n1: ptr = str "block_small"
+  call neg_line(%w, %n1, 11:i64, %s100)
+  %sbig: i64 = call gpu_one(%g, $GPU_STEP_VIDEO_DECODE, %gai, 70000:i64, 0:i64, 0:ptr)
+  %n2: ptr = str "block_big"
+  call neg_line(%w, %n2, 9:i64, %sbig)
+  %vr: ptr = call gpu_vram(%g)
+  %vri: i64 = ptrtoint.i64 %vr
+  %svr: i64 = call gpu_one(%g, $GPU_STEP_VIDEO_DECODE, %vri, $BLK, 0:i64, 0:ptr)
+  %n3: ptr = str "block_vram"
+  call neg_line(%w, %n3, 10:i64, %svr)
+  %sc: i64 = call gpu_one(%g, $GPU_STEP_VIDEO_DECODE, %gai, $BLK, 1:i64, 0:ptr)
+  %n4: ptr = str "record_c"
+  call neg_line(%w, %n4, 8:i64, %sc)
+  %cp0: ptr = ptradd.ptr %heap, $H_COPY
+  %gcp: ptr = call gpu_addr(%g, %cp0)
+  %cpre: i64 = call gpu_video_copy(%g, 0:i64, 0:i64, %gcp)
+  %n5: ptr = str "copy_before_decode"
+  call neg_line(%w, %n5, 18:i64, %cpre)
+  %ok0: i64 = call gpu_video_decode(%g, %b, $BLK)
+  %n6: ptr = str "baseline"
+  call neg_line(%w, %n6, 8:i64, %ok0)
+  %t2: ptr = data NEG_AFTER
+  %bad2: i64 = call neg_table(%c, %w, %t2, 3:i64, %b, 2:i64)
+  %nrs: ptr = ptradd.ptr %heap, $H_NEG
+  call mem_copy(%nrs, %b, $BLK)
+  call s32(%nrs, $GPU_VDR_SETUP_SLOT, 2:i64)
+  call s32(%nrs, $O_PIC, 6:i64)
+  %nr1: i64 = call gpu_video_decode(%g, %nrs, $BLK)
+  %nn1: ptr = str "decode_nonref"
+  call neg_line(%w, %nn1, 13:i64, %nr1)
+  call mem_copy(%nrs, %b, $BLK)
+  call s32(%nrs, $GPU_VDR_SETUP_SLOT, 1:i64)
+  call s32(%nrs, $GPU_VDR_NREF, 1:i64)
+  call s32(%nrs, $GPU_VDR_REFS, 2:i64)
+  %nri: i64 = add.i64 $GPU_VDR_REFS, 4:i64
+  call s32(%nrs, %nri, $O_REF0)
+  %nr2: i64 = call gpu_video_decode(%g, %nrs, $BLK)
+  %nn2: ptr = str "ref_to_nonref"
+  call neg_line(%w, %nn2, 13:i64, %nr2)
+  %c1: i64 = call gpu_video_copy(%g, 3:i64, 0:i64, %gcp)
+  %n7: ptr = str "copy_no_session"
+  call neg_line(%w, %n7, 15:i64, %c1)
+  %c2: i64 = call gpu_video_copy(%g, 0:i64, 3:i64, %gcp)
+  %n8: ptr = str "copy_undecoded_slot"
+  call neg_line(%w, %n8, 19:i64, %c2)
+  %c3: i64 = call gpu_video_copy(%g, 0:i64, 0:i64, 0:ptr)
+  %n9: ptr = str "copy_null"
+  call neg_line(%w, %n9, 9:i64, %c3)
+  %cpm: ptr = ptradd.ptr %cp0, 2:i64
+  %gcpm: ptr = call gpu_addr(%g, %cpm)
+  %c4: i64 = call gpu_video_copy(%g, 0:i64, 0:i64, %gcpm)
+  %n10: ptr = str "copy_misaligned"
+  call neg_line(%w, %n10, 15:i64, %c4)
+  %rect: ptr = alloca 32:i64
+  call s64(%rect, 0:i64, 1:i64)
+  call s64(%rect, 8:i64, 0:i64)
+  call s64(%rect, 16:i64, 8:i64)
+  call s64(%rect, 24:i64, 8:i64)
+  %gcpi: i64 = ptrtoint.i64 %gcp
+  %c5: i64 = call gpu_one(%g, $GPU_STEP_VIDEO_COPY, 0:i64, 0:i64, %gcpi, %rect)
+  %n11: ptr = str "copy_odd_x"
+  call neg_line(%w, %n11, 10:i64, %c5)
+  call s64(%rect, 0:i64, 0:i64)
+  call s64(%rect, 16:i64, 200:i64)
+  %c6: i64 = call gpu_one(%g, $GPU_STEP_VIDEO_COPY, 0:i64, 0:i64, %gcpi, %rect)
+  %n12: ptr = str "copy_rect_outside"
+  call neg_line(%w, %n12, 17:i64, %c6)
+  %hend: i64 = sub.i64 $HEAP, 100:i64
+  %cpe: ptr = ptradd.ptr %heap, %hend
+  %gcpe: ptr = call gpu_addr(%g, %cpe)
+  %c7: i64 = call gpu_video_copy(%g, 0:i64, 0:i64, %gcpe)
+  %n13: ptr = str "copy_past_heap"
+  call neg_line(%w, %n13, 14:i64, %c7)
+  call s64(%rect, 0:i64, 16:i64)
+  call s64(%rect, 8:i64, 8:i64)
+  call s64(%rect, 16:i64, 32:i64)
+  call s64(%rect, 24:i64, 16:i64)
+  %c8: i64 = call gpu_one(%g, $GPU_STEP_VIDEO_COPY, 0:i64, 0:i64, %gcpi, %rect)
+  %n14: ptr = str "copy_rect_ok"
+  call neg_line(%w, %n14, 12:i64, %c8)
+  %c9: i64 = call gpu_video_copy(%g, 0:i64, 0:i64, %gcp)
+  %n15: ptr = str "copy_ok"
+  call neg_line(%w, %n15, 7:i64, %c9)
+  %scratch: ptr = ptradd.ptr %heap, $H_NEG
+  call mem_copy(%scratch, %b, $BLK)
+  call s32(%scratch, $GPU_VDR_SETUP_SLOT, 1:i64)
+  call gpu_begin(%g)
+  %l1: i64 = call gpu_add_video_decode(%g, %scratch, $BLK)
+  %l2: i64 = call gpu_add_video_copy(%g, 0:i64, 3:i64, %gcp)
+  %ls: i64 = call gpu_submit(%g)
+  %n16: ptr = str "list_bad_copy"
+  call neg_line(%w, %n16, 13:i64, %ls)
+  %lr: i64 = call gpu_video_copy(%g, 0:i64, 1:i64, %gcp)
+  %n17: ptr = str "rolled_back_slot"
+  call neg_line(%w, %n17, 16:i64, %lr)
+  call gpu_begin_large(%g)
+  br seg(0:i64)
+seg(%k: i64):
+  %sm: bool = lt.i64 %k, 33:i64
+  br %sm, segb, segs
+segb:
+  %sa: i64 = call gpu_add_video_decode(%g, %scratch, $BLK)
+  %sb: i64 = call gpu_add_video_copy(%g, 0:i64, 1:i64, %gcp)
+  %k2: i64 = add.i64 %k, 1:i64
+  br seg(%k2)
+segs:
+  %sg: i64 = call gpu_submit(%g)
+  %n18: ptr = str "list_66_segments"
+  call neg_line(%w, %n18, 16:i64, %sg)
+  call gpu_begin(%g)
+  %la: i64 = call gpu_add_video_decode(%g, %scratch, $BLK)
+  %lb: i64 = call gpu_add_video_copy(%g, 0:i64, 1:i64, %gcp)
+  %lok: i64 = call gpu_submit(%g)
+  %n19: ptr = str "list_ok"
+  call neg_line(%w, %n19, 7:i64, %lok)
+  %d: i64 = call gpu_video_session_destroy(%g, 0:i64)
+  %n20: ptr = str "destroy"
+  call neg_line(%w, %n20, 7:i64, %d)
+  %after: i64 = call gpu_video_decode(%g, %b, $BLK)
+  %n21: ptr = str "decode_destroyed"
+  call neg_line(%w, %n21, 16:i64, %after)
+  %d2: i64 = call gpu_video_session_destroy(%g, 0:i64)
+  %n22: ptr = str "destroy_again"
+  call neg_line(%w, %n22, 13:i64, %d2)
+  %sess: ptr = alloca $GPU_VS_DESC_BYTES
+  call mem_set(%sess, 0:i64, $GPU_VS_DESC_BYTES)
+  call s64(%sess, $GPU_VS_CODEC, $GPU_VIDEO_H264)
+  call s64(%sess, $GPU_VS_PROFILE, 100:i64)
+  call s64(%sess, $GPU_VS_DEPTH, 8:i64)
+  call s64(%sess, $GPU_VS_MAX_W, 64:i64)
+  call s64(%sess, $GPU_VS_MAX_H, 64:i64)
+  call s64(%sess, $GPU_VS_SLOTS, 4:i64)
+  call s64(%sess, $GPU_VS_REFS, 2:i64)
+  call s64(%sess, $GPU_VS_BS_BYTES, 4096:i64)
+  %e1: i64 = call gpu_video_session(%g, 8:i64, %sess, 0:ptr)
+  %m1: ptr = str "session_id8"
+  call neg_line(%w, %m1, 11:i64, %e1)
+  call s64(%sess, $GPU_VS_SLOTS, 0:i64)
+  %e2: i64 = call gpu_video_session(%g, 1:i64, %sess, 0:ptr)
+  %m2: ptr = str "session_slots0"
+  call neg_line(%w, %m2, 14:i64, %e2)
+  call s64(%sess, $GPU_VS_SLOTS, 2:i64)
+  %e3: i64 = call gpu_video_session(%g, 1:i64, %sess, 0:ptr)
+  %m3: ptr = str "session_refs_ge_slots"
+  call neg_line(%w, %m3, 21:i64, %e3)
+  call s64(%sess, $GPU_VS_SLOTS, 4:i64)
+  call s64(%sess, $GPU_VS_MAX_W, 99999:i64)
+  %e4: i64 = call gpu_video_session(%g, 1:i64, %sess, 0:ptr)
+  %m4: ptr = str "session_too_wide"
+  call neg_line(%w, %m4, 16:i64, %e4)
+  call s64(%sess, $GPU_VS_MAX_W, 65:i64)
+  %e5: i64 = call gpu_video_session(%g, 1:i64, %sess, 0:ptr)
+  %m5: ptr = str "session_odd_width"
+  call neg_line(%w, %m5, 17:i64, %e5)
+  call s64(%sess, $GPU_VS_MAX_W, 64:i64)
+  call s64(%sess, $GPU_VS_BS_BYTES, 0:i64)
+  %e6: i64 = call gpu_video_session(%g, 1:i64, %sess, 0:ptr)
+  %m6: ptr = str "session_no_bitstream"
+  call neg_line(%w, %m6, 20:i64, %e6)
+  call s64(%sess, $GPU_VS_BS_BYTES, 4096:i64)
+  call s64(%sess, $GPU_VS_DEPTH, 12:i64)
+  %e7: i64 = call gpu_video_session(%g, 1:i64, %sess, 0:ptr)
+  %m7: ptr = str "session_depth12"
+  call neg_line(%w, %m7, 15:i64, %e7)
+  call s64(%sess, $GPU_VS_DEPTH, 8:i64)
+  call s64(%sess, $GPU_VS_FLAGS, 1:i64)
+  %e8: i64 = call gpu_video_session(%g, 1:i64, %sess, 0:ptr)
+  %m8: ptr = str "session_grain_h264"
+  call neg_line(%w, %m8, 18:i64, %e8)
+  call s64(%sess, $GPU_VS_FLAGS, 0:i64)
+  call s64(%sess, $GPU_VS_CODEC, 7:i64)
+  %e9: i64 = call gpu_video_session(%g, 1:i64, %sess, 0:ptr)
+  %m9: ptr = str "session_codec7"
+  call neg_line(%w, %m9, 14:i64, %e9)
+  call s64(%sess, $GPU_VS_CODEC, $GPU_VIDEO_H264)
+  %out: ptr = alloca 32:i64
+  %e10: i64 = call gpu_video_session(%g, 1:i64, %sess, %out)
+  %m10: ptr = str "session_small_ok"
+  call neg_line(%w, %m10, 16:i64, %e10)
+  %bc: i64 = call g64(%out, $GPU_VSO_BS_CAP)
+  %bcok: bool = ge.i64 %bc, 4096:i64
+  %bcv: i64 = zext.i64 %bcok
+  %m11: ptr = str "session_bs_cap_ge_4096"
+  call neg_line(%w, %m11, 22:i64, %bcv)
+  call mem_copy(%scratch, %b, $BLK)
+  call s32(%scratch, $GPU_VDR_SESSION, 1:i64)
+  %bsz: i64 = add.i64 %bc, 1:i64
+  call s64(%scratch, $GPU_VDR_BS_BYTES, %bsz)
+  %e12: i64 = call gpu_video_decode(%g, %scratch, $BLK)
+  %m12: ptr = str "bitstream_over_capacity"
+  call neg_line(%w, %m12, 23:i64, %e12)
+  %caps: ptr = alloca $GPU_VCAP_BYTES
+  %k1: i64 = call gpu_video_caps(%g, 4:i64, 0:i64, 8:i64, 0:i64, %caps)
+  %m13: ptr = str "caps_codec4"
+  call neg_line(%w, %m13, 11:i64, %k1)
+  %k2b: i64 = call gpu_video_caps(%g, 1:i64, 100:i64, 9:i64, 0:i64, %caps)
+  %m14: ptr = str "caps_depth9"
+  call neg_line(%w, %m14, 11:i64, %k2b)
+  %k3: i64 = call gpu_video_caps(%g, 1:i64, 100:i64, 10:i64, 0:i64, %caps)
+  %kok3: i64 = call g64(%caps, $GPU_VCAP_OK)
+  %m15: ptr = str "caps_h264_10bit_status"
+  call neg_line(%w, %m15, 22:i64, %k3)
+  %m16: ptr = str "caps_h264_10bit_ok"
+  call neg_line(%w, %m16, 18:i64, %kok3)
+  %bad: i64 = add.i64 %bad1, %bad2
+  %m17: ptr = str "table_not_minus1"
+  call neg_line(%w, %m17, 16:i64, %bad)
+  %fl: i64 = call w_flush(%w)
+  ret 0:i64
+}
+
+fn capsline(%w: ptr, %g: ptr, %codec: i64, %profile: i64, %depth: i64) -> void {
+entry:
+  %caps: ptr = alloca $GPU_VCAP_BYTES
+  %st: i64 = call gpu_video_caps(%g, %codec, %profile, %depth, 0:i64, %caps)
+  %n: ptr = str "caps"
+  call w_bytes(%w, %n, 4:i64)
+  call w_char(%w, 32:i64)
+  call w_i64(%w, %codec)
+  call w_char(%w, 32:i64)
+  call w_i64(%w, %profile)
+  call w_char(%w, 32:i64)
+  call w_i64(%w, %depth)
+  call w_char(%w, 61:i64)
+  call w_i64(%w, %st)
+  br loop(0:i64)
+loop(%i: i64):
+  call w_char(%w, 32:i64)
+  %o: i64 = shl.i64 %i, 3:i64
+  %v: i64 = call g64(%caps, %o)
+  call w_i64(%w, %v)
+  %i2: i64 = add.i64 %i, 1:i64
+  %more: bool = lt.i64 %i2, 16:i64
+  br %more, loop(%i2), done
+done:
+  call w_char(%w, 10:i64)
+  ret
+}
+
+fn capsdump(%g: ptr) -> i64 {
+entry:
+  %w: ptr = call w_new(1:i64, 4096:i64)
+  %v: i64 = call gpu_video(%g)
+  %n: ptr = str "video"
+  call neg_line(%w, %n, 5:i64, %v)
+  call capsline(%w, %g, 1:i64, 100:i64, 8:i64)
+  call capsline(%w, %g, 2:i64, 1:i64, 8:i64)
+  call capsline(%w, %g, 2:i64, 2:i64, 10:i64)
+  call capsline(%w, %g, 2:i64, 4:i64, 8:i64)
+  call capsline(%w, %g, 3:i64, 0:i64, 8:i64)
+  call capsline(%w, %g, 3:i64, 0:i64, 10:i64)
+  %fl: i64 = call w_flush(%w)
+  ret 0:i64
+}
+
+fn novideo(%g: ptr) -> i64 {
+entry:
+  %w: ptr = call w_new(1:i64, 4096:i64)
+  %v: i64 = call gpu_video(%g)
+  %n1: ptr = str "video"
+  call neg_line(%w, %n1, 5:i64, %v)
+  %caps: ptr = alloca $GPU_VCAP_BYTES
+  %k: i64 = call gpu_video_caps(%g, 1:i64, 100:i64, 8:i64, 0:i64, %caps)
+  %n2: ptr = str "caps"
+  call neg_line(%w, %n2, 4:i64, %k)
+  %d: ptr = alloca $GPU_VS_DESC_BYTES
+  call mem_set(%d, 0:i64, $GPU_VS_DESC_BYTES)
+  call s64(%d, $GPU_VS_CODEC, $GPU_VIDEO_H264)
+  call s64(%d, $GPU_VS_PROFILE, 100:i64)
+  call s64(%d, $GPU_VS_DEPTH, 8:i64)
+  call s64(%d, $GPU_VS_MAX_W, 64:i64)
+  call s64(%d, $GPU_VS_MAX_H, 64:i64)
+  call s64(%d, $GPU_VS_SLOTS, 4:i64)
+  call s64(%d, $GPU_VS_REFS, 2:i64)
+  call s64(%d, $GPU_VS_BS_BYTES, 4096:i64)
+  %s: i64 = call gpu_video_session(%g, 0:i64, %d, 0:ptr)
+  %n3: ptr = str "session"
+  call neg_line(%w, %n3, 7:i64, %s)
+  %heap: ptr = call gpu_heap(%g)
+  call mem_set(%heap, 0:i64, $BLK)
+  call gpu_begin(%g)
+  %a: i64 = call gpu_add_video_decode(%g, %heap, $BLK)
+  %l: i64 = call gpu_submit(%g)
+  %n4: ptr = str "list"
+  call neg_line(%w, %n4, 4:i64, %l)
+  %cp: ptr = ptradd.ptr %heap, $H_COPY
+  %gcp: ptr = call gpu_addr(%g, %cp)
+  %c: i64 = call gpu_video_copy(%g, 0:i64, 0:i64, %gcp)
+  %n5: ptr = str "copy"
+  call neg_line(%w, %n5, 4:i64, %c)
+  %fl: i64 = call w_flush(%w)
+  ret 0:i64
+}
+
+fn main(%argc: i64, %argv: ptr, %envp: ptr) -> i64 {
+entry:
+  %enough: bool = ge.i64 %argc, 5:i64
+  br %enough, args, usage
+usage:
+  ret 2:i64
+args:
+  %c: ptr = alloca $CTX
+  call mem_set(%c, 0:i64, $CTX)
+  %a1p: ptr = ptradd.ptr %argv, 8:i64
+  %a1: ptr = load.ptr %a1p
+  %a2p: ptr = ptradd.ptr %argv, 16:i64
+  %a2: ptr = load.ptr %a2p
+  %a3p: ptr = ptradd.ptr %argv, 24:i64
+  %a3: ptr = load.ptr %a3p
+  %a4p: ptr = ptradd.ptr %argv, 32:i64
+  %a4: ptr = load.ptr %a4p
+  %cfgp: ptr = ptradd.ptr %c, $C_CFG
+  %okc: bool = call parse_i64_cstr(%a1, %cfgp)
+  %modep: ptr = ptradd.ptr %c, $C_MODE
+  %okm: bool = call parse_i64_cstr(%a4, %modep)
+  %cfg: i64 = load.i64 %cfgp
+  %lo: bool = ge.i64 %cfg, 1:i64
+  %hi: bool = le.i64 %cfg, 6:i64
+  %known: bool = and.bool %lo, %hi
+  br %known, setup, usage
+setup:
+  %cfgs: ptr = data CFGS
+  %row0: i64 = sub.i64 %cfg, 1:i64
+  %row: i64 = shl.i64 %row0, 6:i64
+  %rp: ptr = ptradd.ptr %cfgs, %row
+  %codec0: i64 = call g64(%rp, 0:i64)
+  %tid: i64 = call g64(%rp, 8:i64)
+  %prof: i64 = call g64(%rp, 16:i64)
+  %dep: i64 = call g64(%rp, 24:i64)
+  %cw0: i64 = call g64(%rp, 32:i64)
+  %ch0: i64 = call g64(%rp, 40:i64)
+  %mw: i64 = call g64(%rp, 48:i64)
+  %mh: i64 = call g64(%rp, 56:i64)
+  %t1: ptr = data CFG_H264_INTRA
+  %t2: ptr = data CFG_H264_IPP
+  %t3: ptr = data CFG_H265_INTRA
+  %t4: ptr = data CFG_H265_IPP
+  %is1: bool = eq.i64 %tid, 1:i64
+  %is2: bool = eq.i64 %tid, 2:i64
+  %is3: bool = eq.i64 %tid, 3:i64
+  %ta: ptr = select.ptr %is1, %t1, %t2
+  %tb: ptr = select.ptr %is3, %t3, %t4
+  %le2: bool = or.bool %is1, %is2
+  %tab0: ptr = select.ptr %le2, %ta, %tb
+  %t5: ptr = data CFG_AV1_KEY
+  %is5: bool = eq.i64 %tid, 5:i64
+  %tab: ptr = select.ptr %is5, %t5, %tab0
+  %tabslot: ptr = ptradd.ptr %c, $C_FRAMES
+  store.ptr %tabslot, %tab
+  %tn: i64 = load.i64 %tab
+  call s64(%c, $C_TAB, %tn)
+  call s64(%c, $C_CODEC, %codec0)
+  call s64(%c, $C_PROFILE, %prof)
+  call s64(%c, $C_DEPTH, %dep)
+  call s64(%c, $C_W, %cw0)
+  call s64(%c, $C_H, %ch0)
+  call s64(%c, $C_SMW, %mw)
+  call s64(%c, $C_SMH, %mh)
+  %helper: ptr = str "build/rigvk\0"
+  %gp: ptr = alloca 8:i64
+  %mode0: i64 = call g64(%c, $C_MODE)
+  %copymode: bool = eq.i64 %mode0, 3:i64
+  %force: i64 = zext.i64 %copymode
+  %modefix: i64 = select.i64 %copymode, 1:i64, %mode0
+  call s64(%c, $C_MODE, %modefix)
+  %os: i64 = call gpu_open_video(%helper, $HEAP, $VRAM, %force, %gp)
+  %oko: bool = eq.i64 %os, 0:i64
+  br %oko, opened, nogpu
+nogpu:
+  ret 3:i64
+opened:
+  %g: ptr = load.ptr %gp
+  store.ptr %c, %g
+  %gm: i64 = call gpu_mode(%g)
+  %want: i64 = select.i64 %copymode, 2:i64, %gm
+  %mok: bool = eq.i64 %gm, %want
+  br %mok, modeok, modebad
+modebad:
+  ret 8:i64
+modeok:
+  %mode8: i64 = call g64(%c, $C_MODE)
+  %is8: bool = eq.i64 %mode8, 8:i64
+  %is7: bool = eq.i64 %mode8, 7:i64
+  br %is7, capsrun, opened1
+capsrun:
+  %cr: i64 = call capsdump(%g)
+  call gpu_close(%g)
+  ret %cr
+opened1:
+  br %is8, nov, opened2
+nov:
+  %nr: i64 = call novideo(%g)
+  call gpu_close(%g)
+  ret %nr
+opened2:
+  %mod: ptr = spirv_module
+  %lr: i64 = call gpu_load(%g, %mod)
+  %heap: ptr = call gpu_heap(%g)
+  %n: i64 = call io_read_file(%a2, %heap, $H_STREAM_CAP)
+  %rok: bool = gt.i64 %n, 0:i64
+  br %rok, sess, rfail
+rfail:
+  ret 4:i64
+sess:
+  call s64(%c, $C_NF, %n)
+  %d: ptr = alloca $GPU_VS_DESC_BYTES
+  call mem_set(%d, 0:i64, $GPU_VS_DESC_BYTES)
+  %codec: i64 = call g64(%c, $C_CODEC)
+  call s64(%d, $GPU_VS_CODEC, %codec)
+  %sprof: i64 = call g64(%c, $C_PROFILE)
+  call s64(%d, $GPU_VS_PROFILE, %sprof)
+  %sdep: i64 = call g64(%c, $C_DEPTH)
+  call s64(%d, $GPU_VS_DEPTH, %sdep)
+  %smw: i64 = call g64(%c, $C_SMW)
+  call s64(%d, $GPU_VS_MAX_W, %smw)
+  %smh: i64 = call g64(%c, $C_SMH)
+  call s64(%d, $GPU_VS_MAX_H, %smh)
+  call s64(%d, $GPU_VS_SLOTS, $SLOTS)
+  call s64(%d, $GPU_VS_REFS, 2:i64)
+  call s64(%d, $GPU_VS_BS_BYTES, 1048576:i64)
+  %ss: i64 = call gpu_video_session(%g, 0:i64, %d, 0:ptr)
+  %sok: bool = eq.i64 %ss, 0:i64
+  br %sok, run, sfail
+sfail:
+  %w: ptr = call w_new(1:i64, 4096:i64)
+  call w_i64(%w, %ss)
+  call w_char(%w, 10:i64)
+  %fl: i64 = call w_flush(%w)
+  ret 5:i64
+run:
+  %mode9: i64 = call g64(%c, $C_MODE)
+  %is9: bool = eq.i64 %mode9, 9:i64
+  br %is9, negrun, run2
+negrun:
+  %ngr: i64 = call neg(%c)
+  call gpu_close(%g)
+  ret %ngr
+run2:
+  %r: i64 = call decode_all(%c)
+  %rok2: bool = eq.i64 %r, 0:i64
+  br %rok2, write, dfail
+dfail:
+  %w2: ptr = call w_new(1:i64, 4096:i64)
+  call w_i64(%w2, %r)
+  call w_char(%w2, 10:i64)
+  %fl2: i64 = call w_flush(%w2)
+  ret 6:i64
+write:
+  %fd: i64 = call io_open(%a3, 577:i64, 420:i64)
+  %ol: i64 = call g64(%c, $C_OUTLEN)
+  %ob: ptr = ptradd.ptr %heap, $H_OUT
+  %wr: i64 = call io_write_all(%fd, %ob, %ol)
+  %cl: i64 = call io_close(%fd)
+  %wok: bool = eq.i64 %wr, %ol
+  call gpu_close(%g)
+  br %wok, done, wfail
+wfail:
+  ret 7:i64
+done:
+  ret 0:i64
+}
