@@ -1,11 +1,12 @@
 import "std/gpu.rig"
 import "std/kcpu.rig"
+import "std/fmt.rig"
 
 const N: i64 = 4096:i64
 const NDEN: i64 = 3968:i64
 const BUF: i64 = 16384:i64
 
-kernel fn hk(%in: ptr, %h: ptr, %fo: ptr, %u: ptr, %n: i32) -> void {
+kernel fn hk(%in: ptr, %h: ptr, %sr: ptr, %u: ptr, %n: i32) -> void {
 entry:
   %g: i64 = global_id 0:i64
   %i: i32 = trunc.i32 %g
@@ -19,6 +20,9 @@ body:
   %ph0: ptr = ptradd.ptr %h, %o2
   %ph: ptr = ptradd.ptr %ph0, 2:i64
   store16.f32 %ph, %x
+  %b: f32 = load16.f32 %ph
+  %psr: ptr = ptradd.ptr %sr, %o4
+  store.f32 %psr, %b
   %pu0: ptr = ptradd.ptr %u, %o2
   %pu: ptr = ptradd.ptr %pu0, 2:i64
   %uv: i64 = mul.i64 %g, 40503:i64
@@ -176,6 +180,36 @@ done:
   ret -1:i64
 }
 
+fn self_rb(%gs: ptr, %cs: ptr, %in: ptr) -> i64 {
+entry:
+  br loop(0:i64, 0:i64)
+loop(%i: i64, %un: i64):
+  %more: bool = lt.i64 %i, $N
+  br %more, body(%i, %un), done(%un)
+body(%i1: i64, %un1: i64):
+  %o: i64 = shl.i64 %i1, 2:i64
+  %pg: ptr = ptradd.ptr %gs, %o
+  %pc: ptr = ptradd.ptr %cs, %o
+  %pi: ptr = ptradd.ptr %in, %o
+  %g: i64 = load32.i64 %pg
+  %c: i64 = load32.i64 %pc
+  %x: i64 = load32.i64 %pi
+  %den: bool = ge.i64 %i1, $NDEN
+  %okc: bool = call zero_or(%g, %c, %den, 0x7fffffff:i64)
+  %okx: bool = eq.i64 %g, %x
+  %ok: bool = or.bool %okc, %okx
+  %diff: bool = ne.i64 %x, %c
+  %unr0: bool = and.bool %okx, %diff
+  %unr: i64 = zext.i64 %unr0
+  %un2: i64 = add.i64 %un1, %unr
+  %i2: i64 = add.i64 %i1, 1:i64
+  br %ok, loop(%i2, %un2), bad
+bad:
+  ret -1:i64
+done(%r: i64):
+  ret %r
+}
+
 fn setpc(%pc: ptr, %a: ptr, %b: ptr, %c: ptr, %d: ptr, %n: i64) -> void {
 entry:
   store.ptr %pc, %a
@@ -235,7 +269,9 @@ go:
   %dh2: ptr = call gpu_addr(%g, %h2)
   %dvo: ptr = call gpu_addr(%g, %vo)
   call gpu_begin(%g)
-  call setpc(%pc, %din, %dh, %dfo, %du, $N)
+  %sr: ptr = ptradd.ptr %heap, 98304:i64
+  %dsr: ptr = call gpu_addr(%g, %sr)
+  call setpc(%pc, %din, %dh, %dsr, %du, $N)
   %nhk: ptr = str "hk\0"
   %a1: i64 = call gpu_add_dispatch(%g, %nhk, 64:i64, 1:i64, 1:i64)
   call setpc(%pc, %dh, %dvo, %dh2, %dfo, 1024:i64)
@@ -246,7 +282,8 @@ go:
   br %stok, cpu, e11
 cpu:
   %cpc: ptr = alloca 128:i64
-  call setpc(%cpc, %cin, %ch, %cfo, %cu, $N)
+  %csr: ptr = ptradd.ptr %c, 98304:i64
+  call setpc(%cpc, %cin, %ch, %csr, %cu, $N)
   %r1: i64 = cpu_dispatch hk, %cpc, 64:i64, 1:i64, 1:i64
   call setpc(%cpc, %ch, %cvo, %ch2, %cfo, 1024:i64)
   %r2: i64 = cpu_dispatch vk, %cpc, 16:i64, 1:i64, 1:i64
@@ -284,7 +321,29 @@ c6:
   %q1: i64 = and.i64 %u0, %u1
   %q2: i64 = and.i64 %q0, %q1
   %sok: bool = eq.i64 %q2, 0xaaaa:i64
-  br %sok, fin, e18
+  br %sok, c7, e18
+c7:
+  %un: i64 = call self_rb(%sr, %csr, %in)
+  %unok: bool = ge.i64 %un, 0:i64
+  br %unok, c8(%un), e20
+c8(%unv: i64):
+  %two: bool = gt.i64 %argc, 1:i64
+  br %two, c9(%unv), fin
+c9(%unw: i64):
+  %av1p: ptr = ptradd.ptr %argv, 8:i64
+  %av1: ptr = load.ptr %av1p
+  %ch0: i64 = load8.i64 %av1
+  %isc: bool = eq.i64 %ch0, 99:i64
+  br %isc, pr(%unw), fin
+pr(%unp: i64):
+  %w: ptr = call w_new(1:i64, 256:i64)
+  %js: ptr = str "{\"half_self_readback_unrounded\":"
+  call w_bytes(%w, %js, 32:i64)
+  call w_i64(%w, %unp)
+  %je: ptr = str ",\"of\":4096}\n"
+  call w_bytes(%w, %je, 12:i64)
+  %fl: i64 = call w_flush(%w)
+  br fin
 fin:
   call gpu_close(%g)
   ret 0:i64
@@ -314,4 +373,7 @@ e17:
 e18:
   call gpu_close(%g)
   ret 18:i64
+e20:
+  call gpu_close(%g)
+  ret 20:i64
 }

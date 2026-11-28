@@ -375,6 +375,8 @@ if [ -n "$VI" ] && make -s build/rigvk >/dev/null 2>&1; then
   done
   RIGVK_NO_STORAGE16=1 timeout 60 "$T/gpu_e2e_half" skip-ok; c1=$?; RIGVK_NO_STORAGE16=1 timeout 60 "$T/gpu_e2e_half"; c2=$?
   [ "$c1" = 0 ] && [ "$c2" = 19 ] && ok gpu:e2e_half:no_storage16_reported || bad gpu:e2e_half:no_storage16_reported "$c1 $c2"
+  hc=$(timeout 60 "$T/gpu_e2e_half" count); c=$?; hn=$(echo "$hc" | sed -n 's/^{"half_self_readback_unrounded":\([0-9]*\),"of":4096}$/\1/p')
+  [ "$c" = 0 ] && [ -n "$hn" ] && ok "gpu:e2e_half:self_readback_unrounded=$hn" || bad gpu:e2e_half:self_readback "$c $hc"
   lc=$(timeout 60 "$T/gpu_e2e_listcost"); c=$?
   m=$(echo "$lc" | sed -n 's/.*"mean_ns":\([0-9]*\).*/\1/p')
   lim=2000; echo "$VI" | grep -q 'deviceName.*RTX 3070' || lim=999999999
