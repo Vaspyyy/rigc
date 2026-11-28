@@ -1,0 +1,6 @@
+kernel fn k(%out: ptr) -> void
+  workgroup [33, 32, 1]
+{
+entry:
+  ret
+}

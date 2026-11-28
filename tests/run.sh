@@ -252,6 +252,7 @@ err effect_violation_pure effect_violation
 err unknown_effect
 err noinline_both syntax
 err noinline_kernel not_in_kernel
+err workgroup_total bad_literal
 err noinline_order undef_value
 err data_undef undef_data
 err data_redef redefined_data

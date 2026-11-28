@@ -71,7 +71,7 @@ No human reads, edits, or formats this code. Only LLMs. Optimize for: LLM token 
 program  = (import | fn | kernel | soa | const | data)*
 data     = "data" NAME ":" (i64|i32|f64|f32|u8) "[" (ELEM ("," ELEM)*)? "]"   (ELEM = literal of the table type, LIT:TYPE (i64|i32|f64|f32|u8), or $CONST)
 const    = "const" NAME ":" TYPE "=" (opnd | OP "." TYPE opnd "," opnd)   (TYPE i64|i32|f64|f32|bool|ptr; OP add|sub|mul|shl for i64/i32, add|sub|mul|div for f64/f32)
-kernel   = "kernel" fn                                          (+ clause "workgroup" "[" X "," Y "," Z "]", default [64,1,1])
+kernel   = "kernel" fn                                          (+ clause "workgroup" "[" X "," Y "," Z "]", default [64,1,1]; each 1..1024 and X*Y*Z <= 1024, else bad_literal (the cpu_dispatch subgroup emulation sizes its arrays for 1024))
 import   = "import" "\"" PATH "\""          (std/x.rig -> <rigc>/../std/x.rig, else relative to importing file; each file loaded once)
 soa      = "soa" NAME "[" CAP "]" "{" FIELD ":" (i64|f64|f32) ("," ...)* "}"
 fn       = "fn" NAME "(" params? ")" "->" TYPE ["@inline" | "@inline(" DEPTH ")" | "@noinline"] clause* "{" block+ "}"

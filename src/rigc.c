@@ -4717,6 +4717,7 @@ static void parse_item(u32 s, u32 e) {
     } else if (hn == 9 && !memcmp(src + hs, "workgroup", 9) && w->kernel) {
       tp += 2;
       expect('[');
+      u32 wgs = TKS;
       for (int k = 0; k < 3; k++) {
         u32 vs = TKS, ve = TKE - (k < 2);
         u64 v;
@@ -4724,6 +4725,7 @@ static void parse_item(u32 s, u32 e) {
         w->wg[k] = (u32)v;
         tp += 2;
       }
+      if ((u64)w->wg[0] * w->wg[1] * w->wg[2] > 1024) fail("bad_literal", wgs, TKS, "workgroup total x*y*z <= 1024");
       expect(']');
     } else if ((hn == 7 && !memcmp(src + hs, "require", 7)) || (hn == 6 && !memcmp(src + hs, "ensure", 6))) {
       int ens = hn == 6;
