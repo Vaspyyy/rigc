@@ -3,10 +3,11 @@ import struct
 import sys
 from decimal import Decimal, getcontext
 
-getcontext().prec = 60
-NAMES = ['sin', 'cos', 'sin_big', 'cos_big', 'exp', 'exp_small', 'log', 'log_near1', 'log_denormal', 'atan', 'atan_small', 'atan2']
+getcontext().prec = 80
+NAMES = ['sin', 'cos', 'sin_big', 'cos_big', 'exp', 'exp_small', 'log', 'log_near1', 'log_denormal', 'atan', 'atan_small', 'atan2',
+         'sin_huge', 'cos_huge', 'sin_halfpi', 'cos_halfpi']
 BOUND = {'sin': 1.0, 'cos': 1.0, 'sin_big': 1.0, 'cos_big': 1.0, 'exp': 1.0, 'exp_small': 1.0, 'log': 1.0, 'log_near1': 1.0,
-         'log_denormal': 1.0, 'atan': 1.0, 'atan_small': 1.0, 'atan2': 2.0}
+         'log_denormal': 1.0, 'atan': 1.0, 'atan_small': 1.0, 'atan2': 2.0, 'sin_huge': 1.0, 'cos_huge': 1.0, 'sin_halfpi': 1.0, 'cos_halfpi': 1.0}
 
 
 def f64(h): return struct.unpack('<d', struct.pack('<Q', int(h, 16)))[0]
@@ -63,7 +64,7 @@ def datan(x):
 
 def datan2(y, x):
     if x > 0: return datan(Decimal(y) / Decimal(x))
-    if x < 0: return datan(Decimal(y) / Decimal(x)) + (PI if y >= 0 else -PI)
+    if x < 0: return datan(Decimal(y) / Decimal(x)) + (PI if math.copysign(1, y) > 0 else -PI)
     return PI / 2 if y > 0 else -PI / 2
 
 
@@ -83,12 +84,14 @@ def ulps(got, want):
         return 0.0 if got == w else float('inf')
     if math.isnan(got) or math.isinf(got): return float('inf')
     a = abs(w)
-    e = math.frexp(a)[1] - 53 if a >= 2.0 ** -1022 else -1074
+    e = math.frexp(a)[1]
+    if a > 0 and Decimal(2) ** (e - 1) > abs(want): e -= 1
+    e = e - 53 if a >= 2.0 ** -1022 else -1074
     return float(abs(Decimal(got) - want) / Decimal(2) ** e)
 
 
 SPECIAL = [
-    (0, 0.0, 0.0), (0, -0.0, -0.0), (0, math.inf, math.nan), (0, math.nan, math.nan), (0, 1e-300, 1e-300),
+    (0, 1e20, math.nan), (0, -1e300, math.nan), (1, 1e20, math.nan), (0, 0.0, 0.0), (0, -0.0, -0.0), (0, math.inf, math.nan), (0, math.nan, math.nan), (0, 1e-300, 1e-300),
     (1, 0.0, 1.0), (1, -math.inf, math.nan),
     (4, 0.0, 1.0), (4, -0.0, 1.0), (4, math.inf, math.inf), (4, -math.inf, 0.0), (4, math.nan, math.nan), (4, 709.79, math.inf),
     (4, 1000.0, math.inf), (4, -745.2, 0.0), (4, -1000.0, 0.0),
@@ -100,7 +103,8 @@ SPECIAL2 = [
     (0.0, 0.0, 0.0), (0.0, -0.0, -0.0), (-0.0, 0.0, math.pi), (-0.0, -0.0, -math.pi), (1.0, 0.0, 0.0), (1.0, -0.0, -0.0),
     (-1.0, 0.0, math.pi), (0.0, 1.0, math.pi / 2), (math.inf, 1.0, 0.0), (-math.inf, 1.0, math.pi), (-math.inf, -1.0, -math.pi),
     (1.0, math.inf, math.pi / 2), (1.0, -math.inf, -math.pi / 2), (-1.0, -math.inf, -math.pi / 2), (math.inf, math.inf, math.nan),
-    (math.nan, 1.0, math.nan), (1.0, math.nan, math.nan),
+    (math.nan, 1.0, math.nan), (1.0, math.nan, math.nan), (0.0, math.nan, math.nan), (-0.0, math.nan, math.nan),
+    (math.nan, 0.0, math.nan), (math.nan, math.nan, math.nan),
 ]
 
 
@@ -143,5 +147,7 @@ for name in NAMES:
     ok = u <= BOUND[name]
     bad |= not ok
     print('{"math64":"%s","max_ulp":%.3f,"bound":%s,"x":%r,"y":%r,"got":%r,"want":%r,"ok":%s}' % (name, u, BOUND[name], x, y, got, want, 'true' if ok else 'false'))
-print('{"math64":"specials","checked":%d}' % nspecial)
+ok = nspecial == len(SPECIAL) + len(SPECIAL2)
+bad |= not ok
+print('{"math64":"specials","checked":%d,"expected":%d,"ok":%s}' % (nspecial, len(SPECIAL) + len(SPECIAL2), 'true' if ok else 'false'))
 sys.exit(1 if bad else 0)

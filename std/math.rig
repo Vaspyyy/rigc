@@ -635,12 +635,36 @@ entry:
   %er: f64 = add.f64 %e1, %e2
   %ep: f64 = sub.f64 %er, %pe
   %lo: f64 = fma.f64 %nn, -1.4973849048591698e-33:f64, %ep
-  %hi: f64 = add.f64 %h, %lo
-  %hd: f64 = sub.f64 %hi, %h
-  %lo2: f64 = sub.f64 %lo, %hd
+  %hi0: f64 = add.f64 %h, %lo
+  %hd0: f64 = sub.f64 %hi0, %h
+  %lo0: f64 = sub.f64 %lo, %hd0
+  %ys: f64 = mul.f64 %hi0, 0.6366197723675814:f64
+  %m: f64 = round.f64 %ys
+  %mn: f64 = mul.f64 %m, -1.0:f64
+  %g1: f64 = fma.f64 %mn, 1.5707963267948966:f64, %hi0
+  %u: f64 = mul.f64 %m, 6.123233995736766e-17:f64
+  %un: f64 = mul.f64 %u, -1.0:f64
+  %ue: f64 = fma.f64 %m, 6.123233995736766e-17:f64, %un
+  %g2: f64 = sub.f64 %g1, %u
+  %gb: f64 = sub.f64 %g2, %g1
+  %gh: f64 = sub.f64 %g2, %gb
+  %f1: f64 = sub.f64 %g1, %gh
+  %f2: f64 = sub.f64 %un, %gb
+  %fe: f64 = add.f64 %f1, %f2
+  %fl: f64 = sub.f64 %fe, %ue
+  %fl2: f64 = add.f64 %fl, %lo0
+  %glo: f64 = fma.f64 %mn, -1.4973849048591698e-33:f64, %fl2
+  %hi: f64 = add.f64 %g2, %glo
+  %hd: f64 = sub.f64 %hi, %g2
+  %lo2: f64 = sub.f64 %glo, %hd
   %s: f64 = call math64_ksin(%hi, %lo2)
   %c: f64 = call math64_kcos(%hi, %lo2)
-  %ni: i64 = fptosi.i64 %n
+  %an: f64 = abs.f64 %n
+  %big: bool = ge.f64 %an, 4611686018427387904.0:f64
+  %n0: f64 = select.f64 %big, 0.0:f64, %n
+  %ni0: i64 = fptosi.i64 %n0
+  %mi: i64 = fptosi.i64 %m
+  %ni: i64 = add.i64 %ni0, %mi
   %nq: i64 = add.i64 %ni, %q0
   %q1: i64 = and.i64 %nq, 1:i64
   %q2: i64 = and.i64 %nq, 2:i64
@@ -649,7 +673,8 @@ entry:
   %v: f64 = select.f64 %odd, %c, %s
   %vn: f64 = mul.f64 %v, -1.0:f64
   %res: f64 = select.f64 %neg, %vn, %v
-  ret %res
+  %res2: f64 = select.f64 %big, nan:f64, %res
+  ret %res2
 }
 
 fn sin_f64(%x: f64) -> f64
@@ -868,9 +893,13 @@ entry:
   %in: f64 = add.f64 %sa, %bl
   %a3: f64 = add.f64 %bh, %in
   %r: f64 = call math64_copysign(%a3, %y)
-  %nan: bool = ne.f64 %q, %q
+  %nx: bool = ne.f64 %x, %x
+  %ny: bool = ne.f64 %y, %y
+  %nxy: bool = or.bool %nx, %ny
+  %ii: bool = ne.f64 %q, %q
   %nz: bool = ne.f64 %mx, 0.0:f64
-  %isn: bool = and.bool %nan, %nz
+  %iin: bool = and.bool %ii, %nz
+  %isn: bool = or.bool %nxy, %iin
   %r2: f64 = select.f64 %isn, nan:f64, %r
   ret %r2
 }

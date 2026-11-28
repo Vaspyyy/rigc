@@ -88,13 +88,32 @@ r9:
   ret %x9
 c10:
   %e10: bool = eq.i64 %id, 10:i64
-  br %e10, r10, r11
+  br %e10, r10, c11
 r10:
   %x10: f64 = call lerp(%u, -1.0:f64, 1.0:f64)
   ret %x10
+c11:
+  %e11: bool = eq.i64 %id, 11:i64
+  br %e11, r11, c12
 r11:
   %x11: f64 = call lerp(%u, -10.0:f64, 10.0:f64)
   ret %x11
+c12:
+  %e12: bool = le.i64 %id, 13:i64
+  br %e12, r12, r14
+r12:
+  %l12: f64 = call lerp(%u, 20.72326583694641:f64, 42.83307566935606:f64)
+  %m12: f64 = call exp_f64(%l12)
+  %sg: i64 = and.i64 %i, 1:i64
+  %odd: bool = ne.i64 %sg, 0:i64
+  %n12: f64 = mul.f64 %m12, -1.0:f64
+  %x12: f64 = select.f64 %odd, %n12, %m12
+  ret %x12
+r14:
+  %ia: i64 = add.i64 %i, 1:i64
+  %fi: f64 = sitofp.f64 %ia
+  %x14: f64 = mul.f64 %fi, 1.5707963267948966:f64
+  ret %x14
 }
 
 fn m64(%id: i64, %x: f64, %y: f64) -> f64 {
@@ -104,7 +123,11 @@ entry:
 s0:
   %is0: bool = eq.i64 %k, 0:i64
   %is2: bool = eq.i64 %k, 2:i64
-  %sn: bool = or.bool %is0, %is2
+  %is12: bool = eq.i64 %k, 12:i64
+  %is14: bool = eq.i64 %k, 14:i64
+  %sn0: bool = or.bool %is0, %is2
+  %sn1: bool = or.bool %is12, %is14
+  %sn: bool = or.bool %sn0, %sn1
   br %sn, dsin, s1
 dsin:
   %r0: f64 = call sin_f64(%x)
@@ -112,7 +135,11 @@ dsin:
 s1:
   %is1: bool = eq.i64 %k, 1:i64
   %is3: bool = eq.i64 %k, 3:i64
-  %cs: bool = or.bool %is1, %is3
+  %is13: bool = eq.i64 %k, 13:i64
+  %is15: bool = eq.i64 %k, 15:i64
+  %cs0: bool = or.bool %is1, %is3
+  %cs1: bool = or.bool %is13, %is15
+  %cs: bool = or.bool %cs0, %cs1
   br %cs, dcos, s4
 dcos:
   %r1: f64 = call cos_f64(%x)
@@ -172,7 +199,7 @@ entry:
   %w: ptr = call w_new(1:i64, 1048576:i64)
   br outer(0:i64)
 outer(%id: i64):
-  %more: bool = lt.i64 %id, 12:i64
+  %more: bool = lt.i64 %id, 16:i64
   br %more, inner(%id, 0:i64), specials
 inner(%k: i64, %i: i64):
   %x: f64 = call sweep_x(%k, %i)
@@ -191,6 +218,9 @@ specials:
   call special(%w, 0:i64, nan:f64, 0.0:f64)
   call special(%w, 0:i64, 1.0e-300:f64, 0.0:f64)
   call special(%w, 0:i64, 3.141592653589793:f64, 0.0:f64)
+  call special(%w, 0:i64, 1.0e20:f64, 0.0:f64)
+  call special(%w, 0:i64, -1.0e300:f64, 0.0:f64)
+  call special(%w, 1:i64, 1.0e20:f64, 0.0:f64)
   call special(%w, 1:i64, 0.0:f64, 0.0:f64)
   call special(%w, 1:i64, -inf:f64, 0.0:f64)
   call special(%w, 1:i64, 1.5707963267948966:f64, 0.0:f64)
@@ -242,6 +272,10 @@ specials:
   call special(%w, 11:i64, inf:f64, inf:f64)
   call special(%w, 11:i64, nan:f64, 1.0:f64)
   call special(%w, 11:i64, 1.0:f64, nan:f64)
+  call special(%w, 11:i64, 0.0:f64, nan:f64)
+  call special(%w, 11:i64, -0.0:f64, nan:f64)
+  call special(%w, 11:i64, nan:f64, 0.0:f64)
+  call special(%w, 11:i64, nan:f64, nan:f64)
   call special(%w, 11:i64, 1.0e-300:f64, 1.0e300:f64)
   call special(%w, 11:i64, 1.0e300:f64, -1.0e-300:f64)
   %f: i64 = call w_flush(%w)
