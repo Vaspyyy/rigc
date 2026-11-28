@@ -2503,7 +2503,7 @@ static void slot_totals(int dfd, const char *se, int machine, SlotTot *t) {
     t->ctot = strtol(se, &end, 10);
     if (*end || errno || t->ctot <= 0 || t->ctot > SLOT_MAX_CTX) slot_fail("bad_slots", "");
   } else {
-    t->ctot = 8, t->vtot = 6144;
+    t->ctot = 6, t->vtot = 6144;
     slot_config(dfd, &t->ctot, &t->vtot, &t->maxc, &t->limit, &t->ttl);
     if (t->ctot <= 0 || t->ctot > SLOT_MAX_CTX || t->vtot < 0 || t->vtot > SLOT_MAX_MB || t->maxc < 0 || t->limit < -1 || t->ttl < 0) slot_fail("bad_config", "");
   }

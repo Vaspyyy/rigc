@@ -444,10 +444,10 @@ closed 0" ] && [ ! -e "$D" ] && ok gpu:slots:unset_untouched || bad gpu:slots:un
     t0=$(date +%s); o=$(RIGVK_GPU_SLOTS=2 RIGVK_GPU_SLOT_CTX=3 RIGVK_GPU_SLOT_DIR="$D" timeout 60 "$SH" $RV 0 0 0 2>"$T/sl.err"); t1=$(date +%s)
     [ "$o" = "open st=-3" ] && [ $((t1 - t0)) -lt 5 ] && [ "$(cat "$T/sl.err")" = '{"err":"rigvk_slot","reason":"too_big","ctx":3,"vram_mb":0,"ctx_total":2,"vram_total_mb":0}' ] && ok gpu:slots:too_big_ctx || bad gpu:slots:too_big_ctx "$o $(cat "$T/sl.err")"
     o=$(RIGVK_GPU_SLOTS=machine RIGVK_GPU_SLOT_VRAM_TOTAL_MB=500 RIGVK_GPU_SLOT_DIR="$D" timeout 60 "$SH" $RV 0 629145600 0 2>"$T/sl.err")
-    [ "$o" = "open st=-3" ] && [ "$(cat "$T/sl.err")" = '{"err":"rigvk_slot","reason":"too_big","ctx":1,"vram_mb":600,"ctx_total":8,"vram_total_mb":500}' ] && ok gpu:slots:too_big_vram_from_request || bad gpu:slots:too_big_vram_from_request "$o $(cat "$T/sl.err")"
+    [ "$o" = "open st=-3" ] && [ "$(cat "$T/sl.err")" = '{"err":"rigvk_slot","reason":"too_big","ctx":1,"vram_mb":600,"ctx_total":6,"vram_total_mb":500}' ] && ok gpu:slots:too_big_vram_from_request || bad gpu:slots:too_big_vram_from_request "$o $(cat "$T/sl.err")"
     D=$T/slots_machine; rm -rf "$D"
-    o=$(RIGVK_GPU_SLOTS=machine RIGVK_GPU_SLOT_CTX=9 RIGVK_GPU_SLOT_DIR="$D" timeout 60 "$SH" $RV 0 0 0 2>"$T/sl.err")
-    [ "$o" = "open st=-3" ] && [ "$(cat "$T/sl.err")" = '{"err":"rigvk_slot","reason":"too_big","ctx":9,"vram_mb":0,"ctx_total":8,"vram_total_mb":6144}' ] && ok gpu:slots:machine_defaults || bad gpu:slots:machine_defaults "$o $(cat "$T/sl.err")"
+    o=$(RIGVK_GPU_SLOTS=machine RIGVK_GPU_SLOT_CTX=7 RIGVK_GPU_SLOT_DIR="$D" timeout 60 "$SH" $RV 0 0 0 2>"$T/sl.err")
+    [ "$o" = "open st=-3" ] && [ "$(cat "$T/sl.err")" = '{"err":"rigvk_slot","reason":"too_big","ctx":7,"vram_mb":0,"ctx_total":6,"vram_total_mb":6144}' ] && ok gpu:slots:machine_defaults || bad gpu:slots:machine_defaults "$o $(cat "$T/sl.err")"
     printf '\r\n ctx = 3\r\n\r\nvram_mb=1000 \r\n  # comment\r\n\r\n' > "$D/config"
     o=$(RIGVK_GPU_SLOTS=machine RIGVK_GPU_SLOT_CTX=4 RIGVK_GPU_SLOT_DIR="$D" timeout 60 "$SH" $RV 0 0 0 2>"$T/sl.err")
     [ "$o" = "open st=-3" ] && [ "$(cat "$T/sl.err")" = '{"err":"rigvk_slot","reason":"too_big","ctx":4,"vram_mb":0,"ctx_total":3,"vram_total_mb":1000}' ] && ok gpu:slots:machine_config_file || bad gpu:slots:machine_config_file "$o $(cat "$T/sl.err")"
@@ -482,8 +482,8 @@ closed 0" ] && ok gpu:slots:machine_env_overrides_config || bad gpu:slots:machin
     D=$T/slots_vram; rm -rf "$D"; vp=""
     for i in 1 2 3 4; do RIGVK_GPU_SLOTS=machine RIGVK_GPU_SLOT_VRAM_MB=1536 RIGVK_GPU_SLOT_DIR="$D" "$SH" $RV 8000 0 0 > "$T/sl.v$i" 2>&1 & vp="$vp $!"; slot_wait_open "$T/sl.v$i"; done
     o=$(RIGVK_GPU_SLOTS=machine RIGVK_GPU_SLOT_VRAM_MB=1536 RIGVK_GPU_SLOT_WAIT_MS=500 RIGVK_GPU_SLOT_DIR="$D" timeout 60 "$SH" $RV 0 0 0 2>"$T/sl.err"); wait $vp
-    [ "$(cat "$T/sl.v1" "$T/sl.v2" "$T/sl.v3" "$T/sl.v4" | grep -c 'open st=0')" = 4 ] && [ "$o" = "open st=-3" ] && grep -qxE '\{"err":"rigvk_slot","reason":"timeout",'"$TL"',"blocked":"vram","ctx":1,"vram_mb":1536,"ctx_used":4,"ctx_total":8,"vram_used_mb":6144,"vram_total_mb":6144\}' "$T/sl.err" && ok gpu:slots:fifth_big_session_waits_on_vram || bad gpu:slots:fifth_big_session_waits_on_vram "$o $(cat "$T/sl.err")"
-    D=$T/slots_wrap; rm -rf "$D" "$T/sl.up"
+    [ "$(cat "$T/sl.v1" "$T/sl.v2" "$T/sl.v3" "$T/sl.v4" | grep -c 'open st=0')" = 4 ] && [ "$o" = "open st=-3" ] && grep -qxE '\{"err":"rigvk_slot","reason":"timeout",'"$TL"',"blocked":"vram","ctx":1,"vram_mb":1536,"ctx_used":4,"ctx_total":6,"vram_used_mb":6144,"vram_total_mb":6144\}' "$T/sl.err" && ok gpu:slots:fifth_big_session_waits_on_vram || bad gpu:slots:fifth_big_session_waits_on_vram "$o $(cat "$T/sl.err")"
+    D=$T/slots_wrap; rm -rf "$D" "$T/sl.up"; mkdir -p "$D"; printf 'ctx=8\n' > "$D/config"
     rm -f "$T/sl.term"
     RIGVK_GPU_SLOTS=machine RIGVK_GPU_SLOT_DIR="$D" $RV --slot --ctx 7 --vram-mb 256 -- sh -c 'trap "echo got > \"\$2\"; exit 3" TERM; : > "$1"; sleep 300 & wait' sh "$T/sl.up" "$T/sl.term" & wpid=$!
     slot_wait_file "$T/sl.up"
@@ -519,7 +519,7 @@ open st=-3
 h-' ] && [ "$o2" = '{"err":"rigvk_slot","reason":"reservation_exceeded","reserved_ctx":1,"reserved_vram_mb":100,"used_ctx":0,"used_vram_mb":0,"ctx":1,"vram_mb":200}
 open st=-3' ] && [ "$o3" = '{"err":"rigvk_slot","reason":"reservation_gone"}
 open st=-3' ] && ok gpu:slots:reservation_draws_and_never_waits || bad gpu:slots:reservation_draws_and_never_waits "$(cat "$T/sl.r1" "$T/sl.r2") / $o / $o2 / $o3"
-    D=$T/slots_nest; rm -rf "$D"
+    D=$T/slots_nest; rm -rf "$D"; mkdir -p "$D"; printf 'ctx=8\n' > "$D/config"
     o=$(RIGVK_GPU_SLOTS=machine RIGVK_GPU_SLOT_DIR="$D" $RV --slot --ctx 8 -- sh -c '
       RV=$1
       $RV --slot --ctx 7 -- sh -c "$RV --slot --ctx 7 -- sh -c \"echo inner_ok; sleep 4\" & sleep 1; $RV --slot --ctx 1 -- true; echo inner_extra=\$?; wait" &
