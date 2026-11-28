@@ -1,13 +1,86 @@
 import "std/mem.rig"
 
+const GPU_REQ: i64 = 0:i64
+const GPU_DONE: i64 = 8:i64
+const GPU_CMD: i64 = 16:i64
+const GPU_STATUS: i64 = 24:i64
+const GPU_SPV_OFF: i64 = 32:i64
+const GPU_GX: i64 = 40:i64
+const GPU_GY: i64 = 48:i64
+const GPU_GZ: i64 = 56:i64
+const GPU_DEV_BASE: i64 = 64:i64
+const GPU_HEAP_OFF: i64 = 72:i64
+const GPU_READY: i64 = 80:i64
+const GPU_MODE: i64 = 88:i64
+const GPU_FORCE_COPY: i64 = 96:i64
+const GPU_VRAM_SIZE: i64 = 104:i64
+const GPU_VRAM: i64 = 112:i64
+const GPU_COUNT: i64 = 120:i64
+const GPU_PC: i64 = 128:i64
+const GPU_PC_BYTES: i64 = 128:i64
+const GPU_NAME: i64 = add.i64 $GPU_PC, $GPU_PC_BYTES
+const GPU_NAME_MAX: i64 = 255:i64
+const GPU_PID: i64 = 512:i64
+const GPU_FD: i64 = 520:i64
+const GPU_MAP_SIZE: i64 = 528:i64
+const GPU_PARENT: i64 = 536:i64
+const GPU_NS: i64 = 544:i64
+const GPU_FAULT: i64 = 552:i64
+const GPU_TEX_BYTES: i64 = 560:i64
+const GPU_ATOMIC_ADD: i64 = 568:i64
+const GPU_LIMIT: i64 = 576:i64
+const GPU_TEXTURES: i64 = 584:i64
+const GPU_ARGV: i64 = 600:i64
+const GPU_ARGV1: i64 = add.i64 $GPU_ARGV, 8:i64
+const GPU_TS_SEC: i64 = 704:i64
+const GPU_TS_NSEC: i64 = add.i64 $GPU_TS_SEC, 8:i64
+const GPU_TEX_ID: i64 = 736:i64
+const GPU_TEX_W: i64 = add.i64 $GPU_TEX_ID, 8:i64
+const GPU_TEX_H: i64 = add.i64 $GPU_TEX_W, 8:i64
+const GPU_TEX_D: i64 = add.i64 $GPU_TEX_H, 8:i64
+const GPU_TEX_OPTIONS: i64 = add.i64 $GPU_TEX_D, 8:i64
+const GPU_SPV_AREA: i64 = 4096:i64
+const GPU_SPV_BYTES: i64 = 1048576:i64
+const GPU_RECORDS: i64 = add.i64 $GPU_SPV_AREA, $GPU_SPV_BYTES
+const GPU_REC_BYTES: i64 = 512:i64
+const GPU_SMALL_RECORDS: i64 = 512:i64
+const GPU_MAX_RECORDS: i64 = 2048:i64
+const GPU_LIST_BROKEN: i64 = add.i64 $GPU_MAX_RECORDS, 1:i64
+const GPU_REC_AREA: i64 = mul.i64 $GPU_MAX_RECORDS, $GPU_REC_BYTES
+const GPU_HEAP: i64 = add.i64 $GPU_RECORDS, $GPU_REC_AREA
+const GPU_HEAP_PAD: i64 = add.i64 $GPU_HEAP, 4095:i64
+const GPU_HEAP_MAX: i64 = sub.i64 9223372036854775807:i64, $GPU_HEAP_PAD
+const GPU_REC_A: i64 = 8:i64
+const GPU_REC_B: i64 = 16:i64
+const GPU_REC_C: i64 = 24:i64
+const GPU_REC_PC: i64 = 32:i64
+const GPU_REC_NAME: i64 = add.i64 $GPU_REC_PC, $GPU_PC_BYTES
+const GPU_REC_NS: i64 = 416:i64
+const GPU_RECORD_NS0: i64 = add.i64 $GPU_RECORDS, $GPU_REC_NS
+const GPU_CLEAR_BYTES: i64 = 16:i64
+const GPU_CMD_DISPATCH: i64 = 1:i64
+const GPU_CMD_QUIT: i64 = 2:i64
+const GPU_CMD_SUBMIT: i64 = 3:i64
+const GPU_CMD_PREPARE: i64 = 4:i64
+const GPU_CMD_TEX_CREATE: i64 = 5:i64
+const GPU_CMD_TEX_DESTROY: i64 = 6:i64
+const GPU_STEP_DISPATCH: i64 = 1:i64
+const GPU_STEP_COPY: i64 = 2:i64
+const GPU_STEP_FILL: i64 = 3:i64
+const GPU_STEP_TEX_UPLOAD: i64 = 4:i64
+const GPU_STEP_TEX_DOWNLOAD: i64 = 5:i64
+const GPU_STEP_TEX_CLEAR: i64 = 6:i64
+const GPU_STEP_TEX_MIPS: i64 = 7:i64
+const GPU_STEP_TEX_COPY: i64 = 8:i64
+
 fn gpu_wait_word(%g: ptr, %off: i64, %want: i64) -> i64 {
 entry:
   %p: ptr = ptradd.ptr %g, %off
-  %ts: ptr = ptradd.ptr %g, 704:i64
+  %ts: ptr = ptradd.ptr %g, $GPU_TS_SEC
   store.i64 %ts, 1:i64
-  %tn: ptr = ptradd.ptr %g, 712:i64
+  %tn: ptr = ptradd.ptr %g, $GPU_TS_NSEC
   store.i64 %tn, 0:i64
-  %pidp: ptr = ptradd.ptr %g, 512:i64
+  %pidp: ptr = ptradd.ptr %g, $GPU_PID
   %pid: i64 = load.i64 %pidp
   br loop
 loop:
@@ -48,7 +121,7 @@ fn gpu_open_checked(%helper: ptr, %heap: i64, %vram: i64, %force_copy: i64, %out
 entry:
   store.ptr %out, 0:ptr
   %zero: bool = le.i64 %heap, 0:i64
-  %big: bool = gt.i64 %heap, 9223372036852670464:i64
+  %big: bool = gt.i64 %heap, $GPU_HEAP_MAX
   %neg: bool = lt.i64 %vram, 0:i64
   %bad1: bool = or.bool %zero, %big
   %badargs: bool = or.bool %bad1, %neg
@@ -61,7 +134,7 @@ create:
 sized:
   %h1: i64 = add.i64 %heap, 4095:i64
   %h2: i64 = and.i64 %h1, -4096:i64
-  %total: i64 = add.i64 %h2, 2101248:i64
+  %total: i64 = add.i64 %h2, $GPU_HEAP
   %tr: i64 = syscall 77:i64, %fd, %total
   %trbad: bool = lt.i64 %tr, 0:i64
   br %trbad, closefd(-1:i64), map
@@ -71,25 +144,25 @@ map:
   br %badm, closefd(-1:i64), mapped
 mapped:
   %g: ptr = inttoptr.ptr %m
-  %cap: ptr = ptradd.ptr %g, 576:i64
-  store.i64 %cap, 512:i64
-  %spvp: ptr = ptradd.ptr %g, 32:i64
-  store.i64 %spvp, 4096:i64
-  %hop: ptr = ptradd.ptr %g, 72:i64
-  store.i64 %hop, 2101248:i64
-  %fcp: ptr = ptradd.ptr %g, 96:i64
+  %cap: ptr = ptradd.ptr %g, $GPU_LIMIT
+  store.i64 %cap, $GPU_SMALL_RECORDS
+  %spvp: ptr = ptradd.ptr %g, $GPU_SPV_OFF
+  store.i64 %spvp, $GPU_SPV_AREA
+  %hop: ptr = ptradd.ptr %g, $GPU_HEAP_OFF
+  store.i64 %hop, $GPU_HEAP
+  %fcp: ptr = ptradd.ptr %g, $GPU_FORCE_COPY
   store.i64 %fcp, %force_copy
-  %fdp: ptr = ptradd.ptr %g, 520:i64
+  %fdp: ptr = ptradd.ptr %g, $GPU_FD
   store.i64 %fdp, %fd
-  %szp: ptr = ptradd.ptr %g, 528:i64
+  %szp: ptr = ptradd.ptr %g, $GPU_MAP_SIZE
   store.i64 %szp, %total
-  %argv: ptr = ptradd.ptr %g, 600:i64
+  %argv: ptr = ptradd.ptr %g, $GPU_ARGV
   store.ptr %argv, %helper
-  %argv1: ptr = ptradd.ptr %g, 608:i64
+  %argv1: ptr = ptradd.ptr %g, $GPU_ARGV1
   store.i64 %argv1, 0:i64
-  %vp: ptr = ptradd.ptr %g, 104:i64
+  %vp: ptr = ptradd.ptr %g, $GPU_VRAM_SIZE
   store.i64 %vp, %vram
-  %pp: ptr = ptradd.ptr %g, 536:i64
+  %pp: ptr = ptradd.ptr %g, $GPU_PARENT
   %self: i64 = syscall 39:i64
   store.i64 %pp, %self
   %pid: i64 = syscall 57:i64
@@ -101,12 +174,12 @@ child:
   %x: i64 = syscall 60:i64, 127:i64
   ret -1:i64
 parent:
-  %pidp: ptr = ptradd.ptr %g, 512:i64
+  %pidp: ptr = ptradd.ptr %g, $GPU_PID
   store.i64 %pidp, %pid
   %failed: bool = lt.i64 %pid, 0:i64
   br %failed, unmap(-1:i64), wait
 wait:
-  %rp: ptr = ptradd.ptr %g, 80:i64
+  %rp: ptr = ptradd.ptr %g, $GPU_READY
   %r: i64 = atomic_load.i64 %rp
   %ok: bool = eq.i64 %r, 1:i64
   br %ok, ready, notyet
@@ -114,9 +187,9 @@ notyet:
   %bad: bool = ne.i64 %r, 0:i64
   br %bad, reap, sleep
 sleep:
-  %ts: ptr = ptradd.ptr %g, 704:i64
+  %ts: ptr = ptradd.ptr %g, $GPU_TS_SEC
   store.i64 %ts, 1:i64
-  %tn: ptr = ptradd.ptr %g, 712:i64
+  %tn: ptr = ptradd.ptr %g, $GPU_TS_NSEC
   store.i64 %tn, 0:i64
   %w: i64 = syscall 202:i64, %rp, 0:i64, 0:i64, %ts
   %dead: i64 = syscall 61:i64, %pid, 0:i64, 1:i64, 0:i64
@@ -131,7 +204,7 @@ reap:
   %wchild: i64 = syscall 61:i64, %pid, 0:i64, 0:i64, 0:i64
   br failedopen
 failedopen:
-  %faultp: ptr = ptradd.ptr %g, 552:i64
+  %faultp: ptr = ptradd.ptr %g, $GPU_FAULT
   %fault: i64 = atomic_load.i64 %faultp
   %known: bool = ne.i64 %fault, 0:i64
   %reason: i64 = select.i64 %known, %fault, -2:i64
@@ -150,7 +223,7 @@ fn gpu_load(%g: ptr, %mod: ptr) -> i64 {
 entry:
   %n: i64 = load.i64 %mod
   %total: i64 = add.i64 %n, 8:i64
-  %big: bool = gt.i64 %total, 1048576:i64
+  %big: bool = gt.i64 %total, $GPU_SPV_BYTES
   br %big, toobig, copy(0:i64)
 copy(%i: i64):
   %more: bool = lt.i64 %i, %total
@@ -158,7 +231,7 @@ copy(%i: i64):
 step(%j: i64):
   %s: ptr = ptradd.ptr %mod, %j
   %v: i64 = load32.i64 %s
-  %do: i64 = add.i64 %j, 4096:i64
+  %do: i64 = add.i64 %j, $GPU_SPV_AREA
   %d: ptr = ptradd.ptr %g, %do
   store32.i64 %d, %v
   %j2: i64 = add.i64 %j, 4:i64
@@ -171,18 +244,18 @@ toobig:
 
 fn gpu_heap(%g: ptr) -> ptr {
 entry:
-  %h: ptr = ptradd.ptr %g, 2101248:i64
+  %h: ptr = ptradd.ptr %g, $GPU_HEAP
   ret %h
 }
 
 fn gpu_addr(%g: ptr, %p: ptr) -> ptr {
 entry:
-  %bp: ptr = ptradd.ptr %g, 64:i64
+  %bp: ptr = ptradd.ptr %g, $GPU_DEV_BASE
   %base: i64 = load.i64 %bp
   %pi: i64 = ptrtoint.i64 %p
   %gi: i64 = ptrtoint.i64 %g
   %off: i64 = sub.i64 %pi, %gi
-  %off2: i64 = sub.i64 %off, 2101248:i64
+  %off2: i64 = sub.i64 %off, $GPU_HEAP
   %a: i64 = add.i64 %base, %off2
   %ap: ptr = inttoptr.ptr %a
   ret %ap
@@ -190,32 +263,32 @@ entry:
 
 fn gpu_pc(%g: ptr) -> ptr {
 entry:
-  %p: ptr = ptradd.ptr %g, 128:i64
+  %p: ptr = ptradd.ptr %g, $GPU_PC
   ret %p
 }
 
 fn gpu_mode(%g: ptr) -> i64 {
 entry:
-  %p: ptr = ptradd.ptr %g, 88:i64
+  %p: ptr = ptradd.ptr %g, $GPU_MODE
   %m: i64 = load.i64 %p
   ret %m
 }
 
 fn gpu_request(%g: ptr, %cmd: i64) -> i64 {
 entry:
-  %faultp: ptr = ptradd.ptr %g, 552:i64
+  %faultp: ptr = ptradd.ptr %g, $GPU_FAULT
   %prior: i64 = atomic_load.i64 %faultp
   %failed: bool = ne.i64 %prior, 0:i64
   br %failed, fault, send
 fault:
   ret %prior
 send:
-  %cp: ptr = ptradd.ptr %g, 16:i64
+  %cp: ptr = ptradd.ptr %g, $GPU_CMD
   store.i64 %cp, %cmd
   %old: i64 = atomic_add.i64 %g, 1:i64
   %seq: i64 = add.i64 %old, 1:i64
   %wk: i64 = syscall 202:i64, %g, 1:i64, 1:i64
-  %got: i64 = call gpu_wait_word(%g, 8:i64, %seq)
+  %got: i64 = call gpu_wait_word(%g, $GPU_DONE, %seq)
   %dead: bool = eq.i64 %got, -2:i64
   br %dead, died, ok
 died:
@@ -224,34 +297,34 @@ died:
   %reason: i64 = select.i64 %known, %f, -2:i64
   ret %reason
 ok:
-  %sp: ptr = ptradd.ptr %g, 24:i64
+  %sp: ptr = ptradd.ptr %g, $GPU_STATUS
   %st: i64 = load.i64 %sp
   ret %st
 }
 
 fn gpu_dispatch(%g: ptr, %entry: ptr, %gx: i64, %gy: i64, %gz: i64) -> i64 {
 entry:
-  %name: ptr = ptradd.ptr %g, 256:i64
+  %name: ptr = ptradd.ptr %g, $GPU_NAME
   call gpu_name(%name, %entry)
-  %xp: ptr = ptradd.ptr %g, 40:i64
+  %xp: ptr = ptradd.ptr %g, $GPU_GX
   store.i64 %xp, %gx
-  %yp: ptr = ptradd.ptr %g, 48:i64
+  %yp: ptr = ptradd.ptr %g, $GPU_GY
   store.i64 %yp, %gy
-  %zp: ptr = ptradd.ptr %g, 56:i64
+  %zp: ptr = ptradd.ptr %g, $GPU_GZ
   store.i64 %zp, %gz
-  %r: i64 = call gpu_request(%g, 1:i64)
+  %r: i64 = call gpu_request(%g, $GPU_CMD_DISPATCH)
   ret %r
 }
 
 fn gpu_close(%g: ptr) -> void {
 entry:
-  %r: i64 = call gpu_request(%g, 2:i64)
-  %pidp: ptr = ptradd.ptr %g, 512:i64
+  %r: i64 = call gpu_request(%g, $GPU_CMD_QUIT)
+  %pidp: ptr = ptradd.ptr %g, $GPU_PID
   %pid: i64 = load.i64 %pidp
   %w: i64 = syscall 61:i64, %pid, 0:i64, 0:i64, 0:i64
-  %fdp: ptr = ptradd.ptr %g, 520:i64
+  %fdp: ptr = ptradd.ptr %g, $GPU_FD
   %fd: i64 = load.i64 %fdp
-  %szp: ptr = ptradd.ptr %g, 528:i64
+  %szp: ptr = ptradd.ptr %g, $GPU_MAP_SIZE
   %sz: i64 = load.i64 %szp
   %u: i64 = syscall 11:i64, %g, %sz
   %c: i64 = syscall 3:i64, %fd
@@ -268,88 +341,88 @@ copy(%i: i64):
   store8.i64 %d, %c
   %end: bool = eq.i64 %c, 0:i64
   %j: i64 = add.i64 %i, 1:i64
-  %full: bool = eq.i64 %j, 255:i64
+  %full: bool = eq.i64 %j, $GPU_NAME_MAX
   %stop: bool = or.bool %full, %end
   br %stop, done, copy(%j)
 done:
-  %last: ptr = ptradd.ptr %dst, 255:i64
+  %last: ptr = ptradd.ptr %dst, $GPU_NAME_MAX
   store8.i64 %last, 0:i64
   ret
 }
 
 fn gpu_prepare(%g: ptr, %entry: ptr) -> i64 {
 entry:
-  %name: ptr = ptradd.ptr %g, 256:i64
+  %name: ptr = ptradd.ptr %g, $GPU_NAME
   call gpu_name(%name, %entry)
-  %r: i64 = call gpu_request(%g, 4:i64)
+  %r: i64 = call gpu_request(%g, $GPU_CMD_PREPARE)
   ret %r
 }
 
 fn gpu_vram(%g: ptr) -> ptr {
 entry:
-  %p: ptr = ptradd.ptr %g, 112:i64
+  %p: ptr = ptradd.ptr %g, $GPU_VRAM
   %v: ptr = load.ptr %p
   ret %v
 }
 
 fn gpu_begin(%g: ptr) -> void {
 entry:
-  %cap: ptr = ptradd.ptr %g, 576:i64
-  store.i64 %cap, 512:i64
-  %p: ptr = ptradd.ptr %g, 120:i64
+  %cap: ptr = ptradd.ptr %g, $GPU_LIMIT
+  store.i64 %cap, $GPU_SMALL_RECORDS
+  %p: ptr = ptradd.ptr %g, $GPU_COUNT
   store.i64 %p, 0:i64
   ret
 }
 
 fn gpu_begin_large(%g: ptr) -> void {
 entry:
-  %cap: ptr = ptradd.ptr %g, 576:i64
-  store.i64 %cap, 2048:i64
-  %p: ptr = ptradd.ptr %g, 120:i64
+  %cap: ptr = ptradd.ptr %g, $GPU_LIMIT
+  store.i64 %cap, $GPU_MAX_RECORDS
+  %p: ptr = ptradd.ptr %g, $GPU_COUNT
   store.i64 %p, 0:i64
   ret
 }
 
 fn gpu_step(%g: ptr, %kind: i64, %a: i64, %b: i64, %c: i64) -> ptr {
 entry:
-  %p: ptr = ptradd.ptr %g, 120:i64
+  %p: ptr = ptradd.ptr %g, $GPU_COUNT
   %n: i64 = load.i64 %p
-  %cp: ptr = ptradd.ptr %g, 576:i64
+  %cp: ptr = ptradd.ptr %g, $GPU_LIMIT
   %limit: i64 = load.i64 %cp
   %full: bool = ge.i64 %n, %limit
   br %full, fail, append
 fail:
-  store.i64 %p, 2049:i64
+  store.i64 %p, $GPU_LIST_BROKEN
   ret 0:ptr
 append:
   %j: i64 = add.i64 %n, 1:i64
   store.i64 %p, %j
-  %o: i64 = mul.i64 %n, 512:i64
-  %base: ptr = ptradd.ptr %g, 1052672:i64
+  %o: i64 = mul.i64 %n, $GPU_REC_BYTES
+  %base: ptr = ptradd.ptr %g, $GPU_RECORDS
   %s: ptr = ptradd.ptr %base, %o
   store.i64 %s, %kind
-  %pa: ptr = ptradd.ptr %s, 8:i64
+  %pa: ptr = ptradd.ptr %s, $GPU_REC_A
   store.i64 %pa, %a
-  %pb: ptr = ptradd.ptr %s, 16:i64
+  %pb: ptr = ptradd.ptr %s, $GPU_REC_B
   store.i64 %pb, %b
-  %pc: ptr = ptradd.ptr %s, 24:i64
+  %pc: ptr = ptradd.ptr %s, $GPU_REC_C
   store.i64 %pc, %c
   ret %s
 }
 
 fn gpu_add_dispatch(%g: ptr, %entry: ptr, %gx: i64, %gy: i64, %gz: i64) -> i64 {
 entry:
-  %s: ptr = call gpu_step(%g, 1:i64, %gx, %gy, %gz)
+  %s: ptr = call gpu_step(%g, $GPU_STEP_DISPATCH, %gx, %gy, %gz)
   %full: bool = eq.ptr %s, 0:ptr
   br %full, fail, snapshot
 fail:
   ret -1:i64
 snapshot:
-  %name: ptr = ptradd.ptr %s, 160:i64
+  %name: ptr = ptradd.ptr %s, $GPU_REC_NAME
   call gpu_name(%name, %entry)
   %pc: ptr = call gpu_pc(%g)
-  %dst: ptr = ptradd.ptr %s, 32:i64
-  call mem_copy(%dst, %pc, 128:i64)
+  %dst: ptr = ptradd.ptr %s, $GPU_REC_PC
+  call mem_copy(%dst, %pc, $GPU_PC_BYTES)
   ret 0:i64
 }
 
@@ -357,7 +430,7 @@ fn gpu_add_copy(%g: ptr, %dst: ptr, %src: ptr, %bytes: i64) -> i64 {
 entry:
   %a: i64 = ptrtoint.i64 %dst
   %b: i64 = ptrtoint.i64 %src
-  %s: ptr = call gpu_step(%g, 2:i64, %a, %b, %bytes)
+  %s: ptr = call gpu_step(%g, $GPU_STEP_COPY, %a, %b, %bytes)
   %full: bool = eq.ptr %s, 0:ptr
   %r: i64 = select.i64 %full, -1:i64, 0:i64
   ret %r
@@ -366,7 +439,7 @@ entry:
 fn gpu_add_fill(%g: ptr, %dst: ptr, %pattern: i64, %bytes: i64) -> i64 {
 entry:
   %a: i64 = ptrtoint.i64 %dst
-  %s: ptr = call gpu_step(%g, 3:i64, %a, %pattern, %bytes)
+  %s: ptr = call gpu_step(%g, $GPU_STEP_FILL, %a, %pattern, %bytes)
   %full: bool = eq.ptr %s, 0:ptr
   %r: i64 = select.i64 %full, -1:i64, 0:i64
   ret %r
@@ -374,32 +447,32 @@ entry:
 
 fn gpu_submit(%g: ptr) -> i64 {
 entry:
-  %r: i64 = call gpu_request(%g, 3:i64)
+  %r: i64 = call gpu_request(%g, $GPU_CMD_SUBMIT)
   ret %r
 }
 
 fn gpu_time_ns(%g: ptr) -> i64 {
 entry:
-  %p: ptr = ptradd.ptr %g, 544:i64
+  %p: ptr = ptradd.ptr %g, $GPU_NS
   %ns: i64 = load.i64 %p
   ret %ns
 }
 
 fn gpu_step_ns(%g: ptr, %index: i64) -> i64 {
 entry:
-  %p: ptr = ptradd.ptr %g, 120:i64
+  %p: ptr = ptradd.ptr %g, $GPU_COUNT
   %n: i64 = load.i64 %p
   %neg: bool = lt.i64 %index, 0:i64
   %big: bool = ge.i64 %index, %n
-  %cap: bool = ge.i64 %index, 2048:i64
+  %cap: bool = ge.i64 %index, $GPU_MAX_RECORDS
   %outside: bool = or.bool %neg, %big
   %bad: bool = or.bool %outside, %cap
   br %bad, fail, read
 fail:
   ret -1:i64
 read:
-  %o: i64 = mul.i64 %index, 512:i64
-  %base: ptr = ptradd.ptr %g, 1053088:i64
+  %o: i64 = mul.i64 %index, $GPU_REC_BYTES
+  %base: ptr = ptradd.ptr %g, $GPU_RECORD_NS0
   %q: ptr = ptradd.ptr %base, %o
   %ns: i64 = load.i64 %q
   ret %ns
@@ -430,38 +503,38 @@ entry:
 
 fn gpu_tex_create(%g: ptr, %id: i64, %w: i64, %h: i64, %d: i64, %options: i64) -> i64 {
 entry:
-  %p0: ptr = ptradd.ptr %g, 736:i64
+  %p0: ptr = ptradd.ptr %g, $GPU_TEX_ID
   store.i64 %p0, %id
-  %p1: ptr = ptradd.ptr %g, 744:i64
+  %p1: ptr = ptradd.ptr %g, $GPU_TEX_W
   store.i64 %p1, %w
-  %p2: ptr = ptradd.ptr %g, 752:i64
+  %p2: ptr = ptradd.ptr %g, $GPU_TEX_H
   store.i64 %p2, %h
-  %p3: ptr = ptradd.ptr %g, 760:i64
+  %p3: ptr = ptradd.ptr %g, $GPU_TEX_D
   store.i64 %p3, %d
-  %p4: ptr = ptradd.ptr %g, 768:i64
+  %p4: ptr = ptradd.ptr %g, $GPU_TEX_OPTIONS
   store.i64 %p4, %options
-  %status: i64 = call gpu_request(%g, 5:i64)
+  %status: i64 = call gpu_request(%g, $GPU_CMD_TEX_CREATE)
   ret %status
 }
 
 fn gpu_tex_destroy(%g: ptr, %id: i64) -> i64 {
 entry:
-  %p0: ptr = ptradd.ptr %g, 736:i64
+  %p0: ptr = ptradd.ptr %g, $GPU_TEX_ID
   store.i64 %p0, %id
-  %status: i64 = call gpu_request(%g, 6:i64)
+  %status: i64 = call gpu_request(%g, $GPU_CMD_TEX_DESTROY)
   ret %status
 }
 
 fn gpu_float_atomic_add(%g: ptr) -> i64 {
 entry:
-  %p: ptr = ptradd.ptr %g, 568:i64
+  %p: ptr = ptradd.ptr %g, $GPU_ATOMIC_ADD
   %v: i64 = load.i64 %p
   ret %v
 }
 
 fn gpu_tex_bytes(%g: ptr) -> i64 {
 entry:
-  %p: ptr = ptradd.ptr %g, 560:i64
+  %p: ptr = ptradd.ptr %g, $GPU_TEX_BYTES
   %v: i64 = load.i64 %p
   ret %v
 }
@@ -469,7 +542,7 @@ entry:
 fn gpu_add_tex_upload(%g: ptr, %id: i64, %mip: i64, %src: ptr) -> i64 {
 entry:
   %address: i64 = ptrtoint.i64 %src
-  %s: ptr = call gpu_step(%g, 4:i64, %id, %mip, %address)
+  %s: ptr = call gpu_step(%g, $GPU_STEP_TEX_UPLOAD, %id, %mip, %address)
   %full: bool = eq.ptr %s, 0:ptr
   %r: i64 = select.i64 %full, -1:i64, 0:i64
   ret %r
@@ -478,7 +551,7 @@ entry:
 fn gpu_add_tex_download(%g: ptr, %id: i64, %mip: i64, %dst: ptr) -> i64 {
 entry:
   %address: i64 = ptrtoint.i64 %dst
-  %s: ptr = call gpu_step(%g, 5:i64, %id, %mip, %address)
+  %s: ptr = call gpu_step(%g, $GPU_STEP_TEX_DOWNLOAD, %id, %mip, %address)
   %full: bool = eq.ptr %s, 0:ptr
   %r: i64 = select.i64 %full, -1:i64, 0:i64
   ret %r
@@ -486,20 +559,20 @@ entry:
 
 fn gpu_add_tex_clear(%g: ptr, %id: i64, %mip: i64, %rgba: ptr) -> i64 {
 entry:
-  %s: ptr = call gpu_step(%g, 6:i64, %id, %mip, 0:i64)
+  %s: ptr = call gpu_step(%g, $GPU_STEP_TEX_CLEAR, %id, %mip, 0:i64)
   %full: bool = eq.ptr %s, 0:ptr
   br %full, fail, write
 fail:
   ret -1:i64
 write:
-  %pc: ptr = ptradd.ptr %s, 32:i64
-  call mem_copy(%pc, %rgba, 16:i64)
+  %pc: ptr = ptradd.ptr %s, $GPU_REC_PC
+  call mem_copy(%pc, %rgba, $GPU_CLEAR_BYTES)
   ret 0:i64
 }
 
 fn gpu_add_tex_mips(%g: ptr, %id: i64) -> i64 {
 entry:
-  %s: ptr = call gpu_step(%g, 7:i64, %id, 0:i64, 0:i64)
+  %s: ptr = call gpu_step(%g, $GPU_STEP_TEX_MIPS, %id, 0:i64, 0:i64)
   %full: bool = eq.ptr %s, 0:ptr
   %r: i64 = select.i64 %full, -1:i64, 0:i64
   ret %r
@@ -507,20 +580,20 @@ entry:
 
 fn gpu_add_tex_copy(%g: ptr, %id: i64, %mip: i64, %src: i64, %src_mip: i64) -> i64 {
 entry:
-  %s: ptr = call gpu_step(%g, 8:i64, %id, %mip, %src)
+  %s: ptr = call gpu_step(%g, $GPU_STEP_TEX_COPY, %id, %mip, %src)
   %full: bool = eq.ptr %s, 0:ptr
   br %full, fail, write
 fail:
   ret -1:i64
 write:
-  %pc: ptr = ptradd.ptr %s, 32:i64
+  %pc: ptr = ptradd.ptr %s, $GPU_REC_PC
   store.i64 %pc, %src_mip
   ret 0:i64
 }
 
 fn gpu_textures(%g: ptr) -> i64 {
 entry:
-  %p: ptr = ptradd.ptr %g, 584:i64
+  %p: ptr = ptradd.ptr %g, $GPU_TEXTURES
   %v: i64 = load.i64 %p
   ret %v
 }
