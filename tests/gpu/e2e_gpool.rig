@@ -10,14 +10,11 @@ const POOLB: i64 = 65536:i64
 const TABA: i64 = 81920:i64
 const TABB: i64 = 98304:i64
 const SNAP: i64 = 114688:i64
+const PRE3: i64 = 131072:i64
+const POST3: i64 = 147456:i64
 
-kernel fn act(%pool: ptr, %table: ptr, %n: i32, %pass: i32) -> void {
+fn want_of(%c: i32, %pass: i32) -> bool {
 entry:
-  %g: i64 = global_id 0:i64
-  %c: i32 = trunc.i32 %g
-  %o: i64 = shl.i64 %g, 2:i64
-  %tp: ptr = ptradd.ptr %table, %o
-  %cur: i32 = load.i32 %tp
   %h0: i32 = mul.i32 %c, -1640531535:i32
   %pm: i32 = mul.i32 %pass, -2048144789:i32
   %h1: i32 = xor.i32 %h0, %pm
@@ -27,7 +24,20 @@ entry:
   %hs2: i32 = shr.i32 %h3, 13:i32
   %h4: i32 = xor.i32 %h3, %hs2
   %wb: i32 = and.i32 %h4, 3:i32
-  %want: bool = ne.i32 %wb, 0:i32
+  %want0: bool = ne.i32 %wb, 0:i32
+  %p0: bool = gt.i32 %pass, 0:i32
+  %want: bool = and.bool %want0, %p0
+  ret %want
+}
+
+kernel fn act(%pool: ptr, %table: ptr, %n: i32, %pass: i32) -> void {
+entry:
+  %g: i64 = global_id 0:i64
+  %c: i32 = trunc.i32 %g
+  %o: i64 = shl.i64 %g, 2:i64
+  %tp: ptr = ptradd.ptr %table, %o
+  %cur: i32 = load.i32 %tp
+  %want: bool = call want_of(%c, %pass)
   %has: bool = ge.i32 %cur, 0:i32
   %nw: bool = xor.bool %want, 1:bool
   %fr: bool = and.bool %has, %nw
@@ -220,11 +230,27 @@ entry:
   call gpu_begin(%g)
   %r0: i64 = call add_act(%g, %ga, %gta, %pass)
   %r1: i64 = call gpool_add_commit(%g, %ga, $CAPA)
+  %third: bool = eq.i64 %pass, 3:i64
+  %pre: ptr = ptradd.ptr %heap, $PRE3
+  %post: ptr = ptradd.ptr %heap, $POST3
+  %gpre: ptr = call gpu_addr(%g, %pre)
+  %gpost: ptr = call gpu_addr(%g, %post)
+  %tbytes: i64 = shl.i64 $N, 2:i64
+  br %third, cpre, act2
+cpre:
+  %r5: i64 = call gpu_add_copy(%g, %gpre, %gtb, %tbytes)
+  br act2
+act2:
   %r2: i64 = call add_act(%g, %gb, %gtb, %pass)
   %first: bool = eq.i64 %pass, 1:i64
-  br %first, snap, rest
+  br %first, snap, s3
 snap:
   %r3: i64 = call gpu_add_copy(%g, %gsn, %gb, 24:i64)
+  br s3
+s3:
+  br %third, cpost, rest
+cpost:
+  %r6: i64 = call gpu_add_copy(%g, %gpost, %gtb, %tbytes)
   br rest
 rest:
   %r4: i64 = call gpool_add_commit(%g, %gb, $CAPB)
@@ -261,7 +287,20 @@ entry:
   %r2: i64 = cpu_dispatch gpool_commit_fix, %pc, 1:i64, 1:i64, 1:i64
   store.ptr %pc, %pb
   store.ptr %p1, %tb
+  %third: bool = eq.i64 %pass, 3:i64
+  %pre: ptr = ptradd.ptr %mem, $PRE3
+  %post: ptr = ptradd.ptr %mem, $POST3
+  br %third, cpre, act2
+cpre:
+  call copy_words(%pre, %tb, $N)
+  br act2
+act2:
   %r3: i64 = cpu_dispatch act, %pc, %gx, 1:i64, 1:i64
+  br %third, cpost, act3
+cpost:
+  call copy_words(%post, %tb, $N)
+  br act3
+act3:
   %first: bool = eq.i64 %pass, 1:i64
   br %first, snap, rest
 snap:
@@ -286,6 +325,117 @@ rest:
   %rd: i64 = or.i64 %ra, %rb
   %r: i64 = or.i64 %rd, %rc
   ret %r
+}
+
+fn copy_words(%dst: ptr, %src: ptr, %n: i64) -> void {
+entry:
+  br loop(0:i64)
+loop(%i: i64):
+  %m: bool = lt.i64 %i, %n
+  br %m, body(%i), done
+body(%i1: i64):
+  %o: i64 = shl.i64 %i1, 2:i64
+  %s: ptr = ptradd.ptr %src, %o
+  %d: ptr = ptradd.ptr %dst, %o
+  %v: i32 = load.i32 %s
+  store.i32 %d, %v
+  %i2: i64 = add.i64 %i1, 1:i64
+  br loop(%i2)
+done:
+  ret
+}
+
+fn count_want(%pass: i64, %prev: bool) -> i64 {
+entry:
+  %p: i32 = trunc.i32 %pass
+  %pm: i32 = sub.i32 %p, 1:i32
+  br loop(0:i64, 0:i64)
+loop(%i: i64, %k: i64):
+  %m: bool = lt.i64 %i, $N
+  br %m, body(%i, %k), done(%k)
+body(%i1: i64, %k1: i64):
+  %c: i32 = trunc.i32 %i1
+  %w: bool = call want_of(%c, %p)
+  %wp: bool = call want_of(%c, %pm)
+  %wp2: bool = and.bool %wp, %prev
+  %u: bool = or.bool %w, %wp2
+  %d: i64 = select.i64 %u, 1:i64, 0:i64
+  %k2: i64 = add.i64 %k1, %d
+  %i2: i64 = add.i64 %i1, 1:i64
+  br loop(%i2, %k2)
+done(%r: i64):
+  ret %r
+}
+
+fn high_a() -> i64 {
+entry:
+  br loop(1:i64, 0:i64)
+loop(%p: i64, %h: i64):
+  %m: bool = le.i64 %p, 8:i64
+  br %m, body(%p, %h), done(%h)
+body(%p1: i64, %h1: i64):
+  %u: i64 = call count_want(%p1, 1:bool)
+  %gt: bool = gt.i64 %u, %h1
+  %h2: i64 = select.i64 %gt, %u, %h1
+  %p2: i64 = add.i64 %p1, 1:i64
+  br loop(%p2, %h2)
+done(%r: i64):
+  ret %r
+}
+
+fn fresh_ok(%pre: ptr, %post: ptr, %cap: i64, %seen: ptr) -> bool {
+entry:
+  br clr(0:i64)
+clr(%i: i64):
+  %cm: bool = lt.i64 %i, %cap
+  br %cm, clr1(%i), mark(0:i64, 0:i64)
+clr1(%i1: i64):
+  %sp: ptr = ptradd.ptr %seen, %i1
+  store8.i64 %sp, 0:i64
+  %i2: i64 = add.i64 %i1, 1:i64
+  br clr(%i2)
+mark(%c: i64, %nf: i64):
+  %mm: bool = lt.i64 %c, $N
+  br %mm, mark1(%c, %nf), chk(0:i64, %nf, 0:i64)
+mark1(%c1: i64, %nf1: i64):
+  %o: i64 = shl.i64 %c1, 2:i64
+  %a: i64 = call ld(%pre, %o)
+  %b: i64 = call ld(%post, %o)
+  %wasl: bool = ge.i64 %a, 0:i64
+  %nowf: bool = eq.i64 %b, -1:i64
+  %fr: bool = and.bool %wasl, %nowf
+  %c2: i64 = add.i64 %c1, 1:i64
+  br %fr, mark2(%c2, %nf1, %a), mark(%c2, %nf1)
+mark2(%c3: i64, %nf2: i64, %a2: i64):
+  %sq: ptr = ptradd.ptr %seen, %a2
+  store8.i64 %sq, 1:i64
+  %nf3: i64 = add.i64 %nf2, 1:i64
+  br mark(%c3, %nf3)
+chk(%d: i64, %nfr: i64, %na: i64):
+  %dm: bool = lt.i64 %d, $N
+  br %dm, chk1(%d, %nfr, %na), fin(%nfr, %na)
+chk1(%d1: i64, %nfr1: i64, %na1: i64):
+  %o2: i64 = shl.i64 %d1, 2:i64
+  %x: i64 = call ld(%pre, %o2)
+  %y: i64 = call ld(%post, %o2)
+  %wasf: bool = eq.i64 %x, -1:i64
+  %nowl: bool = ge.i64 %y, 0:i64
+  %al: bool = and.bool %wasf, %nowl
+  %d2: i64 = add.i64 %d1, 1:i64
+  br %al, chk2(%d2, %nfr1, %na1, %y), chk(%d2, %nfr1, %na1)
+chk2(%d3: i64, %nfr2: i64, %na2: i64, %y2: i64):
+  %yq: ptr = ptradd.ptr %seen, %y2
+  %yv: i64 = load8.i64 %yq
+  %clean: bool = eq.i64 %yv, 0:i64
+  %na3: i64 = add.i64 %na2, 1:i64
+  br %clean, chk(%d3, %nfr2, %na3), no
+fin(%f: i64, %n: i64):
+  %f0: bool = gt.i64 %f, 0:i64
+  %n0: bool = gt.i64 %n, 0:i64
+  %ok: bool = and.bool %f0, %n0
+  ret %ok
+no:
+  ret 0:bool
 }
 
 fn fill_m1(%p: ptr, %n: i64) -> void {
@@ -418,9 +568,13 @@ cmpa2:
   %fa0: bool = eq.i64 %fa, 0:i64
   %aa: i64 = call ld(%pa, $GPOOL_ALLOC)
   %ah: i64 = call ld(%pa, $GPOOL_HIGH)
-  %aal: bool = gt.i64 %aa, 2048:i64
-  %ahl: bool = ge.i64 %ah, %aa
-  %aok: bool = and.bool %aal, %ahl
+  %wa8: i64 = call count_want(8:i64, 0:bool)
+  %ha: i64 = call high_a()
+  %aal: bool = eq.i64 %aa, %wa8
+  %ahl: bool = eq.i64 %ah, %ha
+  %big: bool = gt.i64 %aa, 2048:i64
+  %aok0: bool = and.bool %aal, %ahl
+  %aok: bool = and.bool %aok0, %big
   %s0: bool = and.bool %sl, %sh
   %s0b: bool = and.bool %s0, %aok
   %s1: bool = and.bool %s0b, %fa0
@@ -446,7 +600,46 @@ cmpb2:
   %t1: bool = and.bool %abf, %fbq
   %t2: bool = and.bool %t0, %t1
   %t3: bool = and.bool %t2, %fcq
-  br %t3, fin, e17
+  %hb: i64 = call ld(%gsn, $GPOOL_HIGH)
+  %hb5: bool = eq.i64 %hb, $CAPB
+  %w1: i64 = call count_want(1:i64, 0:bool)
+  %fx: i64 = sub.i64 %w1, $CAPB
+  %fbx: bool = eq.i64 %fb, %fx
+  %t4: bool = and.bool %hb5, %fbx
+  %t5: bool = and.bool %t3, %t4
+  br %t5, fresh, e17
+fresh:
+  %gpre: ptr = ptradd.ptr %heap, $PRE3
+  %gpost: ptr = ptradd.ptr %heap, $POST3
+  %cpre: ptr = ptradd.ptr %mem, $PRE3
+  %cpost: ptr = ptradd.ptr %mem, $POST3
+  %fg: bool = call fresh_ok(%gpre, %gpost, $CAPB, %seen)
+  %fc: bool = call fresh_ok(%cpre, %cpost, $CAPB, %seen)
+  %fgc: bool = and.bool %fg, %fc
+  br %fgc, sreset, e18
+sreset:
+  call gpu_begin(%g)
+  %sr0: i64 = call gpool_add_stats_reset(%g, %gb)
+  %sr1: i64 = call gpu_submit(%g)
+  store.ptr %pc, %cb
+  %sr2: i64 = cpu_dispatch gpool_stats_reset, %pc, 1:i64, 1:i64, 1:i64
+  %ga1: i64 = call ld(%pb, $GPOOL_ALLOC)
+  %gh1: i64 = call ld(%pb, $GPOOL_HIGH)
+  %gf1: i64 = call ld(%pb, $GPOOL_FAILED)
+  %ca1: i64 = call ld(%cb, $GPOOL_ALLOC)
+  %ch1: i64 = call ld(%cb, $GPOOL_HIGH)
+  %cf1: i64 = call ld(%cb, $GPOOL_FAILED)
+  %u0: bool = eq.i64 %gh1, %ga1
+  %u1: bool = eq.i64 %gf1, 0:i64
+  %u2: bool = eq.i64 %ch1, %ca1
+  %u3: bool = eq.i64 %cf1, 0:i64
+  %u4: i64 = or.i64 %sr1, %sr2
+  %u5: bool = eq.i64 %u4, 0:i64
+  %sv0: bool = and.bool %u0, %u1
+  %sv1: bool = and.bool %u2, %u3
+  %sv2: bool = and.bool %sv0, %sv1
+  %sv3: bool = and.bool %sv2, %u5
+  br %sv3, fin, e20
 fin:
   call gpu_close(%g)
   ret 0:i64
@@ -473,6 +666,12 @@ e16:
 e17:
   call gpu_close(%g)
   ret 17:i64
+e18:
+  call gpu_close(%g)
+  ret 18:i64
+e20:
+  call gpu_close(%g)
+  ret 20:i64
 e19:
   call gpu_close(%g)
   ret 0:i64

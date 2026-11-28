@@ -7,7 +7,7 @@ const GPOOL_HIGH: i64 = 12:i64
 const GPOOL_FAILED: i64 = 16:i64
 const GPOOL_CAP: i64 = 20:i64
 const GPOOL_STACK: i64 = 64:i64
-const GPOOL_MAX: i64 = 268435456:i64
+const GPOOL_MAX: i64 = 4194240:i64
 
 fn gpool_bytes(%cap: i64) -> i64
   require {
@@ -76,7 +76,14 @@ none:
   ret -1:i32
 }
 
-fn gpool_alloc_n(%pool: ptr, %n: i32) -> i32 {
+fn gpool_alloc_n(%pool: ptr, %n: i32) -> i32
+  require {
+    %n0: bool = ge.i32 %n, 0:i32
+    check %n0
+    %n1: bool = le.i32 %n, 1024:i32
+    check %n1
+  }
+{
 entry:
   %tp: ptr = ptradd.ptr %pool, $GPOOL_TOP
   %pos: bool = gt.i32 %n, 0:i32
@@ -127,10 +134,26 @@ fn gpool_free(%pool: ptr, %idx: i32) -> void
   }
 {
 entry:
+  %cp: ptr = ptradd.ptr %pool, $GPOOL_CAP
+  %cap: i32 = load.i32 %cp
+  %i0: bool = ge.i32 %idx, 0:i32
+  %i1: bool = lt.i32 %idx, %cap
+  %iok: bool = and.bool %i0, %i1
+  br %iok, push, skip
+push:
   %pp: ptr = ptradd.ptr %pool, $GPOOL_PEND
   %p: i32 = atomic_add.i32 %pp, 1:i32
+  %room: bool = lt.i32 %p, %cap
+  check %room
+  br %room, put, undo
+put:
   %sp: ptr = call gpool_pslot(%pool, %p)
   store.i32 %sp, %idx
+  ret
+undo:
+  %u: i32 = atomic_add.i32 %pp, -1:i32
+  ret
+skip:
   ret
 }
 
@@ -221,7 +244,7 @@ entry:
 
 fn gpool_groups(%cap: i64) -> i64 {
 entry:
-  %c: i64 = add.i64 %cap, 64:i64
+  %c: i64 = add.i64 %cap, 63:i64
   %g: i64 = shr.i64 %c, 6:i64
   ret %g
 }
