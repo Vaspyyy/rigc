@@ -119,7 +119,7 @@ xchg:
   call kcpu_bar(%bar)
   %np: ptr = ptradd.ptr %bar, 16:i64
   %n: i64 = load.i64 %np
-  br l(0:i64, 0:bool, 1:bool, 0:i64, 0:i32, 0.0:f32, 2147483647:i32, -2147483648:i32, inf:f32, -inf:f32, 0:i32, 0.0:f32)
+  br l(0:i64, 0:bool, 1:bool, 0:i64, 0:i32, -0.0:f32, 2147483647:i32, -2147483648:i32, inf:f32, -inf:f32, 0:i32, 0.0:f32)
 l(%k: i64, %any: bool, %all: bool, %bal: i64, %isum: i32, %fsum: f32, %imin: i32, %imax: i32, %fmin: f32, %fmax: f32, %pi: i32, %pf: f32):
   %more: bool = lt.i64 %k, %n
   br %more, body(%k, %any, %all, %bal, %isum, %fsum, %imin, %imax, %fmin, %fmax, %pi, %pf), fin(%any, %all, %bal, %isum, %fsum, %imin, %imax, %fmin, %fmax, %pi, %pf)
