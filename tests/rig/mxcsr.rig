@@ -1,0 +1,71 @@
+import "std/fmt.rig"
+import "std/fpu.rig"
+
+data V: f32 [ 1.0e-30, 0.5, 16777216.0, 0x00012345:i32 ]
+
+fn halve(%p: ptr) -> i64 {
+entry:
+  %x0: f32 = load.f32 %p
+  %hp: ptr = ptradd.ptr %p, 4:i64
+  %h: f32 = load.f32 %hp
+  br l(0:i64, %x0)
+l(%i: i64, %x: f32):
+  %x2: f32 = mul.f32 %x, %h
+  %i2: i64 = add.i64 %i, 1:i64
+  %m: bool = lt.i64 %i2, 30:i64
+  br %m, l(%i2, %x2), out(%x2)
+out(%r: f32):
+  %b: i32 = bitcast.i32 %r
+  %b64: i64 = zext.i64 %b
+  ret %b64
+}
+
+fn scale(%p: ptr) -> i64 {
+entry:
+  %dp: ptr = ptradd.ptr %p, 12:i64
+  %d: f32 = load.f32 %dp
+  %op: ptr = ptradd.ptr %p, 8:i64
+  %big: f32 = load.f32 %op
+  %r: f32 = mul.f32 %d, %big
+  %b: i32 = bitcast.i32 %r
+  %b64: i64 = zext.i64 %b
+  ret %b64
+}
+
+fn show(%w: ptr, %p: ptr) -> void {
+entry:
+  %m0: i64 = call fpu_get()
+  %m: i64 = and.i64 %m0, -64:i64
+  call w_u64_hex(%w, %m)
+  call w_char(%w, 32:i64)
+  %a: i64 = call halve(%p)
+  call w_u64_hex(%w, %a)
+  call w_char(%w, 32:i64)
+  %b: i64 = call scale(%p)
+  call w_u64_hex(%w, %b)
+  call w_char(%w, 10:i64)
+  ret
+}
+
+fn main() -> i64 {
+entry:
+  %w: ptr = call w_new(1:i64, 4096:i64)
+  %p: ptr = data V
+  call show(%w, %p)
+  %old: i64 = call fpu_ftz_daz()
+  call show(%w, %p)
+  call fpu_restore(%old)
+  call show(%w, %p)
+  %ftz: i64 = or.i64 %old, 32768:i64
+  mxcsr_set %ftz
+  call show(%w, %p)
+  %daz: i64 = or.i64 %old, 64:i64
+  call fpu_set(%daz)
+  call show(%w, %p)
+  call fpu_set(%old)
+  %f: i64 = call w_flush(%w)
+  %oldm: i64 = and.i64 %old, -64:i64
+  %e: bool = eq.i64 %oldm, 8064:i64
+  %r: i64 = select.i64 %e, 0:i64, 1:i64
+  ret %r
+}

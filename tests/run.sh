@@ -262,6 +262,10 @@ err data_unclosed syntax
 err data_type type_mismatch
 err data_elem_type type_mismatch
 err data_kernel not_in_kernel
+err mxcsr_kernel not_in_kernel
+err mxcsr_get_kernel not_in_kernel
+err mxcsr_type type_mismatch
+err mxcsr_pure effect_violation
 
 GPU_E2E="e2e_texture_heap e2e_calls e2e_vram stencil e2e_fpops e2e_math e2e_cfg e2e_i32 e2e_trans e2e_vec4 e2e_vec4ops e2e_i32x4 e2e_uns e2e_atomics e2e_atomicf e2e_shared e2e_tex e2e_kcpu e2e_async e2e_export e2e_cfg2 e2e_noinline e2e_nestloop"
 GPU_VAL="dup_types tex_ops e2e_pcache e2e_signal e2e_listcost e2e_contract"
@@ -559,6 +563,8 @@ $R "$T/constcache.rig" -o "$T/constcache" --cache "$T/constcache.cache" 2>/dev/n
 [ "$c1$c2" = 35 ] && ok consts:cache_key || bad consts:cache_key "$c1$c2"
 run data 0 "52 7 53 0 33 dafd726c79488d47 3 2.50 1234567890123 0 1"
 dis "$T/data" | grep -qE 'lea +r[a-z0-9]+,\[rip\+0x' && ok data:op:lea_rip || bad data:op:lea_rip missing
+run mxcsr 0 "$(printf '1f80 a2426 911a280\n9fc0 0 0\n1f80 a2426 911a280\n9f80 0 911a280\n1fc0 0 0')"
+ops mxcsr 'vstmxcsr DWORD PTR \[rsp-0x8\]' 'vldmxcsr DWORD PTR \[rsp-0x8\]'
 want=$(python3 tools/datagen.py 11 6000 "$T/datagen.rig")
 for th in 1 8; do
   if $R "$T/datagen.rig" -o "$T/datagen$th" --threads $th 2>"$T/datagen.err"; then

@@ -93,7 +93,7 @@ static const u8 gp_order[14] = {RAX, RCX, RDX, RSI, RDI, R8, R9, R10, RBX, RBP, 
 static const u8 gp_callee_list[6] = {RBX, RBP, R12, R13, R14, R15};
 
 enum { O_NOP, O_BIN, O_CMP, O_CAST, O_FMA, O_LOAD, O_STORE, O_PTRADD, O_CALL, O_SYS, O_ALLOCA, O_STR, O_BR, O_BRC, O_RET,
-       O_ICALL, O_SPAWN, O_FNADDR, O_ATOM, O_FENCE, O_TRAP, O_GID, O_SEL, O_VLANE, O_LDS, O_BARRIER, O_TEX, O_GREC };
+       O_ICALL, O_SPAWN, O_FNADDR, O_ATOM, O_FENCE, O_TRAP, O_GID, O_SEL, O_VLANE, O_LDS, O_BARRIER, O_TEX, O_GREC, O_MXCSR };
 enum { TX_S3, TX_S2, TX_L3, TX_L2, TX_W3, TX_W2 };
 static const char *const tx_names[] = {"tex3d", "tex2d", "imgload3d", "imgload2d", "imgstore3d", "imgstore2d"};
 static const u8 tx_na[] = {3, 3, 4, 3, 5, 4};
@@ -115,7 +115,7 @@ static const u8 tr_glsl[] = {13, 14, 15, 16, 17, 18, 27, 29, 28, 30, 26, 25};
 INL int isround(u8 k) { return k == K_FLOOR || (k >= K_CEIL && k <= K_ROUND); }
 INL int isfs(u8 t) { return t == TF || t == TF32; }
 enum { KW_NONE, KW_BIN, KW_CMP, KW_CAST, KW_FMA, KW_LOAD, KW_STORE, KW_PTRADD, KW_CALL, KW_SYS, KW_ALLOCA, KW_SIZEOF, KW_FIELD, KW_STR,
-       KW_BR, KW_BRP, KW_RET, KW_ICALL, KW_SPAWN, KW_FNADDR, KW_ATOM, KW_ASTORE, KW_FENCE, KW_GID, KW_SPVMOD, KW_SEL, KW_VLANE, KW_LDS, KW_LDSST, KW_BARRIER, KW_TEX, KW_TEXST, KW_CPUD, KW_CHECK, KW_DATA };
+       KW_BR, KW_BRP, KW_RET, KW_ICALL, KW_SPAWN, KW_FNADDR, KW_ATOM, KW_ASTORE, KW_FENCE, KW_GID, KW_SPVMOD, KW_SEL, KW_VLANE, KW_LDS, KW_LDSST, KW_BARRIER, KW_TEX, KW_TEXST, KW_CPUD, KW_CHECK, KW_DATA, KW_MXGET, KW_MXSET };
 enum { F_FUSE = 1, F_MEM = 2, F_RMW = 4, F_UNAL = 8, F_UNS = 16 };
 enum { VF_CONST = 1, VF_REDUCE = 2, VF_UNDEF = 4 };
 enum { BF_CONT = 1, BF_JOIN = 2 };
@@ -802,6 +802,8 @@ static void op_init(void) {
   op_reg("spawn", 0, KW_SPAWN, 0, 0, TI);
   op_reg("fnaddr", 0, KW_FNADDR, 0, 0, TP);
   op_reg("fence", 0, KW_FENCE, 0, 0, 0);
+  op_reg("mxcsr_get", 0, KW_MXGET, 0, 0, TI);
+  op_reg("mxcsr_set", 0, KW_MXSET, 0, 0, 0);
   op_reg("global_id", 0, KW_GID, 0, 0, TI);
   op_reg("global_id", "i32", KW_GID, 0, 0, TI32);
   op_reg("local_id", "i32", KW_GID, 1, 0, TI32);
@@ -2052,6 +2054,10 @@ static void parse_def(void) {
     }
     break;
   }
+  case KW_MXGET:
+    x->op = O_MXCSR;
+    x->sub = 0;
+    break;
   case KW_SPVMOD:
     if (!g.spv_blob) fail("no_kernels", s, TKS, "spirv_module needs at least one kernel fn");
     x->op = O_STR;
@@ -2338,15 +2344,25 @@ static void parse_body(void) {
       emit_check(c, s, 2, w->nchk++);
       continue;
     }
-    if (o && (o->kw == KW_BR || o->kw == KW_BRP || o->kw == KW_RET || o->kw == KW_CALL || o->kw == KW_STORE || o->kw == KW_ICALL || o->kw == KW_ASTORE || o->kw == KW_FENCE || o->kw == KW_LDSST || o->kw == KW_BARRIER || o->kw == KW_TEXST)) {
+    if (o && (o->kw == KW_BR || o->kw == KW_BRP || o->kw == KW_RET || o->kw == KW_CALL || o->kw == KW_STORE || o->kw == KW_ICALL || o->kw == KW_ASTORE || o->kw == KW_FENCE || o->kw == KW_LDSST || o->kw == KW_BARRIER || o->kw == KW_TEXST || o->kw == KW_MXSET)) {
       if (UNLIKELY(w->term)) fail("unreachable", s, s, "block label before instruction");
-      if (UNLIKELY(w->kernel == 1 || w->kernel == 2) && (o->kw == KW_ICALL || (o->kw == KW_ASTORE && o->t != TI32) || o->kw == KW_FENCE || (o->kw == KW_STORE && !kernel_ok(&(Ins){.op = O_STORE, .t = o->t, .fl = o->sub == 1 ? F_UNAL : 0, .nx = o->sub > 1 ? nx_of[o->sub] : 0}))))
+      if (UNLIKELY(w->kernel == 1 || w->kernel == 2) && (o->kw == KW_ICALL || (o->kw == KW_ASTORE && o->t != TI32) || o->kw == KW_FENCE || o->kw == KW_MXSET || (o->kw == KW_STORE && !kernel_ok(&(Ins){.op = O_STORE, .t = o->t, .fl = o->sub == 1 ? F_UNAL : 0, .nx = o->sub > 1 ? nx_of[o->sub] : 0}))))
         kop_fail(s, e);
       tp += 2;
       if (o->kw == KW_BR || o->kw == KW_BRP) { parse_br(o->kw == KW_BRP); w->term = 1; }
       else if (o->kw == KW_CALL) { Ins *x = ins_slot(); u32 rid; if (!parse_call(x, TV, s, &rid)) w->nins++; }
       else if (o->kw == KW_ICALL) { Ins *x = ins_slot(); parse_icall(x, TV); w->nins++; }
       else if (o->kw == KW_FENCE) { w->eff |= E_WRITE; ins_push(mk(O_FENCE, TV)); }
+      else if (o->kw == KW_MXSET) {
+        Opnd a = operand();
+        nocomma(a);
+        need(a, TI);
+        Ins x = mk(O_MXCSR, TV);
+        x.sub = 1;
+        x.a = a.id;
+        w->eff |= E_WRITE;
+        ins_push(x);
+      }
       else if (o->kw == KW_TEXST) { Ins *x = ins_slot(); *x = mk(O_TEX, TV); tex_parse(x, o->sub, s, e); w->nins++; }
       else if (o->kw == KW_BARRIER || o->kw == KW_LDSST) {
         if ((w->kernel != 1 && w->kernel != 3) || (o->kw == KW_LDSST && !w->lds_bytes)) fail("kernel_only", s, e, "barrier/lds_store only inside a kernel fn (lds_store needs a shared [BYTES] clause)");
@@ -4156,6 +4172,25 @@ static void emit_ins(Ins *x, u32 next) {
     e8(0xAE);
     e8(0xF0);
     break;
+  case O_MXCSR: {
+    static const u8 st[6] = {0xC5, 0xF8, 0xAE, 0x5C, 0x24, 0xF8}, ld[6] = {0xC5, 0xF8, 0xAE, 0x54, 0x24, 0xF8};
+    if (x->sub == 0) {
+      Val *D = &V[x->dst];
+      u8 T = gdst(D);
+      for (int k = 0; k < 6; k++) e8(st[k]);
+      rx(0, 0x8B, T, MB(RSP, -8));
+      gdst_end(D, T);
+    } else {
+      Od A = god(x->a);
+      u8 r = R11;
+      if (A.k == OD_IMM) movimm(R11, A.imm);
+      else if (A.k == OD_REG) r = A.r;
+      else rx(1, 0x8B, R11, orm(A));
+      rx(0, 0x89, r, MB(RSP, -8));
+      for (int k = 0; k < 6; k++) e8(ld[k]);
+    }
+    break;
+  }
   case O_TRAP:
     movimm(RAX, 1);
     movimm(RDI, 2);

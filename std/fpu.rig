@@ -1,0 +1,33 @@
+fn fpu_get() -> i64
+  effects [pure]
+{
+entry:
+  %v: i64 = mxcsr_get
+  ret %v
+}
+
+fn fpu_set(%v: i64) -> void
+  effects [no_syscall, no_alloc]
+{
+entry:
+  mxcsr_set %v
+  ret
+}
+
+fn fpu_ftz_daz() -> i64
+  effects [no_syscall, no_alloc]
+{
+entry:
+  %old: i64 = mxcsr_get
+  %n: i64 = or.i64 %old, 32832:i64
+  mxcsr_set %n
+  ret %old
+}
+
+fn fpu_restore(%old: i64) -> void
+  effects [no_syscall, no_alloc]
+{
+entry:
+  mxcsr_set %old
+  ret
+}

@@ -1,0 +1,12 @@
+fn f() -> void
+  effects [pure]
+{
+entry:
+  mxcsr_set 8064:i64
+  ret
+}
+fn main() -> i64 {
+entry:
+  call f()
+  ret 0:i64
+}

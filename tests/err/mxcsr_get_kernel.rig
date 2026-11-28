@@ -1,0 +1,9 @@
+kernel fn k(%o: ptr) -> void {
+entry:
+  %v: i64 = mxcsr_get
+  ret
+}
+fn main() -> i64 {
+entry:
+  ret 0:i64
+}
