@@ -2392,6 +2392,7 @@ static void slot_take(uint64_t parent) {
   int qf = slot_file(dfd, qn, "");
   close(lk);
   uint64_t t0 = now_us(), waited = 0, counted = 0;
+  int told = 0;
   SlotScan sc;
   for (;;) {
     lk = slot_lock(dfd);
@@ -2415,6 +2416,11 @@ static void slot_take(uint64_t parent) {
                        (unsigned long long)waited, sc.ahead + 1, weight, sc.used, total);
       if (maxc) snprintf(x + l, sizeof x - (size_t)l, ",\"clients\":%ld,\"max_clients\":%ld", clients, maxc);
       slot_fail("timeout", x);
+    }
+    if (!told && waited >= 10000) {
+      told = 1;
+      fprintf(stderr, "{\"rigvk_slot_waiting\":%llu,\"pos\":%ld,\"weight\":%ld,\"used\":%ld,\"total\":%ld,\"clients\":%ld,\"max_clients\":%ld}\n",
+              (unsigned long long)waited, sc.ahead + 1, weight, sc.used, total, clients, maxc);
     }
     struct timespec ts = {0, 50 * 1000000L};
     nanosleep(&ts, NULL);

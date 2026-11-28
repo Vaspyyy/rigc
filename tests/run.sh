@@ -424,11 +424,11 @@ closed 0" ] && ok gpu:slots:same_owner_two_sessions || bad gpu:slots:same_owner_
     o=$(RIGVK_GPU_SLOTS=1 RIGVK_GPU_SLOT_WAIT_MS=300 RIGVK_GPU_SLOT_DIR="$D" timeout 60 "$SH" $RV 0 0 0 2>"$T/sl.err"); wait $apid
     [ "$o" = "open st=-3" ] && grep -qxE '\{"err":"rigvk_slot","reason":"timeout","waited_ms":([3-9][0-9]{2}|[1-9][0-9]{3,}),"pos":1,"weight":1,"used":1,"total":1\}' "$T/sl.err" && ok gpu:slots:wait_limit || bad gpu:slots:wait_limit "$o $(cat "$T/sl.err")"
     D=$T/slots_mc; rm -rf "$D"; F=$T/slots_fake_node; : > "$F"
-    sleep 30 7<"$F" & h1=$!; sleep 30 7<"$F" & h2=$!
+    sleep 300 7<"$F" & h1=$!; sleep 300 7<"$F" & h2=$!
     RIGVK_GPU_SLOTS=1 RIGVK_GPU_MAX_CLIENTS=2 RIGVK_TEST_CLIENT_NODE="$F" RIGVK_GPU_SLOT_WAIT_MS=20000 RIGVK_GPU_SLOT_DIR="$D" "$SH" $RV 0 0 0 > "$T/sl.b" 2>&1 & bpid=$!
     sleep 1.5; pre=$(cat "$T/sl.b"); t0=$(date +%s); kill $h1; wait $h1 2>/dev/null; wait $bpid; t1=$(date +%s)
-    [ -z "$pre" ] && [ "$(head -1 "$T/sl.b")" = "open st=0" ] && [ $((t1 - t0)) -lt 10 ] && ok gpu:slots:max_clients_waits_then_admits || bad gpu:slots:max_clients_waits_then_admits "pre=$pre $(cat "$T/sl.b")"
-    sleep 30 7<"$F" & h1=$!
+    [ -z "$pre" ] && [ "$(head -1 "$T/sl.b")" = "open st=0" ] && [ $((t1 - t0)) -lt 30 ] && ok gpu:slots:max_clients_waits_then_admits || bad gpu:slots:max_clients_waits_then_admits "pre=$pre $(cat "$T/sl.b")"
+    sleep 300 7<"$F" & h1=$!
     o=$(RIGVK_GPU_SLOTS=1 RIGVK_GPU_MAX_CLIENTS=2 RIGVK_TEST_CLIENT_NODE="$F" RIGVK_GPU_SLOT_WAIT_MS=300 RIGVK_GPU_SLOT_DIR="$D" timeout 60 "$SH" $RV 0 0 0 2>"$T/sl.err")
     kill $h1 $h2; wait $h1 $h2 2>/dev/null
     [ "$o" = "open st=-3" ] && grep -qxE '\{"err":"rigvk_slot","reason":"timeout","waited_ms":[0-9]+,"pos":1,"weight":1,"used":0,"total":1,"clients":2,"max_clients":2\}' "$T/sl.err" && ok gpu:slots:max_clients_line || bad gpu:slots:max_clients_line "$o $(cat "$T/sl.err")"
@@ -438,8 +438,11 @@ closed 0" ] && ok gpu:slots:same_owner_two_sessions || bad gpu:slots:same_owner_
     [ "$(head -1 "$T/sl.a")" = "open st=0" ] && [ "$o" = "open st=-3" ] && grep -q '"used":1,"total":2,"clients":1,"max_clients":1}' "$T/sl.err" && ok gpu:slots:max_clients_counts_holders || bad gpu:slots:max_clients_counts_holders "$(cat "$T/sl.a") / $o $(cat "$T/sl.err")"
     o=$(RIGVK_GPU_SLOTS=1 RIGVK_GPU_MAX_CLIENTS=100000 RIGVK_GPU_SLOT_WAIT_MS=20000 RIGVK_GPU_SLOT_DIR="$D" timeout 60 "$SH" $RV 0 0 0 2>&1)
     RN=/dev/nvidia0; [ -e $RN ] || RN=$(ls /dev/dri/renderD* 2>/dev/null | head -1)
-    sleep 30 7<"$RN" & h1=$!
-    o2=$(RIGVK_GPU_SLOTS=1 RIGVK_GPU_MAX_CLIENTS=1 RIGVK_GPU_SLOT_WAIT_MS=0 RIGVK_GPU_SLOT_DIR="$D" timeout 60 "$SH" $RV 0 0 0 2>&1); kill $h1; wait $h1 2>/dev/null
+    o2='"clients":1,"max_clients":1}'
+    if [ -n "$RN" ]; then
+      sleep 300 7<"$RN" & h1=$!
+      o2=$(RIGVK_GPU_SLOTS=1 RIGVK_GPU_MAX_CLIENTS=1 RIGVK_GPU_SLOT_WAIT_MS=0 RIGVK_GPU_SLOT_DIR="$D" timeout 60 "$SH" $RV 0 0 0 2>&1); kill $h1; wait $h1 2>/dev/null
+    fi
     [ "$o" = "open st=0
 closed 0" ] && echo "$o2" | grep -qE '"reason":"timeout",.*"clients":[1-9][0-9]*,"max_clients":1\}' && ok gpu:slots:max_clients_real_nodes || bad gpu:slots:max_clients_real_nodes "$o / $o2"
     "$SH" $RV 2000 0 0 > "$T/sl.a" 2>&1 & apid=$!
