@@ -4357,8 +4357,101 @@ static u32 spv_ftype(u8 ret, u32 np, const u8 *pt) {
   return id;
 }
 
+static u32 kblk_fwd(u32 to, u32 np, u32 pa) {
+  u32 j = anon_blk();
+  Blk *J = &w->blks[j];
+  J->np = (u16)np;
+  J->pa = w->nbpar;
+  Edge E = {.blk = to, .xa = w->nxargs, .na = np};
+  for (u32 k = 0; k < np; k++) {
+    u32 v = val_new(w->vals[w->bpar[pa + k]].type, 0, 0, NONE);
+    *PUSH(w->bpar, w->nbpar, w->cbpar) = v;
+    xpush(v);
+  }
+  *PUSH(w->edges, w->nedges, w->cedges) = E;
+  w->blks[j].first = w->nins;
+  Ins x = mk(O_BR, TV);
+  x.aux = w->nedges - 1;
+  ins_push(x);
+  w->blks[j].last = w->nins;
+  return j;
+}
+static void kernel_prep_cfg(void) {
+  u32 nb = w->nblks, s2[2];
+  u32 *soff = tz(4ull * (nb + 1)), *poff = tz(4ull * (nb + 1)), *sadj = TA(u32, 2 * nb + 1), *padj = TA(u32, 2 * nb + 1), *fill = tz(4ull * (nb + 1));
+  for (u32 b = 0; b < nb; b++) {
+    u32 ns = succs(b, s2);
+    soff[b + 1] = ns;
+    for (u32 j = 0; j < ns; j++) poff[s2[j] + 1]++;
+  }
+  for (u32 i = 0; i < nb; i++) { soff[i + 1] += soff[i]; poff[i + 1] += poff[i]; }
+  for (u32 b = 0; b < nb; b++) {
+    u32 ns = succs(b, s2);
+    for (u32 j = 0; j < ns; j++) { sadj[soff[b] + j] = s2[j]; padj[poff[s2[j]] + fill[s2[j]]++] = b; }
+  }
+  u32 *rnum = TA(u32, nb), *idom = dom_tree(nb, 0, soff, sadj, poff, padj, rnum);
+  u32 *latch = TA(u32, nb), *mark = tz(4ull * nb), *stk = TA(u32, nb);
+  for (u32 h = 0; h < nb; h++) {
+    latch[h] = NONE;
+    if (rnum[h] == NONE) continue;
+    u32 nl = 0;
+    for (u32 j = poff[h]; j < poff[h + 1]; j++) {
+      u32 q = padj[j];
+      if (rnum[q] != NONE && rnum[q] >= rnum[h] && dominates(idom, 0, h, q)) { latch[h] = q; nl++; }
+    }
+    if (nl != 1) latch[h] = NONE;
+  }
+  for (u32 h = 0; h < nb; h++) {
+    u32 q = latch[h];
+    if (q == NONE) continue;
+    Ins *t = &w->ins[w->blks[h].last - 1];
+    if (t->op == O_BRC) {
+      u32 sp = 0, stamp = h + 1, A = w->edges[t->aux].blk, B = w->edges[t->aux2].blk;
+      mark[h] = stamp;
+      if (mark[q] != stamp) { mark[q] = stamp; stk[sp++] = q; }
+      while (sp) {
+        u32 b = stk[--sp];
+        for (u32 j = poff[b]; j < poff[b + 1]; j++)
+          if (rnum[padj[j]] != NONE && mark[padj[j]] != stamp) { mark[padj[j]] = stamp; stk[sp++] = padj[j]; }
+      }
+      if (A != h && B != h && mark[A] == stamp && mark[B] == stamp) {
+        u32 h2 = anon_blk();
+        Blk *H = &w->blks[h], *H2 = &w->blks[h2];
+        H2->first = H->first;
+        H2->last = H->last;
+        *PUSH(w->edges, w->nedges, w->cedges) = (Edge){.blk = h2, .xa = w->nxargs};
+        H = &w->blks[h];
+        H->first = w->nins;
+        Ins x = mk(O_BR, TV);
+        x.aux = w->nedges - 1;
+        ins_push(x);
+        w->blks[h].last = w->nins;
+        if (q == h) q = h2;
+      }
+    }
+    if (q == h) continue;
+    u32 ne = w->nedges, j = kblk_fwd(q, w->blks[q].np, w->blks[q].pa);
+    for (u32 e = 0; e < ne; e++) if (w->edges[e].blk == q) w->edges[e].blk = j;
+  }
+}
+static void kfix_merge(u32 z, u32 m, u32 *idom) {
+  u32 nb = w->nblks, j = kblk_fwd(m, w->blks[m].np, w->blks[m].pa);
+  for (u32 p = 0; p < nb; p++) {
+    if (!dominates(idom, 0, z, p)) continue;
+    Ins *t = &w->ins[w->blks[p].last - 1];
+    if (t->op != O_BR && t->op != O_BRC) continue;
+    if (w->edges[t->aux].blk == m) w->edges[t->aux].blk = j;
+    if (t->op == O_BRC && w->edges[t->aux2].blk == m) w->edges[t->aux2].blk = j;
+  }
+}
+static int emit_spirv_try(u32 gi);
 static void emit_spirv_fn(u32 gi) {
   if (!st_void) spv_init();
+  kernel_prep_cfg();
+  for (u32 k = 0, lim = 4 * w->nblks + 8; k < lim; k++) if (emit_spirv_try(gi)) return;
+  kfail("block is the merge of two constructs and no forwarding block resolves it");
+}
+static int emit_spirv_try(u32 gi) {
   Val *vals = w->vals;
   Ins *ins = w->ins;
   Blk *blks = w->blks;
@@ -4456,7 +4549,8 @@ static void emit_spirv_fn(u32 gi) {
     lmerge[h] = exitb;
     lcont[h] = latch;
     lsize[h] = size;
-    if (mused[exitb]++) kfail("block is the merge of two constructs; add a separate join block");
+    if (mused[exitb]) { u32 o = mused[exitb] - 1; kfix_merge(dominates(idom, 0, o, h) ? h : o, exitb, idom); return 0; }
+    mused[exitb] = h + 1;
     for (u32 b = 0; b < nb; b++)
       if (mark2[b] == stamp && (inner[b] == NONE || lsize[inner[b]] > size)) inner[b] = h;
   }
@@ -4469,7 +4563,8 @@ static void emit_spirv_fn(u32 gi) {
     if (L != NONE && (A == lmerge[L] || B == lmerge[L] || A == lcont[L] || B == lcont[L] || A == L || B == L)) continue;
     u32 m = ipdom[b];
     if (m == VX || m == NONE) m = nb + nunr++;
-    else if (mused[m]++) kfail("block is the merge of two constructs; add a separate join block");
+    else if (mused[m]) { u32 o = mused[m] - 1; kfix_merge(dominates(idom, 0, o, b) ? b : o, m, idom); return 0; }
+    else mused[m] = b + 1;
     smerge[b] = m;
   }
   u32 *vid = TA(u32, nvals + 1), *lbl = TA(u32, nb + nunr + 1);
@@ -4656,7 +4751,7 @@ static void emit_spirv_fn(u32 gi) {
   sop(F0, 56, 1);
 #undef VOP
 #undef F0
-  if (helper) return;
+  if (helper) return 1;
   FnRec *K = &g.kfns[g.nkern++];
   memset(K, 0, sizeof *K);
   K->ns = w->fname_s;
@@ -4669,6 +4764,7 @@ static void emit_spirv_fn(u32 gi) {
   K->eff_s = w->eff_s;
   K->eff_e = w->eff_e;
   for (u32 i = 0; i < w->np; i++) K->sig |= (u64)w->pt[i] << (4 * i);
+  return 1;
 }
 static u32 spv_module_words(u32 *dst) {
   if (dst) { dst[0] = 0x07230203; dst[1] = 0x00010500; dst[2] = 0; dst[3] = spv_next; dst[4] = 0; }

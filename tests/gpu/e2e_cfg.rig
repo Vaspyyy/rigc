@@ -1,0 +1,187 @@
+import "std/gpu.rig"
+
+fn ifelse_latch(%i: i64) -> i64 {
+entry:
+  br loop(0:i64, 0:i64)
+loop(%k: i64, %acc: i64):
+  %odd: i64 = and.i64 %k, 1:i64
+  %isodd: bool = eq.i64 %odd, 1:i64
+  br %isodd, a, b
+a:
+  %x: i64 = add.i64 %acc, %k
+  br latch(%x)
+b:
+  %y: i64 = sub.i64 %acc, %i
+  br latch(%y)
+latch(%v: i64):
+  %k2: i64 = add.i64 %k, 1:i64
+  %more: bool = lt.i64 %k2, 10:i64
+  br %more, loop(%k2, %v), fin(%v)
+fin(%r: i64):
+  ret %r
+}
+
+fn inner_exit_latch(%i: i64) -> i64 {
+entry:
+  %n: i64 = and.i64 %i, 7:i64
+  br outer(0:i64, 0:i64)
+outer(%j: i64, %s: i64):
+  br inner(0:i64, %s)
+inner(%k: i64, %t: i64):
+  %t2: i64 = add.i64 %t, %k
+  %k2: i64 = add.i64 %k, 1:i64
+  %im: bool = lt.i64 %k2, %j
+  br %im, inner(%k2, %t2), olatch(%t2)
+olatch(%u: i64):
+  %j2: i64 = add.i64 %j, 1:i64
+  %om: bool = lt.i64 %j2, %n
+  br %om, outer(%j2, %u), fin(%u)
+fin(%r: i64):
+  ret %r
+}
+
+fn skip_to_latch(%i: i64) -> i64 {
+entry:
+  br loop(0:i64, 1:i64)
+loop(%k: i64, %acc: i64):
+  %m: i64 = rem.i64 %k, 3:i64
+  %z: bool = eq.i64 %m, 0:i64
+  br %z, latch(%acc), work
+work:
+  %acc2: i64 = mul.i64 %acc, 3:i64
+  %acc3: i64 = add.i64 %acc2, %i
+  %big: bool = gt.i64 %acc3, 1000000:i64
+  br %big, wrap, latch(%acc3)
+wrap:
+  %w: i64 = rem.i64 %acc3, 1000:i64
+  br latch(%w)
+latch(%v: i64):
+  %k2: i64 = add.i64 %k, 1:i64
+  %more: bool = lt.i64 %k2, 20:i64
+  br %more, loop(%k2, %v), fin
+fin:
+  ret %v
+}
+
+fn nested_join(%i: i64) -> i64 {
+entry:
+  %a1: i64 = and.i64 %i, 1:i64
+  %c1: bool = eq.i64 %a1, 0:i64
+  br %c1, a, b
+a:
+  %a2: i64 = and.i64 %i, 2:i64
+  %c2: bool = eq.i64 %a2, 0:i64
+  br %c2, x, j(10:i64)
+x:
+  br j(20:i64)
+b:
+  %a4: i64 = and.i64 %i, 4:i64
+  %c4: bool = eq.i64 %a4, 0:i64
+  br %c4, j(30:i64), y
+y:
+  %m: i64 = mul.i64 %i, 3:i64
+  br j(%m)
+j(%v: i64):
+  %r: i64 = add.i64 %v, %i
+  ret %r
+}
+
+fn loop_in_if(%i: i64) -> i64 {
+entry:
+  %a1: i64 = and.i64 %i, 1:i64
+  %c1: bool = eq.i64 %a1, 0:i64
+  br %c1, l(0:i64, %i), j(7:i64)
+l(%k: i64, %s: i64):
+  %s2: i64 = add.i64 %s, %k
+  %k2: i64 = add.i64 %k, 1:i64
+  %m: bool = lt.i64 %k2, 5:i64
+  br %m, l(%k2, %s2), j(%s2)
+j(%v: i64):
+  ret %v
+}
+
+kernel fn cfgk(%out: ptr, %n: i64) -> void {
+entry:
+  %i: i64 = global_id 0:i64
+  %in: bool = lt.i64 %i, %n
+  br %in, body, done
+body:
+  %a: i64 = call ifelse_latch(%i)
+  %b: i64 = call inner_exit_latch(%i)
+  %c0: i64 = call skip_to_latch(%i)
+  %d0: i64 = call nested_join(%i)
+  %e0: i64 = call loop_in_if(%i)
+  %d1: i64 = mul.i64 %d0, 1000:i64
+  %cd: i64 = add.i64 %c0, %d1
+  %e1: i64 = mul.i64 %e0, 1000000:i64
+  %c: i64 = add.i64 %cd, %e1
+  %o: i64 = mul.i64 %i, 24:i64
+  %p: ptr = ptradd.ptr %out, %o
+  store.i64 %p, %a
+  %p1: ptr = ptradd.ptr %p, 8:i64
+  store.i64 %p1, %b
+  %p2: ptr = ptradd.ptr %p, 16:i64
+  store.i64 %p2, %c
+  br done
+done:
+  ret
+}
+
+fn main() -> i64 {
+entry:
+  %helper: ptr = str "build/rigvk\0"
+  %g: ptr = call gpu_open(%helper, 1048576:i64, 0:i64)
+  %null: bool = eq.ptr %g, 0:ptr
+  br %null, e10, loaded
+loaded:
+  %mod: ptr = spirv_module
+  %lr: i64 = call gpu_load(%g, %mod)
+  %heap: ptr = call gpu_heap(%g)
+  %pc: ptr = call gpu_pc(%g)
+  %dx: ptr = call gpu_addr(%g, %heap)
+  store.ptr %pc, %dx
+  %pc1: ptr = ptradd.ptr %pc, 8:i64
+  store.i64 %pc1, 64:i64
+  %name: ptr = str "cfgk\0"
+  %st: i64 = call gpu_dispatch(%g, %name, 1:i64, 1:i64, 1:i64)
+  %stok: bool = eq.i64 %st, 0:i64
+  br %stok, check(0:i64), e11
+check(%j: i64):
+  %more: bool = lt.i64 %j, 64:i64
+  br %more, chk(%j), fin
+chk(%k: i64):
+  %o: i64 = mul.i64 %k, 24:i64
+  %p: ptr = ptradd.ptr %heap, %o
+  %ga: i64 = load.i64 %p
+  %p1: ptr = ptradd.ptr %p, 8:i64
+  %gb: i64 = load.i64 %p1
+  %p2: ptr = ptradd.ptr %p, 16:i64
+  %gc: i64 = load.i64 %p2
+  %wa: i64 = call ifelse_latch(%k)
+  %wb: i64 = call inner_exit_latch(%k)
+  %wc0: i64 = call skip_to_latch(%k)
+  %wd0: i64 = call nested_join(%k)
+  %we0: i64 = call loop_in_if(%k)
+  %wd1: i64 = mul.i64 %wd0, 1000:i64
+  %wcd: i64 = add.i64 %wc0, %wd1
+  %we1: i64 = mul.i64 %we0, 1000000:i64
+  %wc: i64 = add.i64 %wcd, %we1
+  %ea: bool = eq.i64 %ga, %wa
+  %eb: bool = eq.i64 %gb, %wb
+  %ec: bool = eq.i64 %gc, %wc
+  %e1: bool = and.bool %ea, %eb
+  %e2: bool = and.bool %e1, %ec
+  %k2: i64 = add.i64 %k, 1:i64
+  br %e2, check(%k2), e12
+fin:
+  call gpu_close(%g)
+  ret 0:i64
+e10:
+  ret 10:i64
+e11:
+  call gpu_close(%g)
+  ret 11:i64
+e12:
+  call gpu_close(%g)
+  ret 12:i64
+}
