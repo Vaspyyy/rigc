@@ -423,6 +423,23 @@ closed 0" ] && ok gpu:slots:same_owner_two_sessions || bad gpu:slots:same_owner_
     slot_wait_open "$T/sl.a"
     o=$(RIGVK_GPU_SLOTS=1 RIGVK_GPU_SLOT_WAIT_MS=300 RIGVK_GPU_SLOT_DIR="$D" timeout 60 "$SH" $RV 0 0 0 2>"$T/sl.err"); wait $apid
     [ "$o" = "open st=-3" ] && grep -qxE '\{"err":"rigvk_slot","reason":"timeout","waited_ms":([3-9][0-9]{2}|[1-9][0-9]{3,}),"pos":1,"weight":1,"used":1,"total":1\}' "$T/sl.err" && ok gpu:slots:wait_limit || bad gpu:slots:wait_limit "$o $(cat "$T/sl.err")"
+    D=$T/slots_mc; rm -rf "$D"; F=$T/slots_fake_node; : > "$F"
+    sleep 30 7<"$F" & h1=$!; sleep 30 7<"$F" & h2=$!
+    RIGVK_GPU_SLOTS=1 RIGVK_GPU_MAX_CLIENTS=2 RIGVK_TEST_CLIENT_NODE="$F" RIGVK_GPU_SLOT_WAIT_MS=20000 RIGVK_GPU_SLOT_DIR="$D" "$SH" $RV 0 0 0 > "$T/sl.b" 2>&1 & bpid=$!
+    sleep 1.5; pre=$(cat "$T/sl.b"); t0=$(date +%s); kill $h1; wait $h1 2>/dev/null; wait $bpid; t1=$(date +%s)
+    [ -z "$pre" ] && [ "$(head -1 "$T/sl.b")" = "open st=0" ] && [ $((t1 - t0)) -lt 10 ] && ok gpu:slots:max_clients_waits_then_admits || bad gpu:slots:max_clients_waits_then_admits "pre=$pre $(cat "$T/sl.b")"
+    sleep 30 7<"$F" & h1=$!
+    o=$(RIGVK_GPU_SLOTS=1 RIGVK_GPU_MAX_CLIENTS=2 RIGVK_TEST_CLIENT_NODE="$F" RIGVK_GPU_SLOT_WAIT_MS=300 RIGVK_GPU_SLOT_DIR="$D" timeout 60 "$SH" $RV 0 0 0 2>"$T/sl.err")
+    kill $h1 $h2; wait $h1 $h2 2>/dev/null
+    [ "$o" = "open st=-3" ] && grep -qxE '\{"err":"rigvk_slot","reason":"timeout","waited_ms":[0-9]+,"pos":1,"weight":1,"used":0,"total":1,"clients":2,"max_clients":2\}' "$T/sl.err" && ok gpu:slots:max_clients_line || bad gpu:slots:max_clients_line "$o $(cat "$T/sl.err")"
+    o=$(RIGVK_GPU_SLOTS=1 RIGVK_GPU_MAX_CLIENTS=100000 RIGVK_GPU_SLOT_WAIT_MS=20000 RIGVK_GPU_SLOT_DIR="$D" timeout 60 "$SH" $RV 0 0 0 2>&1)
+    [ "$o" = "open st=0
+closed 0" ] && ok gpu:slots:max_clients_real_nodes || bad gpu:slots:max_clients_real_nodes "$o"
+    "$SH" $RV 2000 0 0 > "$T/sl.a" 2>&1 & apid=$!
+    slot_wait_open "$T/sl.a"; hp=$(pgrep -P $apid -x rigvk | head -1); nocx=""
+    for f in /proc/$hp/fdinfo/*; do n=${f##*/}; [ "$n" -le 2 ] && continue; fl=$(awk '/^flags/{print $2}' "$f" 2>/dev/null); [ -n "$fl" ] && [ $((8#$fl & 8#2000000)) = 0 ] && nocx="$nocx $n:$(readlink /proc/$hp/fd/$n)"; done
+    wait $apid
+    [ -n "$hp" ] && [ -z "$nocx" ] && ok gpu:helper:all_fds_cloexec || bad gpu:helper:all_fds_cloexec "helper=$hp without cloexec:$nocx"
     eval "$sl_saved"
   else bad gpu:slots:build failed; fi
   if cc -std=gnu11 -O2 -pthread tools/rigvk.c tests/gpu/driver_crash.c -Wl,--wrap=vkCreateComputePipelines -lvulkan -o "$T/rigvk_crash" && $R tests/gpu/driver_crash.rig -o "$T/driver_crash"; then

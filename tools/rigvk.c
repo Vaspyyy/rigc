@@ -79,7 +79,7 @@ static volatile uint64_t *ctl(uint32_t off) { return (volatile uint64_t *)(shm +
 static void import_env(uint64_t parent) {
   char path[64];
   snprintf(path, sizeof path, "/proc/%llu/environ", (unsigned long long)parent);
-  FILE *f = fopen(path, "rb");
+  FILE *f = fopen(path, "rbe");
   if (!f) return;
   size_t cap = 1 << 20, n = 0;
   char *b = malloc(cap + 1);
@@ -997,7 +997,7 @@ static uint64_t fnv(uint64_t h, const void *p, size_t n) {
 }
 
 static uint64_t exe_hash(void) {
-  FILE *f = fopen("/proc/self/exe", "rb");
+  FILE *f = fopen("/proc/self/exe", "rbe");
   uint64_t h = 1469598103934665603ull;
   if (!f) return h;
   uint8_t b[65536];
@@ -2190,6 +2190,57 @@ static int submit_plain(Step *steps, uint64_t count) {
 }
 
 static int slot_fd = -1;
+static void cloexec_all(void) {
+  DIR *d = opendir("/proc/self/fd");
+  if (!d) return;
+  int self = dirfd(d);
+  struct dirent *e;
+  while ((e = readdir(d))) {
+    if (e->d_name[0] < '0' || e->d_name[0] > '9') continue;
+    int fd = atoi(e->d_name);
+    if (fd == self) continue;
+    int fl = fcntl(fd, F_GETFD);
+    if (fl >= 0 && !(fl & FD_CLOEXEC)) fcntl(fd, F_SETFD, fl | FD_CLOEXEC);
+  }
+  closedir(d);
+}
+static int client_match(const char *l, const char *test, int nv) {
+  if (test) return !strcmp(l, test);
+  if (nv) return !strncmp(l, "/dev/nvidia", 11) && l[11] >= '0' && l[11] <= '9';
+  return !strncmp(l, "/dev/dri/renderD", 16) || !strncmp(l, "/dev/dri/card", 13);
+}
+static long gpu_clients(void) {
+  const char *test = getenv("RIGVK_TEST_CLIENT_NODE");
+  if (test && !*test) test = NULL;
+  int nv = access("/dev/nvidia0", F_OK) == 0;
+  DIR *p = opendir("/proc");
+  if (!p) return 0;
+  long n = 0;
+  uid_t me = getuid();
+  pid_t self = getpid();
+  struct dirent *e;
+  while ((e = readdir(p))) {
+    if (e->d_name[0] < '1' || e->d_name[0] > '9' || atoi(e->d_name) == self) continue;
+    char path[300], link[256];
+    snprintf(path, sizeof path, "/proc/%s/fd", e->d_name);
+    int dfd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (dfd < 0) continue;
+    struct stat st;
+    DIR *f = fstat(dfd, &st) || st.st_uid != me ? NULL : fdopendir(dfd);
+    if (!f) { close(dfd); continue; }
+    struct dirent *g;
+    while ((g = readdir(f))) {
+      if (g->d_name[0] < '0' || g->d_name[0] > '9') continue;
+      ssize_t k = readlinkat(dfd, g->d_name, link, sizeof link - 1);
+      if (k <= 0) continue;
+      link[k] = 0;
+      if (client_match(link, test, nv)) { n++; break; }
+    }
+    closedir(f);
+  }
+  closedir(p);
+  return n;
+}
 static void slot_fail(const char *reason, const char *extra) {
   fprintf(stderr, "{\"err\":\"rigvk_slot\",\"reason\":\"%s\"%s}\n", reason, extra);
   *ctl(C_STATUS) = (uint64_t)-3;
@@ -2269,7 +2320,7 @@ static int slot_file(int dfd, const char *name, const char *body) {
   return fd;
 }
 static void slot_take(uint64_t parent) {
-  long total = 0, weight = 0, limit = -1;
+  long total = 0, weight = 0, limit = -1, maxc = 0, clients = -1;
   int ht = env_long("RIGVK_GPU_SLOTS", &total);
   if (!ht) return;
   char x[256];
@@ -2281,6 +2332,8 @@ static void slot_take(uint64_t parent) {
     weight = v ? (long)((v + ((uint64_t)1 << 28) - 1) >> 28) : 1;
   }
   if (env_long("RIGVK_GPU_SLOT_WAIT_MS", &limit) < 0 || (getenv("RIGVK_GPU_SLOT_WAIT_MS") && *getenv("RIGVK_GPU_SLOT_WAIT_MS") && limit < 0)) slot_fail("bad_wait", "");
+  int hm = env_long("RIGVK_GPU_MAX_CLIENTS", &maxc);
+  if (hm < 0 || (hm && maxc <= 0)) slot_fail("bad_max_clients", "");
   if (weight > total) {
     snprintf(x, sizeof x, ",\"weight\":%ld,\"total\":%ld", weight, total);
     slot_fail("weight", x);
@@ -2311,12 +2364,14 @@ static void slot_take(uint64_t parent) {
   snprintf(qn, sizeof qn, "q-%020llu-%d", (unsigned long long)ticket, (int)getpid());
   int qf = slot_file(dfd, qn, "");
   close(lk);
-  uint64_t t0 = now_us(), waited = 0;
+  uint64_t t0 = now_us(), waited = 0, counted = 0;
   SlotScan sc;
   for (;;) {
     lk = slot_lock(dfd);
     slot_scan(dfd, key, ticket, &sc);
-    if (sc.owner || (!sc.ahead && sc.used + weight <= total)) {
+    int fits = !sc.ahead && sc.used + weight <= total;
+    if (fits && maxc && !sc.owner && (clients < 0 || now_us() - counted >= 1000000)) { clients = gpu_clients(); counted = now_us(); }
+    if (sc.owner || (fits && (!maxc || clients < maxc))) {
       snprintf(hn, sizeof hn, "h-%d-%llu", (int)getpid(), (unsigned long long)now_us());
       snprintf(body, sizeof body, "%ld %s\n", weight, key);
       slot_fd = slot_file(dfd, hn, body);
@@ -2328,8 +2383,9 @@ static void slot_take(uint64_t parent) {
     close(lk);
     waited = (now_us() - t0) / 1000;
     if (limit >= 0 && waited >= (uint64_t)limit) {
-      snprintf(x, sizeof x, ",\"waited_ms\":%llu,\"pos\":%ld,\"weight\":%ld,\"used\":%ld,\"total\":%ld",
-               (unsigned long long)waited, sc.ahead + 1, weight, sc.used, total);
+      int l = snprintf(x, sizeof x, ",\"waited_ms\":%llu,\"pos\":%ld,\"weight\":%ld,\"used\":%ld,\"total\":%ld",
+                       (unsigned long long)waited, sc.ahead + 1, weight, sc.used, total);
+      if (maxc) snprintf(x + l, sizeof x - (size_t)l, ",\"clients\":%ld,\"max_clients\":%ld", clients, maxc);
       slot_fail("timeout", x);
     }
     struct timespec ts = {0, 50 * 1000000L};
@@ -2337,8 +2393,8 @@ static void slot_take(uint64_t parent) {
   }
   close(dfd);
   if (trace_time && now_us() - t0 > 50000)
-    fprintf(stderr, "{\"rigvk_time\":\"slot_wait\",\"name\":\"\",\"us\":%llu,\"weight\":%ld,\"joined\":%d}\n",
-            (unsigned long long)(now_us() - t0), weight, sc.owner);
+    fprintf(stderr, "{\"rigvk_time\":\"slot_wait\",\"name\":\"\",\"us\":%llu,\"weight\":%ld,\"joined\":%d,\"clients\":%ld,\"max_clients\":%ld}\n",
+            (unsigned long long)(now_us() - t0), weight, sc.owner, clients, maxc);
 }
 
 int main(void) {
@@ -2363,6 +2419,7 @@ int main(void) {
   init_vulkan();
   cache_open();
   trace("init", "", t_init);
+  cloexec_all();
   __atomic_store_n(ctl(C_READY), 1, __ATOMIC_RELEASE);
   wake(C_READY);
   uint32_t seen = 0;
@@ -2401,6 +2458,7 @@ int main(void) {
     else *ctl(C_STATUS) = invalid();
     if (tl_settle() && !*ctl(C_STATUS)) *ctl(C_STATUS) = (uint64_t)-1;
     cache_save();
+    cloexec_all();
     __atomic_store_n(ctl(C_DONE), (uint64_t)r, __ATOMIC_RELEASE);
     wake(C_DONE);
   }
