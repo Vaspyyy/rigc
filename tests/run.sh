@@ -301,8 +301,10 @@ else echo '{"test":"spirv_val","skipped":"spirv-val not installed"}'; fi
 gpu_res=""; tier_failed=""
 if [ -n "$gpu_q" ] && [ -z "${RIGVK_GPU_SLOT_RESERVATION-}" ] && { [ -n "${RIGVK_GPU_SLOT_DIR-}" ] || [ -n "${XDG_RUNTIME_DIR-}" ]; } && [ -f /usr/include/vulkan/vulkan.h ] && make -s build/rigvk >/dev/null 2>&1; then
   rm -f "$T/tier.slot"
-  RIGVK_GPU_SLOTS=$gpu_q RIGVK_GPU_SLOT_WAIT_MS=${RIGVK_GPU_SLOT_WAIT_MS:-600000} build/rigvk --slot --ctx 4 --vram-mb 3072 -- \
-    sh -c 'echo "$RIGVK_GPU_SLOT_RESERVATION $RIGVK_GPU_SLOT_DIR" > "$1.tmp" && mv "$1.tmp" "$1" && exec sleep 86400' sh "$T/tier.slot" 2>"$T/tier.err" & gpu_res=$!
+  RIGVK_GPU_SLOTS=$gpu_q RIGVK_GPU_SLOT_WAIT_MS=${RIGVK_GPU_SLOT_WAIT_MS:-600000} build/rigvk --slot --ctx "${RIGVK_TEST_TIER_CTX:-4}" --vram-mb "${RIGVK_TEST_TIER_VRAM_MB:-3072}" -- \
+    sh -c 'echo "$RIGVK_GPU_SLOT_RESERVATION $RIGVK_GPU_SLOT_DIR" > "$1.tmp" && mv "$1.tmp" "$1" && while kill -0 "$2" 2>/dev/null; do sleep 1; done' sh "$T/tier.slot" $$ 2>"$T/tier.err" </dev/null >/dev/null & gpu_res=$!
+  trap 'kill -TERM $gpu_res 2>/dev/null' EXIT
+  trap 'kill -TERM $gpu_res 2>/dev/null; exit 130' INT TERM HUP
   while [ ! -s "$T/tier.slot" ] && kill -0 $gpu_res 2>/dev/null; do sleep 0.2; done
   if [ -s "$T/tier.slot" ]; then
     read -r tier_tok tier_dir < "$T/tier.slot"; export RIGVK_GPU_SLOT_RESERVATION=$tier_tok RIGVK_GPU_SLOT_DIR=$tier_dir
@@ -416,10 +418,10 @@ closed 0" ] && ok gpu:slots:machine_env_overrides_config || bad gpu:slots:machin
     o=$(RIGVK_GPU_SLOTS=machine RIGVK_GPU_SLOT_DIR="$D" timeout 60 "$SH" $RV 0 0 0 2>"$T/sl.err")
     [ "$o" = "open st=-3" ] && [ "$(cat "$T/sl.err")" = '{"err":"rigvk_slot","reason":"bad_config"}' ] && ok gpu:slots:machine_config_symlink || bad gpu:slots:machine_config_symlink "$o $(cat "$T/sl.err")"
     D=$T/slots_join; rm -rf "$D" "$T/sl.order"
-    ( RIGVK_GPU_SLOTS=2 RIGVK_GPU_SLOT_DIR="$D" timeout 60 "$SH" $RV 1500 0 1 1500 2>&1 | sed -u 's/^/A /' >> "$T/sl.order" ) &
+    ( RIGVK_GPU_SLOTS=2 RIGVK_GPU_SLOT_DIR="$D" timeout 60 "$SH" $RV 1500 0 1 1500 2>&1 | sed -u 's/^/A /' >> "$T/sl.order" ) & p1=$!
     slot_wait_open "$T/sl.order"
-    ( RIGVK_GPU_SLOTS=2 RIGVK_GPU_SLOT_CTX=2 RIGVK_GPU_SLOT_DIR="$D" timeout 60 "$SH" $RV 0 0 0 2>&1 | sed -u 's/^/B /' >> "$T/sl.order" ) &
-    wait
+    ( RIGVK_GPU_SLOTS=2 RIGVK_GPU_SLOT_CTX=2 RIGVK_GPU_SLOT_DIR="$D" timeout 60 "$SH" $RV 0 0 0 2>&1 | sed -u 's/^/B /' >> "$T/sl.order" ) & p2=$!
+    wait $p1 $p2
     [ "$(tr '\n' ' ' < "$T/sl.order")" = "A open st=0 A open2 st=0 A closed 0 B open st=0 B closed 0 " ] && ok gpu:slots:owner_second_session_skips_queue || bad gpu:slots:owner_second_session_skips_queue "$(tr '\n' ' ' < "$T/sl.order")"
     D=$T/slots_keep; rm -rf "$D"
     RIGVK_GPU_SLOTS=2 RIGVK_GPU_SLOT_DIR="$D" "$SH" $RV 2500 0 2 > "$T/sl.a" 2>&1 & apid=$!
@@ -427,25 +429,26 @@ closed 0" ] && ok gpu:slots:machine_env_overrides_config || bad gpu:slots:machin
     o=$(RIGVK_GPU_SLOTS=2 RIGVK_GPU_SLOT_CTX=2 RIGVK_GPU_SLOT_WAIT_MS=500 RIGVK_GPU_SLOT_DIR="$D" timeout 60 "$SH" $RV 0 0 0 2>"$T/sl.err"); wait $apid
     [ "$(tr '\n' ' ' < "$T/sl.a")" = "open st=0 open2 st=0 closed1 0 closed 0 " ] && [ "$o" = "open st=-3" ] && grep -qxE '\{"err":"rigvk_slot","reason":"timeout",'"$TL"',"blocked":"ctx","ctx":2,"vram_mb":0,"ctx_used":1,"ctx_total":2,"vram_used_mb":0,"vram_total_mb":0\}' "$T/sl.err" && ok gpu:slots:owner_units_until_last_session || bad gpu:slots:owner_units_until_last_session "$(tr '\n' ' ' < "$T/sl.a") / $o $(cat "$T/sl.err")"
     D=$T/slots_fifo; rm -rf "$D" "$T/sl.order"
-    ( RIGVK_GPU_SLOTS=3 RIGVK_GPU_SLOT_CTX=2 RIGVK_GPU_SLOT_DIR="$D" timeout 60 "$SH" $RV 2500 0 0 2>&1 | sed -u 's/^/A /' >> "$T/sl.order" ) &
+    ( RIGVK_GPU_SLOTS=3 RIGVK_GPU_SLOT_CTX=2 RIGVK_GPU_SLOT_DIR="$D" timeout 60 "$SH" $RV 2500 0 0 2>&1 | sed -u 's/^/A /' >> "$T/sl.order" ) & p1=$!
     slot_wait_open "$T/sl.order"
-    ( RIGVK_GPU_SLOTS=3 RIGVK_GPU_SLOT_CTX=3 RIGVK_GPU_SLOT_DIR="$D" timeout 60 "$SH" $RV 500 0 0 2>&1 | sed -u 's/^/B /' >> "$T/sl.order" ) &
+    ( RIGVK_GPU_SLOTS=3 RIGVK_GPU_SLOT_CTX=3 RIGVK_GPU_SLOT_DIR="$D" timeout 60 "$SH" $RV 500 0 0 2>&1 | sed -u 's/^/B /' >> "$T/sl.order" ) & p2=$!
     sleep 0.5
-    ( RIGVK_GPU_SLOTS=3 RIGVK_GPU_SLOT_CTX=1 RIGVK_GPU_SLOT_DIR="$D" timeout 60 "$SH" $RV 0 0 0 2>&1 | sed -u 's/^/C /' >> "$T/sl.order" ) &
-    wait
+    ( RIGVK_GPU_SLOTS=3 RIGVK_GPU_SLOT_CTX=1 RIGVK_GPU_SLOT_DIR="$D" timeout 60 "$SH" $RV 0 0 0 2>&1 | sed -u 's/^/C /' >> "$T/sl.order" ) & p3=$!
+    wait $p1 $p2 $p3
     [ "$(tr '\n' ' ' < "$T/sl.order")" = "A open st=0 A closed 0 B open st=0 B closed 0 C open st=0 C closed 0 " ] && ok gpu:slots:fifo_no_overtake || bad gpu:slots:fifo_no_overtake "$(tr '\n' ' ' < "$T/sl.order")"
     D=$T/slots_vram; rm -rf "$D"; vp=""
-    for i in 1 2 3 4; do RIGVK_GPU_SLOTS=machine RIGVK_GPU_SLOT_VRAM_MB=1536 RIGVK_GPU_SLOT_DIR="$D" "$SH" $RV 4000 0 0 > "$T/sl.v$i" 2>&1 & vp="$vp $!"; slot_wait_open "$T/sl.v$i"; done
+    for i in 1 2 3 4; do RIGVK_GPU_SLOTS=machine RIGVK_GPU_SLOT_VRAM_MB=1536 RIGVK_GPU_SLOT_DIR="$D" "$SH" $RV 8000 0 0 > "$T/sl.v$i" 2>&1 & vp="$vp $!"; slot_wait_open "$T/sl.v$i"; done
     o=$(RIGVK_GPU_SLOTS=machine RIGVK_GPU_SLOT_VRAM_MB=1536 RIGVK_GPU_SLOT_WAIT_MS=500 RIGVK_GPU_SLOT_DIR="$D" timeout 60 "$SH" $RV 0 0 0 2>"$T/sl.err"); wait $vp
     [ "$(cat "$T/sl.v1" "$T/sl.v2" "$T/sl.v3" "$T/sl.v4" | grep -c 'open st=0')" = 4 ] && [ "$o" = "open st=-3" ] && grep -qxE '\{"err":"rigvk_slot","reason":"timeout",'"$TL"',"blocked":"vram","ctx":1,"vram_mb":1536,"ctx_used":4,"ctx_total":8,"vram_used_mb":6144,"vram_total_mb":6144\}' "$T/sl.err" && ok gpu:slots:fifth_big_session_waits_on_vram || bad gpu:slots:fifth_big_session_waits_on_vram "$o $(cat "$T/sl.err")"
     D=$T/slots_wrap; rm -rf "$D" "$T/sl.up"
-    RIGVK_GPU_SLOTS=machine RIGVK_GPU_SLOT_DIR="$D" $RV --slot --ctx 7 --vram-mb 256 -- sh -c ': > "$1"; exec sleep 300' sh "$T/sl.up" & wpid=$!
+    rm -f "$T/sl.term"
+    RIGVK_GPU_SLOTS=machine RIGVK_GPU_SLOT_DIR="$D" $RV --slot --ctx 7 --vram-mb 256 -- sh -c 'trap "echo got > \"\$2\"; exit 3" TERM; : > "$1"; sleep 300 & wait' sh "$T/sl.up" "$T/sl.term" & wpid=$!
     slot_wait_file "$T/sl.up"
     RIGVK_GPU_SLOTS=machine RIGVK_GPU_SLOT_DIR="$D" "$SH" $RV 2500 0 0 > "$T/sl.a" 2>&1 & apid=$!
     slot_wait_open "$T/sl.a"
     o=$(RIGVK_GPU_SLOTS=machine RIGVK_GPU_SLOT_WAIT_MS=500 RIGVK_GPU_SLOT_DIR="$D" timeout 60 "$SH" $RV 0 0 0 2>"$T/sl.err"); wait $apid
     kill -TERM $wpid; wait $wpid; wc=$?
-    [ "$(head -1 "$T/sl.a")" = "open st=0" ] && [ "$o" = "open st=-3" ] && grep -qxE '\{"err":"rigvk_slot","reason":"timeout",'"$TL"',"blocked":"ctx","ctx":1,"vram_mb":0,"ctx_used":8,"ctx_total":8,"vram_used_mb":256,"vram_total_mb":6144\}' "$T/sl.err" && [ "$wc" = 143 ] && ok gpu:slots:wrapper_ctx7_plus_one || bad gpu:slots:wrapper_ctx7_plus_one "$(cat "$T/sl.a") / $o $(cat "$T/sl.err") wrapper=$wc"
+    [ "$(head -1 "$T/sl.a")" = "open st=0" ] && [ "$o" = "open st=-3" ] && grep -qxE '\{"err":"rigvk_slot","reason":"timeout",'"$TL"',"blocked":"ctx","ctx":1,"vram_mb":0,"ctx_used":8,"ctx_total":8,"vram_used_mb":256,"vram_total_mb":6144\}' "$T/sl.err" && [ "$wc" = 3 ] && [ "$(cat "$T/sl.term" 2>/dev/null)" = got ] && ok gpu:slots:wrapper_ctx7_plus_one || bad gpu:slots:wrapper_ctx7_plus_one "$(cat "$T/sl.a") / $o $(cat "$T/sl.err") wrapper=$wc"
     rm -f "$T/sl.up"
     RIGVK_GPU_SLOTS=machine RIGVK_GPU_SLOT_DIR="$D" $RV --slot --ctx 8 -- sh -c ': > "$1"; exec sleep 300' sh "$T/sl.up" & wpid=$!
     slot_wait_file "$T/sl.up"
@@ -459,10 +462,10 @@ closed 0" ] && ok gpu:slots:machine_env_overrides_config || bad gpu:slots:machin
     env -u RIGVK_GPU_SLOTS RIGVK_GPU_SLOT_DIR="$T/slots_wrap_unset" $RV --slot --ctx 3 -- sh -c 'exit 5'; wc2=$?
     [ "$wc" = 7 ] && [ "$wc2" = 5 ] && [ ! -e "$T/slots_wrap_unset" ] && ok gpu:slots:wrapper_exit_code || bad gpu:slots:wrapper_exit_code "$wc $wc2"
     D=$T/slots_res; rm -rf "$D"
-    o=$(RIGVK_GPU_SLOTS=machine RIGVK_GPU_SLOT_CTX_TOTAL=2 RIGVK_GPU_SLOT_DIR="$D" $RV --slot --ctx 2 --vram-mb 100 -- sh -c '
+    o=$(RIGVK_GPU_SLOTS=machine RIGVK_GPU_SLOT_CTX_TOTAL=2 RIGVK_GPU_SLOT_WAIT_MS=2000 RIGVK_GPU_SLOT_DIR="$D" timeout 60 $RV --slot --ctx 2 --vram-mb 100 -- sh -c '
       S=$1; RV=$2; T=$3
-      RIGVK_GPU_SLOT_WAIT_MS=2000 "$S" $RV 1500 0 0 > "$T/sl.r1" 2>&1 & p1=$!
-      RIGVK_GPU_SLOT_WAIT_MS=2000 "$S" $RV 1500 0 0 > "$T/sl.r2" 2>&1 & p2=$!
+      "$S" $RV 4000 0 0 > "$T/sl.r1" 2>&1 & p1=$!
+      "$S" $RV 4000 0 0 > "$T/sl.r2" 2>&1 & p2=$!
       for _ in $(seq 300); do grep -q "open st=" "$T/sl.r1" && grep -q "open st=" "$T/sl.r2" && break; sleep 0.1; done
       "$S" $RV 0 0 0 2>&1; wait $p1 $p2
       echo "$RIGVK_GPU_SLOT_RESERVATION" | cut -c1-2' sh "$SH" $RV "$T" 2>&1)
@@ -476,9 +479,9 @@ open st=-3' ] && ok gpu:slots:reservation_draws_and_never_waits || bad gpu:slots
     D=$T/slots_nest; rm -rf "$D"
     o=$(RIGVK_GPU_SLOTS=machine RIGVK_GPU_SLOT_DIR="$D" $RV --slot --ctx 8 -- sh -c '
       RV=$1
-      $RV --slot --ctx 7 -- sh -c "$RV --slot --ctx 7 -- sh -c \"echo inner_ok; sleep 1\" & sleep 0.3; $RV --slot --ctx 1 -- true; echo inner_extra=\$?; wait" &
-      sleep 0.2
-      $RV --slot --ctx 1 -- sh -c "sleep 0.5; echo sibling_ok"; $RV --slot --ctx 2 -- true; echo sibling2=$?
+      $RV --slot --ctx 7 -- sh -c "$RV --slot --ctx 7 -- sh -c \"echo inner_ok; sleep 4\" & sleep 1; $RV --slot --ctx 1 -- true; echo inner_extra=\$?; wait" &
+      sleep 2
+      $RV --slot --ctx 1 -- sh -c "echo sibling_ok"; $RV --slot --ctx 2 -- true; echo sibling2=$?
       wait' sh "$PWD/$RV" 2>&1)
     [ "$o" = 'inner_ok
 {"err":"rigvk_slot","reason":"reservation_exceeded","reserved_ctx":7,"reserved_vram_mb":0,"used_ctx":7,"used_vram_mb":0,"ctx":1,"vram_mb":0}
@@ -505,7 +508,7 @@ sibling2=125' ] && ok gpu:slots:nested_reservation || bad gpu:slots:nested_reser
     slot_wait_open "$T/sl.a"
     o=$(RIGVK_GPU_SLOTS=1 RIGVK_GPU_SLOT_WAIT_MS=300 RIGVK_GPU_SLOT_DIR="$D" timeout 60 "$SH" $RV 0 0 0 2>"$T/sl.err"); wait $apid
     [ "$o" = "open st=-3" ] && grep -qxE '\{"err":"rigvk_slot","reason":"timeout","waited_ms":([3-9][0-9]{2}|[1-9][0-9]{3,}),"pos":1,"blocked":"ctx","ctx":1,"vram_mb":0,"ctx_used":1,"ctx_total":1,"vram_used_mb":0,"vram_total_mb":0\}' "$T/sl.err" && ok gpu:slots:wait_limit || bad gpu:slots:wait_limit "$o $(cat "$T/sl.err")"
-    D=$T/slots_mc; rm -rf "$D"; F=$PWD/$T/slots_fake_node; : > "$F"
+    D=$T/slots_mc; rm -rf "$D"; F=$(cd "$T" && pwd)/slots_fake_node; : > "$F"
     sleep 300 7<"$F" & h1=$!; sleep 300 7<"$F" & h2=$!
     RIGVK_GPU_SLOTS=1 RIGVK_GPU_MAX_CLIENTS=2 RIGVK_TEST_CLIENT_NODE="$F" RIGVK_GPU_SLOT_WAIT_MS=20000 RIGVK_GPU_SLOT_DIR="$D" "$SH" $RV 0 0 0 > "$T/sl.b" 2>&1 & bpid=$!
     sleep 1.5; pre=$(cat "$T/sl.b"); t0=$(date +%s); kill $h1; wait $h1 2>/dev/null; wait $bpid; t1=$(date +%s)
@@ -573,7 +576,7 @@ closed 0" ] && echo "$o2" | grep -qE '"reason":"timeout",.*"blocked":"clients",.
   done
   [ "$(ls "$P" | grep -c '^rigvk-0000000000000000\|\.tmp$')" = 0 ] && [ -e "$f.lock" ] && ok gpu:pcache:prune || bad gpu:pcache:prune "$(ls "$P")"
   rm -rf "$P"
-  for i in 1 2 3 4; do pcrun >"$T/pcache_par$i" & done; wait
+  pcp=""; for i in 1 2 3 4; do pcrun >"$T/pcache_par$i" & pcp="$pcp $!"; done; wait $pcp
   par=0; for i in 1 2 3 4; do case "$(cat "$T/pcache_par$i")" in "pcache=1 $h0"|"pcache=2 $h0") ;; *) par=1 ;; esac; done
   [ "$par" = 0 ] && [ "$(pcrun)" = "pcache=1 $h0" ] && [ "$(ls "$P" | grep -c '\.pc$')" = 1 ] && [ -z "$(ls "$P" | grep '\.tmp$')" ] && ok gpu:pcache:parallel_helpers || bad gpu:pcache:parallel_helpers "$(cat "$T"/pcache_par*) $(ls "$P")"
   rm -rf "$P"; P=off; r=$(pcrun); P="$T/pcache"
@@ -599,7 +602,7 @@ elif [ -n "$tier_failed" ]; then echo '{"test":"gpu:e2e","skipped":"no machine-q
 elif [ "$gpu_hw" = 1 ] && [ -f /usr/include/vulkan/vulkan.h ] && command -v vulkaninfo >/dev/null; then
   [ -z "$VI" ] && bad gpu:tier "GPU present but vulkaninfo failed for 60 s" || bad gpu:tier "make build/rigvk failed"
 else echo '{"test":"gpu:e2e","skipped":"no vulkan headers/vulkaninfo/device"}'; fi
-if [ -n "$gpu_res" ]; then kill -TERM $gpu_res; wait $gpu_res 2>/dev/null; unset RIGVK_GPU_SLOT_RESERVATION; fi
+if [ -n "$gpu_res" ]; then kill -TERM $gpu_res; wait $gpu_res 2>/dev/null; trap - EXIT INT TERM HUP; unset RIGVK_GPU_SLOT_RESERVATION; fi
 err not_in_kernel
 err bad_literal_i32 bad_literal
 err bad_literal_i32_neg bad_literal

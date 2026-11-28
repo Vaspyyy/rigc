@@ -2304,11 +2304,13 @@ static void slot_scan(int dfd, const char *key, uint64_t ticket, SlotScan *s) {
   struct dirent *e;
   while ((e = readdir(d))) {
     const char *n = e->d_name;
-    int h = n[0] == 'h' && n[1] == '-', q = n[0] == 'q' && n[1] == '-';
-    if (!h && !q) continue;
+    int h = n[0] == 'h' && n[1] == '-', q = n[0] == 'q' && n[1] == '-', rr = n[0] == 'r' && n[1] == '-';
+    if (!h && !q && !rr) continue;
     if (!slot_alive(dfd, n)) { unlinkat(dfd, n, 0); continue; }
+    if (rr) continue;
     if (q) { if (strtoull(n + 2, NULL, 10) < ticket) s->ahead++; continue; }
-    if (s->nh < 256) s->hp[s->nh++] = (pid_t)atoi(n + 2);
+    size_t nl0 = strlen(n);
+    if (s->nh < 256 && !(nl0 > 2 && !strcmp(n + nl0 - 2, "-w"))) s->hp[s->nh++] = (pid_t)atoi(n + 2);
     char b[600] = {0};
     int fd = openat(dfd, n, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
     if (fd < 0) continue;
@@ -2356,9 +2358,10 @@ static void slot_config(int dfd, long *ctx, long *vram, long *maxc, long *limit)
   if (cf < 0 || fstat(cf, &cs) || !S_ISREG(cs.st_mode)) slot_fail("bad_config", "");
   char b[8192];
   size_t n = 0;
-  for (ssize_t r; n < sizeof b && (r = read(cf, b + n, sizeof b - n)) > 0; ) n += (size_t)r;
+  ssize_t r = 0;
+  while (n < sizeof b && (r = read(cf, b + n, sizeof b - n)) > 0) n += (size_t)r;
   close(cf);
-  if (n == sizeof b || memchr(b, 0, n)) slot_fail("bad_config", "");
+  if (r < 0 || n == sizeof b || memchr(b, 0, n)) slot_fail("bad_config", "");
   b[n] = 0;
   for (char *l = b, *nx; l; l = nx) {
     nx = strchr(l, '\n');
@@ -2387,6 +2390,7 @@ static int env_range(const char *name, long *out, long lo, long hi, const char *
   return h;
 }
 static char slot_token[320], slot_dirpath[4096];
+static int slot_is_wrapper;
 static void slot_reserved(int dfd, const char *tok, long cctx, long cvram) {
   char x[512], b[600] = {0}, pre[256], rn[300], body[64];
   if ((strncmp(tok, "h-", 2) && strncmp(tok, "r-", 2)) || strchr(tok, '/') || strlen(tok) >= 200) slot_fail("bad_reservation", "");
@@ -2514,7 +2518,7 @@ static void slot_take(uint64_t parent, long cctx, long cvram) {
     int ok_clients = sc.owner || !maxc || clients < maxc;
     blocked = !head ? "queue" : !room_c ? "ctx" : !room_v ? "vram" : !ok_clients ? "clients" : "";
     if (!*blocked) {
-      snprintf(hn, sizeof hn, "h-%d-%llu", (int)getpid(), (unsigned long long)now_us());
+      snprintf(hn, sizeof hn, "h-%d-%llu%s", (int)getpid(), (unsigned long long)now_us(), slot_is_wrapper ? "-w" : "");
       snprintf(body, sizeof body, "%ld %ld %s\n", cctx, cvram, key);
       slot_fd = slot_file(dfd, hn, body);
       snprintf(slot_token, sizeof slot_token, "%s", hn);
@@ -2539,7 +2543,7 @@ static void slot_take(uint64_t parent, long cctx, long cvram) {
             (unsigned long long)(now_us() - t0), cctx, cvram, sc.owner, clients, maxc);
 }
 static pid_t wrap_child;
-static void wrap_forward(int sig) { if (wrap_child > 0) kill(wrap_child, sig); }
+static void wrap_forward(int sig) { if (wrap_child > 0) kill(-wrap_child, sig); }
 static int slot_wrap(int argc, char **argv) {
   long cctx = 1, cvram = 0;
   int i = 2;
@@ -2554,6 +2558,7 @@ static int slot_wrap(int argc, char **argv) {
   if (i + 1 >= argc) { fprintf(stderr, "{\"err\":\"rigvk_slot\",\"reason\":\"usage\"}\n"); return 2; }
   char **cmd = argv + i + 1;
   trace_time = getenv("RIGVK_TIME") != NULL;
+  slot_is_wrapper = 1;
   slot_take((uint64_t)getpid(), cctx, cvram);
   if (slot_token[0]) {
     setenv("RIGVK_GPU_SLOT_RESERVATION", slot_token, 1);
@@ -2566,17 +2571,22 @@ static int slot_wrap(int argc, char **argv) {
   sigemptyset(&fw);
   sigaddset(&fw, SIGTERM); sigaddset(&fw, SIGINT); sigaddset(&fw, SIGHUP);
   sigprocmask(SIG_BLOCK, &fw, &old);
-  struct sigaction sa = {.sa_handler = wrap_forward};
+  struct sigaction sa = {.sa_handler = wrap_forward}, prev;
   sigemptyset(&sa.sa_mask);
-  sigaction(SIGTERM, &sa, NULL);
-  sigaction(SIGINT, &sa, NULL);
-  sigaction(SIGHUP, &sa, NULL);
+  const int fsig[3] = {SIGTERM, SIGINT, SIGHUP};
+  int ign[3];
+  for (int k = 0; k < 3; ++k) {
+    sigaction(fsig[k], NULL, &prev);
+    ign[k] = prev.sa_handler == SIG_IGN;
+    if (!ign[k]) sigaction(fsig[k], &sa, NULL);
+  }
   pid_t ch = fork();
   if (ch < 0) slot_fail("fork", "");
-  if (ch) { wrap_child = ch; sigprocmask(SIG_SETMASK, &old, NULL); }
+  if (ch) { setpgid(ch, ch); wrap_child = ch; sigprocmask(SIG_SETMASK, &old, NULL); }
   if (!ch) {
     close(pfd[0]);
-    signal(SIGTERM, SIG_DFL); signal(SIGINT, SIG_DFL); signal(SIGHUP, SIG_DFL);
+    setpgid(0, 0);
+    for (int k = 0; k < 3; ++k) signal(fsig[k], ign[k] ? SIG_IGN : SIG_DFL);
     sigprocmask(SIG_SETMASK, &old, NULL);
     prctl(PR_SET_PDEATHSIG, SIGTERM);
     if (getppid() != me) _exit(127);
@@ -2593,6 +2603,7 @@ static int slot_wrap(int argc, char **argv) {
   close(pfd[0]);
   int st = 0;
   while (waitpid(wrap_child, &st, 0) < 0 && errno == EINTR) {}
+  wrap_child = 0;
   if (r == (ssize_t)sizeof e) {
     fprintf(stderr, "{\"err\":\"rigvk_slot\",\"reason\":\"exec\",\"errno\":%d}\n", e);
     return 127;
