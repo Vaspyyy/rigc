@@ -92,7 +92,8 @@ static const u8 gp_order[14] = {RAX, RCX, RDX, RSI, RDI, R8, R9, R10, RBX, RBP, 
 static const u8 gp_callee_list[6] = {RBX, RBP, R12, R13, R14, R15};
 
 enum { O_NOP, O_BIN, O_CMP, O_CAST, O_FMA, O_LOAD, O_STORE, O_PTRADD, O_CALL, O_SYS, O_ALLOCA, O_STR, O_BR, O_BRC, O_RET,
-       O_ICALL, O_SPAWN, O_FNADDR, O_ATOM, O_FENCE, O_TRAP, O_GID, O_SEL, O_VLANE };
+       O_ICALL, O_SPAWN, O_FNADDR, O_ATOM, O_FENCE, O_TRAP, O_GID, O_SEL, O_VLANE, O_LDS, O_BARRIER };
+enum { LD_LOAD, LD_STORE, LD_ADD, LD_MIN, LD_MAX };
 enum { VL_EXTRACT, VL_INSERT, VL_DOT3, VL_DOT4 };
 enum { A_ADD, A_CAS, A_LOAD, A_STORE, A_MIN, A_MAX, A_XCHG };
 enum { E_SYS = 1, E_ALLOC = 2, E_WRITE = 4, E_IND = 8, E_CALL = 16 };
@@ -110,7 +111,7 @@ static const u8 tr_glsl[] = {13, 14, 15, 16, 17, 18, 27, 29, 28, 30, 26, 25};
 INL int isround(u8 k) { return k == K_FLOOR || (k >= K_CEIL && k <= K_ROUND); }
 INL int isfs(u8 t) { return t == TF || t == TF32; }
 enum { KW_NONE, KW_BIN, KW_CMP, KW_CAST, KW_FMA, KW_LOAD, KW_STORE, KW_PTRADD, KW_CALL, KW_SYS, KW_ALLOCA, KW_SIZEOF, KW_FIELD, KW_STR,
-       KW_BR, KW_BRP, KW_RET, KW_ICALL, KW_SPAWN, KW_FNADDR, KW_ATOM, KW_ASTORE, KW_FENCE, KW_GID, KW_SPVMOD, KW_SEL, KW_VLANE };
+       KW_BR, KW_BRP, KW_RET, KW_ICALL, KW_SPAWN, KW_FNADDR, KW_ATOM, KW_ASTORE, KW_FENCE, KW_GID, KW_SPVMOD, KW_SEL, KW_VLANE, KW_LDS, KW_LDSST, KW_BARRIER };
 enum { F_FUSE = 1, F_MEM = 2, F_RMW = 4, F_UNAL = 8 };
 enum { VF_CONST = 1, VF_REDUCE = 2 };
 enum { PH_READ, PH_SCAN, PH_LEX, PH_PARSE, PH_ANALYZE, PH_CODEGEN, PH_LINK, PH_WRITE, NPH };
@@ -193,7 +194,7 @@ typedef struct W {
   u32 alloca_cur, cur, term;
   u8 has_mem, has_hint, np, ret, is_worker, inl, inl_depth, noframe, eff, eff_decl, kernel, first_user;
   u16 nreq, nens;
-  u32 eff_s, eff_e, post_blk, pend_edge, wg[3];
+  u32 eff_s, eff_e, post_blk, pend_edge, wg[3], lds_bytes;
   u8 pt[MAXP];
   u32 pids[MAXP];
   u32 fname_s, fname_n;
@@ -259,7 +260,7 @@ typedef struct {
   struct SrcFile *files;
   FnRec *kfns;
   u32 trfn_s[12], trfn_n[12];
-  OpE ops[512];
+  OpE ops[1024];
 } G;
 static G g;
 #define src (g.srcp)
@@ -607,17 +608,17 @@ static void op_reg(const char *a, const char *b, u8 kw, u8 sub, u8 t, u8 rt) {
   for (; *a; a++) buf[n++] = (u8)*a;
   if (b) { buf[n++] = '.'; for (; *b; b++) buf[n++] = (u8)*b; }
   K16 k = key16(buf, n);
-  u32 h = hc(k) & 511;
-  while (g.ops[h].kw) h = (h + 1) & 511;
+  u32 h = hc(k) & 1023;
+  while (g.ops[h].kw) h = (h + 1) & 1023;
   g.ops[h] = (OpE){k.a, k.b, kw, sub, t, rt};
 }
 INL OpE *op_find(K16 k) {
-  u32 h = hc(k) & 511;
+  u32 h = hc(k) & 1023;
   for (;;) {
     OpE *o = &g.ops[h];
     if (LIKELY(o->a == k.a && o->b == k.b)) return o;
     if (!o->kw) return 0;
-    h = (h + 1) & 511;
+    h = (h + 1) & 1023;
   }
 }
 static const u8 cast_from[] = {TI, TF, TB, TF32, TF, TF32, TI, TP, TI, TI, TU8, TI, TI, TI, TI}, cast_to[] = {TF, TI, TI, TF, TF32, TV8, TP, TI, TU8, TI8, TI, TI, TI, TI, TI};
@@ -720,6 +721,16 @@ static void op_init(void) {
   op_reg("fnaddr", 0, KW_FNADDR, 0, 0, TP);
   op_reg("fence", 0, KW_FENCE, 0, 0, 0);
   op_reg("global_id", 0, KW_GID, 0, 0, TI);
+  op_reg("local_id", 0, KW_GID, 1, 0, TI);
+  op_reg("group_id", 0, KW_GID, 2, 0, TI);
+  op_reg("barrier", 0, KW_BARRIER, 0, 0, 0);
+  {
+    static const u8 lt4[] = {TI32, TF32, TV4};
+    for (int j = 0; j < 3; j++) { op_reg("lds_load", tname[lt4[j]], KW_LDS, LD_LOAD, lt4[j], lt4[j]); op_reg("lds_store", tname[lt4[j]], KW_LDSST, LD_STORE, lt4[j], TV); }
+    op_reg("lds_add", "i32", KW_LDS, LD_ADD, TI32, TI32);
+    op_reg("lds_min", "i32", KW_LDS, LD_MIN, TI32, TI32);
+    op_reg("lds_max", "i32", KW_LDS, LD_MAX, TI32, TI32);
+  }
   op_reg("spirv_module", 0, KW_SPVMOD, 0, 0, TP);
   op_reg("loadu", "f32x8", KW_LOAD, 1, TV8, TV8);
   op_reg("storeu", "f32x8", KW_STORE, 1, TV8, TV);
@@ -1485,9 +1496,21 @@ static void parse_def(void) {
     nocomma(a);
     need(a, TI);
     if (!(w->vals[a.id].fl & VF_CONST) || w->vals[a.id].bits > 2) fail("bad_literal", a.s, a.e, "global_id 0:i64 | 1:i64 | 2:i64");
-    if (w->kernel != 1) fail("kernel_only", s, a.e, "global_id only inside kernel fn (pass it to helper fns as a param)");
+    if (w->kernel != 1) fail("kernel_only", s, a.e, "global_id/local_id/group_id only inside kernel fn (pass it to helper fns as a param)");
     x->op = O_GID;
+    x->sub = o->sub;
     x->aux = (u32)w->vals[a.id].bits;
+    break;
+  }
+  case KW_LDS: {
+    if (w->kernel != 1 || !w->lds_bytes) fail("kernel_only", os, oe, "lds ops only inside a kernel fn with a shared [BYTES] clause");
+    Opnd a = operand();
+    need(a, TI32);
+    x->op = O_LDS;
+    x->sub = o->sub;
+    x->a = a.id;
+    if (o->sub == LD_LOAD) nocomma(a);
+    else { comma(a); Opnd b = operand(); nocomma(b); need(b, TI32); x->b = b.id; }
     break;
   }
   case KW_SPVMOD:
@@ -1721,7 +1744,7 @@ static void parse_body(void) {
     if (UNLIKELY(e == s)) fail("syntax", s, s, "}");
     if (c0 == '}') { tp += 2; break; }
     OpE *o = e - s <= 16 ? op_find(key16(src + s, e - s)) : 0;
-    if (o && (o->kw == KW_BR || o->kw == KW_BRP || o->kw == KW_RET || o->kw == KW_CALL || o->kw == KW_STORE || o->kw == KW_ICALL || o->kw == KW_ASTORE || o->kw == KW_FENCE)) {
+    if (o && (o->kw == KW_BR || o->kw == KW_BRP || o->kw == KW_RET || o->kw == KW_CALL || o->kw == KW_STORE || o->kw == KW_ICALL || o->kw == KW_ASTORE || o->kw == KW_FENCE || o->kw == KW_LDSST || o->kw == KW_BARRIER)) {
       if (UNLIKELY(w->term)) fail("unreachable", s, s, "block label before instruction");
       if (UNLIKELY(w->kernel) && (o->kw == KW_ICALL || (o->kw == KW_ASTORE && o->t != TI32) || o->kw == KW_FENCE || (o->kw == KW_STORE && !kernel_ok(&(Ins){.op = O_STORE, .t = o->t, .fl = o->sub == 1 ? F_UNAL : 0, .nx = o->sub > 1 ? nx_of[o->sub] : 0}))))
         kop_fail(s, e);
@@ -1730,6 +1753,16 @@ static void parse_body(void) {
       else if (o->kw == KW_CALL) { Ins *x = ins_slot(); u32 rid; if (!parse_call(x, TV, s, &rid)) w->nins++; }
       else if (o->kw == KW_ICALL) { Ins *x = ins_slot(); parse_icall(x, TV); w->nins++; }
       else if (o->kw == KW_FENCE) { w->eff |= E_WRITE; ins_push(mk(O_FENCE, TV)); }
+      else if (o->kw == KW_BARRIER || o->kw == KW_LDSST) {
+        if (w->kernel != 1 || (o->kw == KW_LDSST && !w->lds_bytes)) fail("kernel_only", s, e, "barrier/lds_store only inside a kernel fn (lds_store needs a shared [BYTES] clause)");
+        Ins x = mk(o->kw == KW_BARRIER ? O_BARRIER : O_LDS, o->kw == KW_BARRIER ? TV : o->t);
+        if (o->kw == KW_LDSST) {
+          Opnd a = operand(); comma(a); need(a, TI32);
+          Opnd v = operand(); nocomma(v); need(v, o->t);
+          x.sub = LD_STORE; x.a = a.id; x.b = v.id;
+        }
+        ins_push(x);
+      }
       else if (o->kw == KW_STORE || o->kw == KW_ASTORE) {
         Opnd p = operand();
         comma(p);
@@ -2312,7 +2345,7 @@ static void analyze(void) {
         else if (x->sub == A_MIN || x->sub == A_MAX || (x->sub == A_ADD && x->t == TF32)) oc[noc++] = (Clob){pos - 1, 1u << RAX, NONE};
         goto plain;
       case O_BIN:
-        if (!isvec(x->t) && (x->sub == B_DIV || x->sub == B_REM)) oc[noc++] = (Clob){pos - 1, (1u << RAX) | (1u << RDX), x->a};
+        if (!isvec(x->t) && (x->sub == B_DIV || x->sub == B_REM)) oc[noc++] = (Clob){pos - 1, (1u << RAX) | (1u << RDX), x->a == x->b ? NONE : x->a};
       /* fallthrough */
       default:
       plain:
@@ -2596,6 +2629,7 @@ static void move1(Loc d, Loc s) {
     else if (s.bits == 0) vx(0, 1, 0, 0, (u8)d.r, 0x57, (u8)d.r, RR((u8)d.r));
     else vld((u8)d.r, (Rm){(i32)pool_get(s.bits), -1, -1, 1, M_RIP}, t);
   } else if (s.k == L_REG) vst(SL((u32)d.off), (u8)s.r, t);
+  else if (s.k == L_IMM && vslot(t) > 8) { for (u32 k = 0; k < vslot(t); k += 8) imm_store(SL((u32)d.off + k), s.bits, 1); }
   else if (s.k == L_IMM) imm_store(SL((u32)d.off), s.bits, t == TF);
   else
     for (u32 k = 0; k < vslot(t); k += 8) { rx(0, 0xFF, 6, SL((u32)s.off + k)); rx(0, 0x8F, 0, SL((u32)d.off + k)); }
@@ -3836,6 +3870,7 @@ static void parse_item(u32 s, u32 e) {
   w->post_blk = w->pend_edge = NONE;
   w->first_user = 1;
   w->wg[0] = 64;
+  w->lds_bytes = 0;
   w->wg[1] = w->wg[2] = 1;
   if (w->kernel == 2) {
     int bad = is256(w->ret);
@@ -3865,6 +3900,14 @@ static void parse_item(u32 s, u32 e) {
       }
       expect(']');
       w->eff_e = tp[-1];
+    } else if (hn == 6 && !memcmp(src + hs, "shared", 6) && w->kernel == 1) {
+      tp += 2;
+      expect('[');
+      u64 v;
+      if (!pint(src + TKS, TKE - TKS, &v) || !v || v > 49152 || (v & 3)) fail("bad_literal", TKS, TKE, "shared bytes 4..49152, multiple of 4");
+      w->lds_bytes = (u32)v;
+      tp += 2;
+      expect(']');
     } else if (hn == 9 && !memcmp(src + hs, "workgroup", 9) && w->kernel) {
       tp += 2;
       expect('[');
@@ -4438,7 +4481,7 @@ typedef struct { u32 *w; u32 n; } SBuf;
 typedef struct { u32 type, lo, hi, id; } SConst;
 static SBuf sb[NSB];
 static u32 spv_next = 1;
-static u32 st_void, st_fn, st_bool, st_u64, st_u32, st_f32, st_f64, st_v3, st_pin, st_gid, st_glsl, st_true, st_false, st_v4, st_bv4, st_uv4, sc_v4z, sc_v4m, sc_uv4z;
+static u32 st_void, st_fn, st_bool, st_u64, st_u32, st_f32, st_f64, st_v3, st_pin, st_gid, st_glsl, st_true, st_false, st_v4, st_bv4, st_uv4, sc_v4z, sc_v4m, sc_uv4z, st_lid, st_wid, st_wgu32;
 static u32 st_psb[NTYPES], st_pcp[NTYPES], st_psb32;
 static SConst *sconsts;
 static u32 nsconsts;
@@ -4514,9 +4557,14 @@ static void spv_init(void) {
   st_uv4 = sid(); sop(SB_TYPES, 23, 4); spw(SB_TYPES, st_uv4); spw(SB_TYPES, st_u32); spw(SB_TYPES, 4);
   st_pin = sid(); sop(SB_TYPES, 32, 4); spw(SB_TYPES, st_pin); spw(SB_TYPES, 1); spw(SB_TYPES, st_v3);
   st_gid = sid(); sop(SB_TYPES, 59, 4); spw(SB_TYPES, st_pin); spw(SB_TYPES, st_gid); spw(SB_TYPES, 1);
+  st_lid = sid(); sop(SB_TYPES, 59, 4); spw(SB_TYPES, st_pin); spw(SB_TYPES, st_lid); spw(SB_TYPES, 1);
+  st_wid = sid(); sop(SB_TYPES, 59, 4); spw(SB_TYPES, st_pin); spw(SB_TYPES, st_wid); spw(SB_TYPES, 1);
+  st_wgu32 = sid(); sop(SB_TYPES, 32, 4); spw(SB_TYPES, st_wgu32); spw(SB_TYPES, 4); spw(SB_TYPES, st_u32);
   st_true = sid(); sop(SB_TYPES, 41, 3); spw(SB_TYPES, st_bool); spw(SB_TYPES, st_true);
   st_false = sid(); sop(SB_TYPES, 42, 3); spw(SB_TYPES, st_bool); spw(SB_TYPES, st_false);
   sop(SB_DEC, 71, 4); spw(SB_DEC, st_gid); spw(SB_DEC, 11); spw(SB_DEC, 28);
+  sop(SB_DEC, 71, 4); spw(SB_DEC, st_lid); spw(SB_DEC, 11); spw(SB_DEC, 27);
+  sop(SB_DEC, 71, 4); spw(SB_DEC, st_wid); spw(SB_DEC, 11); spw(SB_DEC, 26);
 }
 
 static u32 *dom_tree(u32 n, u32 root, u32 *soff, u32 *sadj, u32 *poff, u32 *padj, u32 *rnum) {
@@ -4563,7 +4611,7 @@ static int kernel_ok(const Ins *x) {
   case O_CAST: return (x->sub < K_SPLATB && x->sub != K_SPLAT) || (x->sub == K_SPLAT && x->t == TV4) || ((x->sub == K_SQRT || isround(x->sub) || x->sub == K_ABS) && !is256(x->t)) || x->sub >= K_SITOFP32;
   case O_LOAD: case O_STORE: return (!(x->fl & F_UNAL) || x->t == TV4) && !x->pf && ((!x->nx && (x->t == TI || x->t == TP || x->t == TF || x->t == TF32 || x->t == TI32 || x->t == TV4)) || (x->nx == 4 && x->t == TI) || (x->op == O_LOAD && x->nx && x->t == TI));
   case O_SEL: return !is256(x->t);
-  case O_PTRADD: case O_BR: case O_BRC: case O_RET: case O_GID: case O_CALL: case O_VLANE: return 1;
+  case O_PTRADD: case O_BR: case O_BRC: case O_RET: case O_GID: case O_CALL: case O_VLANE: case O_LDS: case O_BARRIER: return 1;
   case O_ATOM: return x->t == TI32 || (x->t == TF32 && x->sub == A_ADD);
   default: return 0;
   }
@@ -4885,10 +4933,19 @@ static int emit_spirv_try(u32 gi) {
     pcvar = sid();
     sop(SB_TYPES, 59, 4); spw(SB_TYPES, pt); spw(SB_TYPES, pcvar); spw(SB_TYPES, 9);
   }
+  u32 ldsvar = 0;
+  if (!helper && w->lds_bytes) {
+    u32 len = sconst_raw(st_u32, w->lds_bytes / 4, 0, 0), at = sid(), pt = sid();
+    sop(SB_TYPES, 28, 4); spw(SB_TYPES, at); spw(SB_TYPES, st_u32); spw(SB_TYPES, len);
+    sop(SB_TYPES, 32, 4); spw(SB_TYPES, pt); spw(SB_TYPES, 4); spw(SB_TYPES, at);
+    ldsvar = sid();
+    sop(SB_TYPES, 59, 4); spw(SB_TYPES, pt); spw(SB_TYPES, ldsvar); spw(SB_TYPES, 4);
+  }
   if (!helper) {
     u32 nl = w->fname_n, nw = nl / 4 + 1;
-    sop(SB_ENTRY, 15, 3 + nw + 1 + (pcvar != 0)); spw(SB_ENTRY, 5); spw(SB_ENTRY, fnid); sstr(SB_ENTRY, src + w->fname_s, nl); spw(SB_ENTRY, st_gid);
+    sop(SB_ENTRY, 15, 3 + nw + 3 + (pcvar != 0) + (ldsvar != 0)); spw(SB_ENTRY, 5); spw(SB_ENTRY, fnid); sstr(SB_ENTRY, src + w->fname_s, nl); spw(SB_ENTRY, st_gid); spw(SB_ENTRY, st_lid); spw(SB_ENTRY, st_wid);
     if (pcvar) spw(SB_ENTRY, pcvar);
+    if (ldsvar) spw(SB_ENTRY, ldsvar);
     sop(SB_EXEC, 16, 6); spw(SB_EXEC, fnid); spw(SB_EXEC, 17); spw(SB_EXEC, w->wg[0]); spw(SB_EXEC, w->wg[1]); spw(SB_EXEC, w->wg[2]);
     for (u32 i = 0; i < np_; i++) sptr(st_pcp, 9, w->pt[i]);
   }
@@ -5043,6 +5100,40 @@ static int emit_spirv_try(u32 gi) {
         sop(F0, op, 7); spw(F0, ty); spw(F0, d); spw(F0, pid); spw(F0, sc); spw(F0, sm); spw(F0, VOP(x->b));
         break;
       }
+      case O_BARRIER: {
+        u32 c2 = sconst_raw(st_u32, 2, 0, 0);
+        sop(F0, 224, 4); spw(F0, c2); spw(F0, c2); spw(F0, sconst_raw(st_u32, 0x108, 0, 0));
+        break;
+      }
+      case O_LDS: {
+        u32 n = x->t == TV4 ? 4 : 1, idx = sid(), pv[4], ws[4];
+        sop(F0, 194, 5); spw(F0, st_u32); spw(F0, idx); spw(F0, VOP(x->a)); spw(F0, sconst_raw(st_u32, 2, 0, 0));
+        for (u32 k = 0; k < n; k++) {
+          u32 ik = idx;
+          if (k) { ik = sid(); sop(F0, 128, 5); spw(F0, st_u32); spw(F0, ik); spw(F0, idx); spw(F0, sconst_raw(st_u32, k, 0, 0)); }
+          pv[k] = sid();
+          sop(F0, 65, 5); spw(F0, st_wgu32); spw(F0, pv[k]); spw(F0, ldsvar); spw(F0, ik);
+        }
+        if (x->sub == LD_LOAD) {
+          for (u32 k = 0; k < n; k++) {
+            u32 raw = x->t == TI32 ? d : sid();
+            sop(F0, 61, 4); spw(F0, st_u32); spw(F0, raw); spw(F0, pv[k]);
+            if (x->t != TI32) { ws[k] = x->t == TF32 ? d : sid(); sop(F0, 124, 4); spw(F0, st_f32); spw(F0, ws[k]); spw(F0, raw); }
+          }
+          if (x->t == TV4) { sop(F0, 80, 7); spw(F0, st_v4); spw(F0, d); for (u32 k = 0; k < 4; k++) spw(F0, ws[k]); }
+        } else if (x->sub == LD_STORE) {
+          for (u32 k = 0; k < n; k++) {
+            u32 v = VOP(x->b);
+            if (x->t == TV4) { u32 e = sid(); sop(F0, 81, 5); spw(F0, st_f32); spw(F0, e); spw(F0, v); spw(F0, k); v = e; }
+            if (x->t != TI32) { u32 u = sid(); sop(F0, 124, 4); spw(F0, st_u32); spw(F0, u); spw(F0, v); v = u; }
+            sop(F0, 62, 3); spw(F0, pv[k]); spw(F0, v);
+          }
+        } else {
+          sop(F0, x->sub == LD_ADD ? 234 : x->sub == LD_MIN ? 236 : 238, 7); spw(F0, st_u32); spw(F0, d); spw(F0, pv[0]);
+          spw(F0, sconst_raw(st_u32, 2, 0, 0)); spw(F0, sconst_raw(st_u32, 0, 0, 0)); spw(F0, VOP(x->b));
+        }
+        break;
+      }
       case O_VLANE:
         if (x->sub == VL_EXTRACT) { sop(F0, 81, 5); spw(F0, st_f32); spw(F0, d); spw(F0, VOP(x->a)); spw(F0, x->aux); }
         else if (x->sub == VL_INSERT) { sop(F0, 82, 6); spw(F0, st_v4); spw(F0, d); spw(F0, VOP(x->b)); spw(F0, VOP(x->a)); spw(F0, x->aux); }
@@ -5100,7 +5191,7 @@ static int emit_spirv_try(u32 gi) {
         break;
       case O_GID: {
         u32 v3 = sid(), c = sid();
-        sop(F0, 61, 4); spw(F0, st_v3); spw(F0, v3); spw(F0, st_gid);
+        sop(F0, 61, 4); spw(F0, st_v3); spw(F0, v3); spw(F0, x->sub == 1 ? st_lid : x->sub == 2 ? st_wid : st_gid);
         sop(F0, 81, 5); spw(F0, st_u32); spw(F0, c); spw(F0, v3); spw(F0, x->aux);
         sop(F0, 113, 4); spw(F0, st_u64); spw(F0, d); spw(F0, c);
         break;
@@ -5874,6 +5965,7 @@ int rigc_main(long *sp) {
     for (u32 i = 0; i < g.nitems; i++)
       if (g.items[i].kind == 1 || g.items[i].kind == 3 || g.items[i].inl) g.env = hash_text(src + g.items[i].s, g.items[i].e - g.items[i].s, g.env);
     if (g.spv_blob) g.env = hash_text(g.spv_blob, g.spv_blob_n, g.env);
+    g.env = hash_text((const u8 *)g.trfn_n, sizeof g.trfn_n, g.env);
     cache_load();
   }
   u64 maxch = (u64)g.srclen / (g.chunk_bytes ? g.chunk_bytes : 1) + 2;

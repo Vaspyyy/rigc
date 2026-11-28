@@ -1,0 +1,242 @@
+import "std/gpu.rig"
+
+kernel fn shk(%in: ptr, %out: ptr) -> void
+  workgroup [64, 1, 1]
+  shared [1792]
+{
+entry:
+  %g: i64 = global_id 0:i64
+  %l64: i64 = local_id 0:i64
+  %grp: i64 = group_id 0:i64
+  %li: i32 = trunc.i32 %l64
+  %first: bool = eq.i32 %li, 0:i32
+  br %first, init, start
+init:
+  lds_store.i32 512:i32, 0:i32
+  lds_store.i32 516:i32, 0:i32
+  lds_store.i32 520:i32, 0:i32
+  br start
+start:
+  barrier
+  %go: i64 = mul.i64 %g, 4:i64
+  %pi: ptr = ptradd.ptr %in, %go
+  %v: f32 = load.f32 %pi
+  %off: i32 = mul.i32 %li, 4:i32
+  lds_store.f32 %off, %v
+  %ro: i32 = add.i32 %off, 256:i32
+  lds_store.f32 %ro, %v
+  %vo: i32 = mul.i32 %li, 16:i32
+  %vo2: i32 = add.i32 %vo, 768:i32
+  %vv: f32x4 = splat.f32x4 %v
+  %vv2: f32x4 = insert.f32x4 %vv, 2.5:f32, 3:i64
+  lds_store.f32x4 %vo2, %vv2
+  %c0: i32 = lds_add.i32 512:i32, 1:i32
+  %c1: i32 = lds_max.i32 516:i32, %li
+  %ni: i32 = sub.i32 0:i32, %li
+  %c2: i32 = lds_min.i32 520:i32, %ni
+  barrier
+  %n1: i32 = add.i32 %li, 1:i32
+  %n2: i32 = and.i32 %n1, 63:i32
+  %no: i32 = mul.i32 %n2, 4:i32
+  %nb: f32 = lds_load.f32 %no
+  %r0: f32 = fma.f32 %nb, 2.0:f32, %v
+  %m3: i32 = add.i32 %li, 3:i32
+  %m4: i32 = and.i32 %m3, 63:i32
+  %mo: i32 = mul.i32 %m4, 16:i32
+  %mo2: i32 = add.i32 %mo, 768:i32
+  %w: f32x4 = lds_load.f32x4 %mo2
+  %w0: f32 = extract.f32 %w, 0:i64
+  %w3: f32 = extract.f32 %w, 3:i64
+  %r3: f32 = add.f32 %w0, %w3
+  %cnt: i32 = lds_load.i32 512:i32
+  %mx: i32 = lds_load.i32 516:i32
+  %mn: i32 = lds_load.i32 520:i32
+  %cm: i32 = mul.i32 %cnt, 10000:i32
+  %cm2: i32 = add.i32 %cm, %mx
+  %cm3: i32 = mul.i32 %cm2, 100:i32
+  %r2: i32 = sub.i32 %cm3, %mn
+  barrier
+  br red(32:i32)
+red(%s: i32):
+  %act: bool = lt.i32 %li, %s
+  br %act, add, sync
+add:
+  %ao: i32 = add.i32 %off, 256:i32
+  %a: f32 = lds_load.f32 %ao
+  %bs: i32 = add.i32 %li, %s
+  %bo: i32 = mul.i32 %bs, 4:i32
+  %bo2: i32 = add.i32 %bo, 256:i32
+  %b: f32 = lds_load.f32 %bo2
+  %ab: f32 = add.f32 %a, %b
+  lds_store.f32 %ao, %ab
+  br sync
+sync:
+  barrier
+  %s2: i32 = shr.i32 %s, 1:i32
+  %more: bool = gt.i32 %s2, 0:i32
+  br %more, red(%s2), fin
+fin:
+  %r1: f32 = lds_load.f32 256:i32
+  %gi: i32 = trunc.i32 %grp
+  %gm: i32 = mul.i32 %gi, 1000:i32
+  %r4: i32 = add.i32 %gm, %li
+  %oo: i64 = mul.i64 %g, 20:i64
+  %po: ptr = ptradd.ptr %out, %oo
+  store.f32 %po, %r0
+  %p1: ptr = ptradd.ptr %po, 4:i64
+  store.f32 %p1, %r1
+  %p2: ptr = ptradd.ptr %po, 8:i64
+  store.i32 %p2, %r2
+  %p3: ptr = ptradd.ptr %po, 12:i64
+  store.f32 %p3, %r3
+  %p4: ptr = ptradd.ptr %po, 16:i64
+  store.i32 %p4, %r4
+  ret
+}
+
+fn inval(%g: i64) -> f32 {
+entry:
+  %gi: i32 = trunc.i32 %g
+  %f: f32 = sitofp.f32 %gi
+  %v: f32 = fma.f32 %f, 0.37:f32, -20.0:f32
+  ret %v
+}
+
+fn groupsum(%grp: i64) -> f32 {
+entry:
+  %arr: ptr = alloca 256:i64
+  %base: i64 = mul.i64 %grp, 64:i64
+  br fill(0:i64)
+fill(%k: i64):
+  %gk: i64 = add.i64 %base, %k
+  %v: f32 = call inval(%gk)
+  %ko: i64 = mul.i64 %k, 4:i64
+  %pk: ptr = ptradd.ptr %arr, %ko
+  store.f32 %pk, %v
+  %k2: i64 = add.i64 %k, 1:i64
+  %fm: bool = lt.i64 %k2, 64:i64
+  br %fm, fill(%k2), red(32:i64)
+red(%s: i64):
+  br inner(0:i64)
+inner(%j: i64):
+  %jo: i64 = mul.i64 %j, 4:i64
+  %pj: ptr = ptradd.ptr %arr, %jo
+  %a: f32 = load.f32 %pj
+  %js: i64 = add.i64 %j, %s
+  %jso: i64 = mul.i64 %js, 4:i64
+  %pjs: ptr = ptradd.ptr %arr, %jso
+  %b: f32 = load.f32 %pjs
+  %ab: f32 = add.f32 %a, %b
+  store.f32 %pj, %ab
+  %j2: i64 = add.i64 %j, 1:i64
+  %jm: bool = lt.i64 %j2, %s
+  br %jm, inner(%j2), next
+next:
+  %s2: i64 = shr.i64 %s, 1:i64
+  %sm: bool = gt.i64 %s2, 0:i64
+  br %sm, red(%s2), done
+done:
+  %r: f32 = load.f32 %arr
+  ret %r
+}
+
+fn bits(%f: f32) -> i32 {
+entry:
+  %b: i32 = bitcast.i32 %f
+  ret %b
+}
+
+fn main() -> i64 {
+entry:
+  %helper: ptr = str "build/rigvk\0"
+  %gc: ptr = call gpu_open(%helper, 1048576:i64, 0:i64)
+  %null: bool = eq.ptr %gc, 0:ptr
+  br %null, e10, loaded
+loaded:
+  %mod: ptr = spirv_module
+  %lr: i64 = call gpu_load(%gc, %mod)
+  %in: ptr = call gpu_heap(%gc)
+  %out: ptr = ptradd.ptr %in, 65536:i64
+  br fill(0:i64)
+fill(%i: i64):
+  %v: f32 = call inval(%i)
+  %io: i64 = mul.i64 %i, 4:i64
+  %pi: ptr = ptradd.ptr %in, %io
+  store.f32 %pi, %v
+  %i2: i64 = add.i64 %i, 1:i64
+  %fm: bool = lt.i64 %i2, 256:i64
+  br %fm, fill(%i2), go
+go:
+  %pc: ptr = call gpu_pc(%gc)
+  %din: ptr = call gpu_addr(%gc, %in)
+  %dout: ptr = call gpu_addr(%gc, %out)
+  store.ptr %pc, %din
+  %pc1: ptr = ptradd.ptr %pc, 8:i64
+  store.ptr %pc1, %dout
+  %name: ptr = str "shk\0"
+  %st: i64 = call gpu_dispatch(%gc, %name, 4:i64, 1:i64, 1:i64)
+  %stok: bool = eq.i64 %st, 0:i64
+  br %stok, check(0:i64), e11
+check(%g: i64):
+  %more: bool = lt.i64 %g, 256:i64
+  br %more, chk(%g), fin
+chk(%k: i64):
+  %li: i64 = and.i64 %k, 63:i64
+  %grp: i64 = shr.i64 %k, 6:i64
+  %base: i64 = sub.i64 %k, %li
+  %v0: f32 = call inval(%k)
+  %n1: i64 = add.i64 %li, 1:i64
+  %n2: i64 = and.i64 %n1, 63:i64
+  %nk: i64 = add.i64 %base, %n2
+  %nb: f32 = call inval(%nk)
+  %w0: f32 = fma.f32 %nb, 2.0:f32, %v0
+  %ws: f32 = call groupsum(%grp)
+  %m3: i64 = add.i64 %li, 3:i64
+  %m4: i64 = and.i64 %m3, 63:i64
+  %mk: i64 = add.i64 %base, %m4
+  %mv: f32 = call inval(%mk)
+  %w3: f32 = add.f32 %mv, 2.5:f32
+  %gi: i32 = trunc.i32 %grp
+  %gm: i32 = mul.i32 %gi, 1000:i32
+  %li32: i32 = trunc.i32 %li
+  %w4: i32 = add.i32 %gm, %li32
+  %oo: i64 = mul.i64 %k, 20:i64
+  %po: ptr = ptradd.ptr %out, %oo
+  %g0: f32 = load.f32 %po
+  %p1: ptr = ptradd.ptr %po, 4:i64
+  %g1: f32 = load.f32 %p1
+  %p2: ptr = ptradd.ptr %po, 8:i64
+  %g2: i32 = load.i32 %p2
+  %p3: ptr = ptradd.ptr %po, 12:i64
+  %g3: f32 = load.f32 %p3
+  %p4: ptr = ptradd.ptr %po, 16:i64
+  %g4: i32 = load.i32 %p4
+  %b0: i32 = call bits(%g0)
+  %c0: i32 = call bits(%w0)
+  %b1: i32 = call bits(%g1)
+  %c1: i32 = call bits(%ws)
+  %b3: i32 = call bits(%g3)
+  %c3: i32 = call bits(%w3)
+  %e0: bool = eq.i32 %b0, %c0
+  %e1: bool = eq.i32 %b1, %c1
+  %e2: bool = eq.i32 %g2, 64006363:i32
+  %e3: bool = eq.i32 %b3, %c3
+  %e4: bool = eq.i32 %g4, %w4
+  %f1: bool = and.bool %e0, %e1
+  %f2: bool = and.bool %f1, %e2
+  %f3: bool = and.bool %f2, %e3
+  %f4: bool = and.bool %f3, %e4
+  %k2: i64 = add.i64 %k, 1:i64
+  br %f4, check(%k2), e12
+fin:
+  call gpu_close(%gc)
+  ret 0:i64
+e10:
+  ret 10:i64
+e11:
+  call gpu_close(%gc)
+  ret 11:i64
+e12:
+  call gpu_close(%gc)
+  ret 12:i64
+}

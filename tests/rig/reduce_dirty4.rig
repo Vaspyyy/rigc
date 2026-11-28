@@ -1,0 +1,49 @@
+fn dirty() -> void {
+entry:
+  %p: ptr = alloca 4096:i64
+  br l(0:i64)
+l(%i: i64):
+  %q: ptr = ptradd.ptr %p, %i
+  store.i64 %q, -1:i64
+  %i2: i64 = add.i64 %i, 8:i64
+  %c: bool = lt.i64 %i2, 4096:i64
+  br %c, l(%i2), d
+d:
+  ret
+}
+fn sum(%p: ptr, %n: i64) -> f32x4 {
+entry:
+  %z: f32x4 = splat.f32x4 0.0:f32
+  br l(0:i64, %z)
+l(%i: i64, %acc: f32x4 @reduce) @unroll(4):
+  %o: i64 = mul.i64 %i, 16:i64
+  %q: ptr = ptradd.ptr %p, %o
+  %v: f32x4 = load.f32x4 %q
+  %a2: f32x4 = add.f32x4 %acc, %v
+  %i2: i64 = add.i64 %i, 1:i64
+  %c: bool = lt.i64 %i2, %n
+  br %c, l(%i2, %a2), d(%a2)
+d(%r: f32x4):
+  ret %r
+}
+fn main() -> i64 {
+entry:
+  %p: ptr = alloca 1024:i64
+  %one: f32x4 = splat.f32x4 1.0:f32
+  br f(0:i64)
+f(%i: i64):
+  %o: i64 = mul.i64 %i, 16:i64
+  %q: ptr = ptradd.ptr %p, %o
+  store.f32x4 %q, %one
+  %i2: i64 = add.i64 %i, 1:i64
+  %c: bool = lt.i64 %i2, 8:i64
+  br %c, f(%i2), g
+g:
+  call dirty()
+  %s: f32x4 = call sum(%p, 8:i64)
+  %e1: f32 = extract.f32 %s, 1:i64
+  %e3: f32 = extract.f32 %s, 3:i64
+  %t: f32 = add.f32 %e1, %e3
+  %r: i64 = fptosi.i64 %t
+  ret %r
+}

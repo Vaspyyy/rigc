@@ -239,7 +239,7 @@ err effect_violation
 err effect_violation_pure effect_violation
 err unknown_effect
 
-GPU_E2E="e2e_calls e2e_vram stencil e2e_fpops e2e_math e2e_cfg e2e_i32 e2e_trans e2e_vec4 e2e_atomics e2e_atomicf"
+GPU_E2E="e2e_calls e2e_vram stencil e2e_fpops e2e_math e2e_cfg e2e_i32 e2e_trans e2e_vec4 e2e_atomics e2e_atomicf e2e_shared"
 GPU_VAL="dup_types"
 for k in kernels e2e $GPU_E2E $GPU_VAL; do
   if $R "tests/gpu/$k.rig" -o "$T/gpu_$k" --spirv "$T/$k.spv" 2>"$T/$k.err" && [ "$(head -c 4 "$T/$k.spv" | od -An -tx1 | tr -d ' ')" = "03022307" ]; then ok "spirv:$k:magic"
@@ -371,6 +371,10 @@ ops i32 '89 3b +\smov +DWORD PTR \[rbx\],edi' 'c7 43 04 ef cd ab 89 +\smov +DWOR
   'c4 e2 49 f7 c7 +\sshlx +eax,edi,esi' 'c4 e2 4b f7 c7 +\sshrx +eax,edi,esi' '6b c0 05 +\simul +eax,eax,0x5' '0f af c6 +\simul +eax,esi' \
   'c5 e2 2a db +\svcvtsi2ss +xmm3,xmm3,ebx' 'c5 e3 2a db +\svcvtsi2sd +xmm3,xmm3,ebx' 'c5 fb 2c f8 +\svcvttsd2si +edi,xmm0' 'c4 c1 7a 2c fc +\svcvttss2si +edi,xmm12'
 run f32x4 4 "$(python3 tools/vecref.py f32x4)"
+run reduce_dirty4 16
+run reduce_dirty8 8
+run div_self 1
+run div_self32 1
 ops f32x4 'c4 c1 18 5e c5 +\svdivps +xmm0,xmm12,xmm13' 'c4 c1 18 55 c5 +\svandnps +xmm0,xmm12,xmm13' 'c4 c1 18 c2 c5 04 +\svcmpneqps +xmm0,xmm12,xmm13' \
   'c4 c1 18 c2 c5 11 +\svcmplt_oqps +xmm0,xmm12,xmm13' 'c4 c1 78 51 c4 +\svsqrtps +xmm0,xmm12' 'c4 c3 79 08 c4 0b +\svroundps +xmm0,xmm12,0xb' \
   'c4 c1 79 72 f4 01 +\svpslld +xmm0,xmm12,0x1' 'c5 f9 72 d0 01 +\svpsrld +xmm0,xmm0,0x1' 'c4 c2 79 18 c5 +\svbroadcastss +xmm0,xmm13' \

@@ -1,0 +1,13 @@
+fn g(%x: i32, %y: i32) -> i32 {
+entry:
+  %a: i32 = div.i32 %x, %x
+  %b: i32 = rem.i32 %y, %y
+  %c: i32 = add.i32 %a, %b
+  ret %c
+}
+fn main() -> i64 {
+entry:
+  %g: i32 = call g(9:i32, 4:i32)
+  %q: i64 = sext.i64 %g
+  ret %q
+}

@@ -1,0 +1,12 @@
+fn g(%x: i64, %y: i64) -> i64 {
+entry:
+  %a: i64 = div.i64 %x, %x
+  %b: i64 = rem.i64 %y, %y
+  %c: i64 = add.i64 %a, %b
+  ret %c
+}
+fn main() -> i64 {
+entry:
+  %g: i64 = call g(9:i64, 4:i64)
+  ret %g
+}
