@@ -1,0 +1,235 @@
+import "std/gpu.rig"
+import "std/kcpu.rig"
+
+fn shade(%i: i32, %scene: i32, %scale: f32, %fast: bool) -> f32 {
+entry:
+  %s1: bool = eq.i32 %scene, 3:i32
+  br %s1, a, b
+a:
+  %m: i32 = mul.i32 %i, 3:i32
+  %mf: f32 = sitofp.f32 %m
+  br join(%mf)
+b:
+  %m2: i32 = mul.i32 %i, %scene
+  %m3: i32 = add.i32 %m2, 1:i32
+  %mf2: f32 = sitofp.f32 %m3
+  br join(%mf2)
+join(%v0: f32):
+  %v: f32 = mul.f32 %v0, %scale
+  %vv: f32 = mul.f32 %v, %v
+  %q: f32 = add.f32 %vv, 0.25:f32
+  %neg: f32 = sub.f32 0.0:f32, %q
+  %r: f32 = select.f32 %fast, %q, %neg
+  ret %r
+}
+
+kernel fn sk(%out: ptr, %n: i32) -> void {
+entry:
+  %g: i64 = global_id 0:i64
+  %i: i32 = trunc.i32 %g
+  %ok: bool = lt.i32 %i, %n
+  br %ok, body, done
+body:
+  %scene: i32 = spec.i32 0:i64, 3:i32
+  %scale: f32 = spec.f32 1:i64, 1.5:f32
+  %fast: bool = spec.bool 2:i64, 1:bool
+  %r: f32 = call shade(%i, %scene, %scale, %fast)
+  %o: i64 = mul.i64 %g, 4:i64
+  %p: ptr = ptradd.ptr %out, %o
+  store.f32 %p, %r
+  br done
+done:
+  ret
+}
+
+kernel fn lit(%out: ptr, %n: i32) -> void {
+entry:
+  %g: i64 = global_id 0:i64
+  %i: i32 = trunc.i32 %g
+  %ok: bool = lt.i32 %i, %n
+  br %ok, body, done
+body:
+  %r: f32 = call shade(%i, 3:i32, 1.5:f32, 1:bool)
+  %o: i64 = mul.i64 %g, 4:i64
+  %p: ptr = ptradd.ptr %out, %o
+  store.f32 %p, %r
+  br done
+done:
+  ret
+}
+
+kernel fn other(%out: ptr, %n: i32) -> void {
+entry:
+  %g: i64 = global_id 0:i64
+  %i: i32 = trunc.i32 %g
+  %ok: bool = lt.i32 %i, %n
+  br %ok, body, done
+body:
+  %o: i64 = mul.i64 %g, 4:i64
+  %p: ptr = ptradd.ptr %out, %o
+  store.i32 %p, %i
+  br done
+done:
+  ret
+}
+
+fn same(%a: ptr, %b: ptr, %n: i64) -> bool {
+entry:
+  br loop(0:i64)
+loop(%i: i64):
+  %more: bool = lt.i64 %i, %n
+  br %more, body(%i), yes
+body(%i1: i64):
+  %o: i64 = shl.i64 %i1, 2:i64
+  %pa: ptr = ptradd.ptr %a, %o
+  %pb: ptr = ptradd.ptr %b, %o
+  %x: i64 = load32.i64 %pa
+  %y: i64 = load32.i64 %pb
+  %eq: bool = eq.i64 %x, %y
+  %i2: i64 = add.i64 %i1, 1:i64
+  br %eq, loop(%i2), no
+yes:
+  ret 1:bool
+no:
+  ret 0:bool
+}
+
+fn add(%g: ptr, %name: ptr, %dst: ptr) -> i64 {
+entry:
+  %pc: ptr = call gpu_pc(%g)
+  %d: ptr = call gpu_addr(%g, %dst)
+  store.ptr %pc, %d
+  %p1: ptr = ptradd.ptr %pc, 8:i64
+  store.i32 %p1, 1024:i32
+  %r: i64 = call gpu_add_dispatch(%g, %name, 16:i64, 1:i64, 1:i64)
+  ret %r
+}
+
+fn cpu(%pc: ptr, %dst: ptr) -> i64 {
+entry:
+  store.ptr %pc, %dst
+  %p1: ptr = ptradd.ptr %pc, 8:i64
+  store.i32 %p1, 1024:i32
+  %r: i64 = cpu_dispatch sk, %pc, 16:i64, 1:i64, 1:i64
+  ret %r
+}
+
+fn main() -> i64 {
+entry:
+  %helper: ptr = str "build/rigvk\0"
+  %g: ptr = call gpu_open(%helper, 1048576:i64, 0:i64)
+  %null: bool = eq.ptr %g, 0:ptr
+  br %null, e10, go
+go:
+  %mod: ptr = spirv_module
+  %lr: i64 = call gpu_load(%g, %mod)
+  %heap: ptr = call gpu_heap(%g)
+  %o0: ptr = ptradd.ptr %heap, 0:i64
+  %o1: ptr = ptradd.ptr %heap, 4096:i64
+  %o2: ptr = ptradd.ptr %heap, 8192:i64
+  %o3: ptr = ptradd.ptr %heap, 12288:i64
+  %ol: ptr = ptradd.ptr %heap, 16384:i64
+  %o4: ptr = ptradd.ptr %heap, 20480:i64
+  call gpu_spec_reset(%g)
+  %pa: i64 = call gpu_prepare_all(%g)
+  %s1: i64 = call gpu_spec(%g, 0:i64, 5:i64)
+  %s2: i64 = call gpu_spec(%g, 2:i64, 0:i64)
+  %nsk: ptr = str "sk\0"
+  %pp: i64 = call gpu_prepare(%g, %nsk)
+  call gpu_spec_reset(%g)
+  %s3: i64 = call gpu_spec(%g, 1:i64, 0x40100000:i64)
+  %pa2: i64 = call gpu_prepare_all(%g)
+  call gpu_begin(%g)
+  call gpu_spec_reset(%g)
+  %a0: i64 = call add(%g, %nsk, %o0)
+  %nlit: ptr = str "lit\0"
+  %al: i64 = call add(%g, %nlit, %ol)
+  %s4: i64 = call gpu_spec(%g, 0:i64, 5:i64)
+  %s5: i64 = call gpu_spec(%g, 2:i64, 0:i64)
+  %a1: i64 = call add(%g, %nsk, %o1)
+  call gpu_spec_reset(%g)
+  %s6: i64 = call gpu_spec(%g, 1:i64, 0x40100000:i64)
+  %a2: i64 = call add(%g, %nsk, %o2)
+  %noth: ptr = str "other\0"
+  %a4: i64 = call add(%g, %noth, %o4)
+  call gpu_spec_reset(%g)
+  %s7: i64 = call gpu_spec(%g, 0:i64, 7:i64)
+  %a3: i64 = call add(%g, %nsk, %o3)
+  %st: i64 = call gpu_submit(%g)
+  %stok: bool = eq.i64 %st, 0:i64
+  br %stok, cmp, e11
+cmp:
+  %m: i64 = syscall 9:i64, 0:i64, 65536:i64, 3:i64, 0x22:i64, -1:i64, 0:i64
+  %c: ptr = inttoptr.ptr %m
+  %c0: ptr = ptradd.ptr %c, 0:i64
+  %c1: ptr = ptradd.ptr %c, 4096:i64
+  %c2: ptr = ptradd.ptr %c, 8192:i64
+  %c3: ptr = ptradd.ptr %c, 12288:i64
+  %pc: ptr = alloca 256:i64
+  call kcpu_spec_reset(%pc)
+  %r0: i64 = call cpu(%pc, %c0)
+  call kcpu_spec_set(%pc, 0:i64, 5:i64)
+  call kcpu_spec_set(%pc, 2:i64, 0:i64)
+  %r1: i64 = call cpu(%pc, %c1)
+  call kcpu_spec_reset(%pc)
+  call kcpu_spec_set(%pc, 1:i64, 0x40100000:i64)
+  %r2: i64 = call cpu(%pc, %c2)
+  call kcpu_spec_reset(%pc)
+  call kcpu_spec_set(%pc, 0:i64, 7:i64)
+  %r3: i64 = call cpu(%pc, %c3)
+  %q0: bool = call same(%o0, %c0, 1024:i64)
+  br %q0, k1, e12
+k1:
+  %q1: bool = call same(%o1, %c1, 1024:i64)
+  br %q1, k2, e13
+k2:
+  %q2: bool = call same(%o2, %c2, 1024:i64)
+  br %q2, k3, e14
+k3:
+  %q3: bool = call same(%o3, %c3, 1024:i64)
+  br %q3, k4, e15
+k4:
+  %ql: bool = call same(%o0, %ol, 1024:i64)
+  br %ql, k5, e16
+k5:
+  %d01: bool = call same(%o0, %o1, 1024:i64)
+  %d02: bool = call same(%o0, %o2, 1024:i64)
+  %d03: bool = call same(%o0, %o3, 1024:i64)
+  %any0: bool = or.bool %d01, %d02
+  %any: bool = or.bool %any0, %d03
+  br %any, e17, k6
+k6:
+  %o4l: ptr = ptradd.ptr %o4, 4092:i64
+  %v4: i64 = load32.i64 %o4l
+  %okv: bool = eq.i64 %v4, 1023:i64
+  br %okv, fin, e18
+fin:
+  call gpu_close(%g)
+  ret 0:i64
+e10:
+  ret 10:i64
+e11:
+  call gpu_close(%g)
+  ret 11:i64
+e12:
+  call gpu_close(%g)
+  ret 12:i64
+e13:
+  call gpu_close(%g)
+  ret 13:i64
+e14:
+  call gpu_close(%g)
+  ret 14:i64
+e15:
+  call gpu_close(%g)
+  ret 15:i64
+e16:
+  call gpu_close(%g)
+  ret 16:i64
+e17:
+  call gpu_close(%g)
+  ret 17:i64
+e18:
+  call gpu_close(%g)
+  ret 18:i64
+}

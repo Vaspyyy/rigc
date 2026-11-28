@@ -1,0 +1,6 @@
+fn main() -> i64 {
+entry:
+  %v: i32 = spec.i32 0:i64, 3:i32
+  %r: i64 = sext.i64 %v
+  ret %r
+}

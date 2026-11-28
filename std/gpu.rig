@@ -47,6 +47,8 @@ const GPU_DRIVER_CRASH: i64 = -8:i64
 const GPU_COMPILE_LIMIT: i64 = -9:i64
 const GPU_SUBGROUP: i64 = 848:i64
 const GPU_STORAGE16: i64 = 856:i64
+const GPU_SPEC: i64 = 864:i64
+const GPU_SPEC_BYTES: i64 = 72:i64
 const GPU_PCACHE: i64 = 776:i64
 const GPU_PCACHE_BYTES: i64 = 784:i64
 const GPU_PCACHE_OFF: i64 = 0:i64
@@ -94,6 +96,7 @@ const GPU_REC_C: i64 = 24:i64
 const GPU_REC_PC: i64 = 32:i64
 const GPU_REC_NAME: i64 = add.i64 $GPU_REC_PC, $GPU_PC_BYTES
 const GPU_REC_NS: i64 = 416:i64
+const GPU_REC_SPEC: i64 = 424:i64
 const GPU_RECORD_NS0: i64 = add.i64 $GPU_RECORDS, $GPU_REC_NS
 const GPU_CLEAR_BYTES: i64 = 16:i64
 const GPU_CMD_DISPATCH: i64 = 1:i64
@@ -583,6 +586,9 @@ snapshot:
   %pc: ptr = call gpu_pc(%g)
   %dst: ptr = ptradd.ptr %s, $GPU_REC_PC
   call mem_copy(%dst, %pc, $GPU_PC_BYTES)
+  %sd: ptr = ptradd.ptr %s, $GPU_REC_SPEC
+  %sp: ptr = ptradd.ptr %g, $GPU_SPEC
+  call mem_copy(%sd, %sp, $GPU_SPEC_BYTES)
   ret 0:i64
 }
 
@@ -612,6 +618,9 @@ snapshot:
   %pc: ptr = call gpu_pc(%g)
   %dst: ptr = ptradd.ptr %s, $GPU_REC_PC
   call mem_copy(%dst, %pc, $GPU_PC_BYTES)
+  %sd: ptr = ptradd.ptr %s, $GPU_REC_SPEC
+  %sp: ptr = ptradd.ptr %g, $GPU_SPEC
+  call mem_copy(%sd, %sp, $GPU_SPEC_BYTES)
   ret 0:i64
 }
 
@@ -620,6 +629,34 @@ entry:
   %p: ptr = ptradd.ptr %g, $GPU_SUBGROUP
   %v: i64 = load.i64 %p
   ret %v
+}
+
+fn gpu_spec(%g: ptr, %id: i64, %v: i64) -> i64
+require {
+  %idlo: bool = ge.i64 %id, 0:i64
+  check %idlo
+  %idhi: bool = lt.i64 %id, 16:i64
+  check %idhi
+}
+{
+entry:
+  %mp: ptr = ptradd.ptr %g, $GPU_SPEC
+  %m: i64 = load.i64 %mp
+  %bit: i64 = shl.i64 1:i64, %id
+  %m2: i64 = or.i64 %m, %bit
+  store.i64 %mp, %m2
+  %vb: ptr = ptradd.ptr %mp, 8:i64
+  %o: i64 = shl.i64 %id, 2:i64
+  %vp: ptr = ptradd.ptr %vb, %o
+  store32.i64 %vp, %v
+  ret 0:i64
+}
+
+fn gpu_spec_reset(%g: ptr) -> void {
+entry:
+  %mp: ptr = ptradd.ptr %g, $GPU_SPEC
+  store.i64 %mp, 0:i64
+  ret
 }
 
 fn gpu_storage16(%g: ptr) -> i64 {

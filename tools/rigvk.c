@@ -28,7 +28,7 @@ enum {
   C_DEV_BASE = 64, C_HEAP_OFF = 72, C_READY = 80, C_MODE = 88, C_FORCE_COPY = 96, C_PC = 128, C_NAME = 256, PC_BYTES = 128
 };
 enum { CMD_DISPATCH = 1, CMD_QUIT = 2, CMD_SUBMIT, CMD_PREPARE, CMD_TEX_CREATE, CMD_TEX_DESTROY, CMD_TEX_EXPORT, CMD_TEX_INFO };
-enum { C_SUBGROUP = 848, C_STORAGE16 = 856, STEP_INDIRECT = 11, STEP_INDIRECT_REUSE = 12, MAX_PUBLISHED = 16 };
+enum { C_SUBGROUP = 848, C_STORAGE16 = 856, C_SPEC = 864, STEP_INDIRECT = 11, STEP_INDIRECT_REUSE = 12, MAX_PUBLISHED = 16 };
 enum { C_GC_COUNT = 816, C_GC_ON = 824, C_GC_REC = 2048, GC_MAX = 256, GC_REC = 32, GC_COPY = 16, GC_PRINT = 8, PC_RING = 128 };
 enum { CMD_TIMELINE = 9, C_SIGNAL = 792, C_TL_FD = 800, C_TL_MODE = 808, TL_SYNC_FILE = 1, TL_CPU = 2 };
 enum { C_PCACHE = 776, C_PCACHE_BYTES = 784, PC_OFF = 0, PC_LOADED = 1, PC_EMPTY = 2, PC_REJECTED = 3, PC_MAX_FILE = 256 << 20 };
@@ -40,7 +40,9 @@ typedef struct {
   uint64_t kind, a, b, c;
   uint8_t pc[PC_BYTES];
   char name[256];
-  uint64_t ns, reserved[11];
+  uint64_t ns, smask;
+  uint32_t sval[16];
+  uint64_t reserved[2];
 } Step;
 _Static_assert(sizeof(Step) == STEP_SIZE, "wire size");
 static VkBuffer vbuf;
@@ -64,7 +66,7 @@ static VkDeviceMemory mem;
 static void *devmap;
 static int copy_mode;
 
-typedef struct { uint64_t hash; char name[256]; VkShaderModule sm; VkPipeline pipe; } Pipe;
+typedef struct { uint64_t hash; char name[256]; VkShaderModule sm; VkPipeline pipe; uint32_t smask, sval[16]; } Pipe;
 static Pipe *pipes;
 static size_t capacity;
 static size_t npipes;
@@ -1219,14 +1221,15 @@ static int timeline_request(void) {
   return 0;
 }
 
-static Pipe *new_pipe(const char *name, uint64_t h) {
+static Pipe *new_pipe(const char *name, uint64_t h, uint32_t smask, const uint32_t *sval) {
   if (npipes == capacity) {
     capacity = capacity ? 2 * capacity : 64;
     pipes = reallocarray(pipes, capacity, sizeof *pipes);
     if (!pipes) vkfail("pipeline_cache", VK_ERROR_OUT_OF_HOST_MEMORY);
   }
   Pipe *P = &pipes[npipes++];
-  *P = (Pipe){.hash = h};
+  *P = (Pipe){.hash = h, .smask = smask};
+  for (int i = 0; i < 16; ++i) if ((smask >> i) & 1) P->sval[i] = sval[i];
   snprintf(P->name, sizeof P->name, "%s", name);
   return P;
 }
@@ -1235,9 +1238,13 @@ static void build_pipe(Pipe *P) {
   uint64_t t0 = now_us(), off = *ctl(C_SPV_OFF), nbytes = *ctl(off);
   VkShaderModuleCreateInfo smci = {.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = nbytes, .pCode = (const uint32_t *)(shm + off + 8)};
   VK(vkCreateShaderModule(dev, &smci, 0, &P->sm));
+  VkSpecializationMapEntry me[16];
+  uint32_t nme = 0;
+  for (uint32_t i = 0; i < 16; ++i) if ((P->smask >> i) & 1) me[nme++] = (VkSpecializationMapEntry){.constantID = i, .offset = 4 * i, .size = 4};
+  VkSpecializationInfo si = {.mapEntryCount = nme, .pMapEntries = me, .dataSize = sizeof P->sval, .pData = P->sval};
   VkComputePipelineCreateInfo cpi = {.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, .layout = layout,
                                      .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_COMPUTE_BIT,
-                                               .module = P->sm, .pName = P->name}};
+                                               .module = P->sm, .pName = P->name, .pSpecializationInfo = nme ? &si : NULL}};
   unsigned slot = 64;
   for (unsigned i = 0; i < 64 && slot == 64; i++) {
     const char *z = NULL;
@@ -1256,15 +1263,65 @@ static void build_pipe(Pipe *P) {
   trace("pipeline", P->name, t0);
 }
 
-static Pipe *find_pipe(const char *name, uint64_t h) {
-  for (size_t i = 0; i < npipes; i++) if (pipes[i].hash == h && !strcmp(pipes[i].name, name)) return &pipes[i];
+static Pipe *find_pipe(const char *name, uint64_t h, uint32_t smask, const uint32_t *sval) {
+  for (size_t i = 0; i < npipes; i++) {
+    Pipe *P = &pipes[i];
+    if (P->hash != h || P->smask != smask || strcmp(P->name, name)) continue;
+    int same = 1;
+    for (int k = 0; k < 16 && same; ++k) same = !((smask >> k) & 1) || P->sval[k] == sval[k];
+    if (same) return P;
+  }
   return NULL;
 }
 
-static VkPipeline get_pipeline(const char *name, uint64_t h) {
-  Pipe *P = find_pipe(name, h);
+static uint64_t spec_h;
+static size_t spec_n;
+static struct { char name[256]; uint32_t mask; } *spec_tab;
+static uint32_t spec_mask_for(const char *name, uint64_t h) {
+  if (spec_h != h) {
+    spec_h = h;
+    spec_n = 0;
+    uint64_t off = *ctl(C_SPV_OFF), nwords = *ctl(off) / 4;
+    const uint32_t *w = (const uint32_t *)(shm + off + 8);
+    for (uint64_t i = 5; i < nwords;) {
+      uint32_t wc = w[i] >> 16, op = w[i] & 0xffff;
+      if (!wc || i + wc > nwords) break;
+      if (op == 7 && wc > 2) {
+        const char *str = (const char *)&w[i + 2];
+        size_t len = strnlen(str, (wc - 2) * 4);
+        if (len < (wc - 2) * 4 && !strncmp(str, "rigc_spec ", 10)) {
+          const char *sp = strrchr(str, ' ');
+          size_t nl = (size_t)(sp - (str + 10));
+          if (sp > str + 10 && nl < 256) {
+            if (!(spec_n & 63)) spec_tab = reallocarray(spec_tab, spec_n + 64, sizeof *spec_tab);
+            if (!spec_tab) vkfail("spec_table", VK_ERROR_OUT_OF_HOST_MEMORY);
+            memcpy(spec_tab[spec_n].name, str + 10, nl);
+            spec_tab[spec_n].name[nl] = 0;
+            spec_tab[spec_n].mask = (uint32_t)strtoul(sp + 1, NULL, 10) & 0xffff;
+            spec_n++;
+          }
+        }
+      }
+      i += wc;
+    }
+  }
+  for (size_t i = 0; i < spec_n; ++i) if (!strcmp(spec_tab[i].name, name)) return spec_tab[i].mask;
+  return 0;
+}
+
+static VkPipeline get_pipeline(const char *name, uint64_t h, uint64_t bmask, const uint32_t *sval, int prepare) {
+  uint32_t smask = spec_mask_for(name, h) & (uint32_t)bmask & 0xffff;
+  Pipe *P = find_pipe(name, h, smask, sval);
   if (P) return P->pipe;
-  P = new_pipe(name, h);
+  P = new_pipe(name, h, smask, sval);
+  if (smask && !prepare) {
+    char b[512];
+    int l = snprintf(b, sizeof b, "{\"rigvk_unprepared_spec\":\"");
+    for (const char *c = name; *c && l < 300; ++c) if (*c != '"' && *c != '\\' && (unsigned char)*c >= 0x20) b[l++] = *c;
+    l += snprintf(b + l, sizeof b - (size_t)l, "\",\"spec\":{");
+    for (int k = 0, first = 1; k < 16; ++k) if ((smask >> k) & 1) { l += snprintf(b + l, sizeof b - (size_t)l, "%s\"%d\":%u", first ? "" : ",", k, P->sval[k]); first = 0; }
+    fprintf(stderr, "%s}}\n", b);
+  }
   build_pipe(P);
   pcache_dirty = 1;
   return P->pipe;
@@ -1292,7 +1349,11 @@ static int prepare_all(void) {
         const char *name = (const char *)&w[i + 3];
         size_t len = strnlen(name, (wc - 3) * 4);
         if (len == (wc - 3) * 4 || len >= sizeof pipes->name) return invalid();
-        if (pass && w[i + 1] == 5 && !find_pipe(name, h)) new_pipe(name, h);
+        if (pass && w[i + 1] == 5) {
+          const uint32_t *sv = (const uint32_t *)(shm + C_SPEC + 8);
+          uint32_t sm = spec_mask_for(name, h) & (uint32_t)*ctl(C_SPEC) & 0xffff;
+          if (!find_pipe(name, h, sm, sv)) new_pipe(name, h, sm, sv);
+        }
       }
       i += wc;
     }
@@ -2037,7 +2098,7 @@ static int record_compute_step(Step *s, uint64_t *hash, VkPipeline *bound) {
     Region args = {0};
     if (s->kind != 1) { args = region(s->a, 12); if (!args.buffer || (args.offset & 3)) return invalid(); }
     if (!*hash) { *hash = module_hash(); if (gc_refuse()) return invalid(); }
-    VkPipeline p = get_pipeline(s->name, *hash);
+    VkPipeline p = get_pipeline(s->name, *hash, s->smask, s->sval, 0);
     if (p != *bound) { vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p); *bound = p; }
     vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, PC_BYTES, s->pc);
     if (s->kind == 1) vkCmdDispatch(cmd, s->a, s->b, s->c);
@@ -2852,10 +2913,12 @@ int main(int argc, char **argv) {
       Step step = {.kind = 1, .a = *ctl(C_GX), .b = *ctl(C_GY), .c = *ctl(C_GZ)};
       memcpy(step.name, shm+C_NAME, sizeof step.name);
       memcpy(step.pc, shm+C_PC, PC_BYTES);
+      step.smask = *ctl(C_SPEC);
+      memcpy(step.sval, shm+C_SPEC+8, sizeof step.sval);
       *ctl(C_STATUS) = submit(&step, 1);
     } else if (c == CMD_PREPARE) {
       if (gc_refuse()) *ctl(C_STATUS) = invalid();
-      else if (shm[C_NAME]) { get_pipeline((char *)shm+C_NAME, module_hash()); *ctl(C_STATUS) = 0; }
+      else if (shm[C_NAME]) { get_pipeline((char *)shm+C_NAME, module_hash(), *ctl(C_SPEC), (const uint32_t *)(shm+C_SPEC+8), 1); *ctl(C_STATUS) = 0; }
       else *ctl(C_STATUS) = prepare_all();
     } else if (c == CMD_TEX_CREATE || c == CMD_TEX_DESTROY || c == CMD_TEX_EXPORT) *ctl(C_STATUS) = texture_request(c == CMD_TEX_EXPORT ? 2 : c == CMD_TEX_CREATE);
     else if (c == CMD_TEX_INFO) *ctl(C_STATUS) = texture_info();

@@ -233,6 +233,7 @@ done
 run check_body 23
 run kcpu_subgroup 0
 run kcpu_sg_unroll 0
+run kcpu_spec 254
 for t in check_body_fail:check:f:1 kcpu_contract_fail:require:kreq:0; do
   n=${t%%:*}; rest=${t#*:}; kind=${rest%%:*}; rest=${rest#*:}; fn=${rest%%:*}; k=${rest#*:}
   for regs in 99 0 2; do
@@ -305,7 +306,7 @@ if [ -d /usr/include/vk_video ]; then
   python3 tools/vkstd_gen.py > "$T/vkstd_gen.c" && cc -std=c11 -O0 -Wall -Wextra -Werror -o "$T/vkstd_gen" "$T/vkstd_gen.c" && "$T/vkstd_gen" > "$T/vkvideo.rig" && cmp -s "$T/vkvideo.rig" std/vkvideo.rig \
     && ok vkstd:regen || bad vkstd:regen "std/vkvideo.rig differs from the headers in /usr/include/vk_video"
 else echo '{"test":"vkstd:regen","skipped":"no /usr/include/vk_video"}'; fi
-GPU_E2E="e2e_texture_heap e2e_calls e2e_vram stencil e2e_fpops e2e_math e2e_cfg e2e_i32 e2e_trans e2e_vec4 e2e_vec4ops e2e_i32x4 e2e_uns e2e_atomics e2e_atomicf e2e_shared e2e_tex e2e_kcpu e2e_async e2e_export e2e_cfg2 e2e_noinline e2e_nestloop e2e_subgroup e2e_bricks e2e_half"
+GPU_E2E="e2e_texture_heap e2e_calls e2e_vram stencil e2e_fpops e2e_math e2e_cfg e2e_i32 e2e_trans e2e_vec4 e2e_vec4ops e2e_i32x4 e2e_uns e2e_atomics e2e_atomicf e2e_shared e2e_tex e2e_kcpu e2e_async e2e_export e2e_cfg2 e2e_noinline e2e_nestloop e2e_subgroup e2e_bricks e2e_half e2e_spec"
 GPU_VAL="dup_types tex_ops e2e_pcache e2e_signal e2e_listcost e2e_contract video"
 export RIGVK_PIPELINE_CACHE="$T/pcache_suite"
 export RIGVK_VRAM_WAIT_MS="${RIGVK_VRAM_WAIT_MS:-20000}"
@@ -324,6 +325,11 @@ if command -v spirv-dis >/dev/null; then
   done
   for b in SubgroupSize SubgroupLocalInvocationId SubgroupId; do echo "$sgd" | grep -q "BuiltIn $b" || sgm="$sgm [$b]"; done
   [ -z "$sgm" ] && ok spirv:e2e_subgroup:ops || bad spirv:e2e_subgroup:ops "missing$sgm"
+  sd=$(spirv-dis "$T/e2e_spec.spv" 2>/dev/null); sm=""
+  for w in 'OpSpecConstant %uint 3$' 'OpSpecConstant %float 1.5$' 'OpSpecConstantTrue %bool' 'SpecId 0$' 'SpecId 1$' 'SpecId 2$' 'OpString "rigc_spec sk 7"'; do
+    echo "$sd" | grep -qE "$w" || sm="$sm [$w]"
+  done
+  [ -z "$sm" ] && [ "$(echo "$sd" | grep -c 'rigc_spec')" = 1 ] && [ "$(echo "$sd" | grep -c 'OpSpecConstant')" = 3 ] && ok spirv:e2e_spec:spec_constants || bad spirv:e2e_spec:spec_constants "missing$sm"
   hd=$(spirv-dis "$T/e2e_half.spv" 2>/dev/null); hm=""
   for w in 'OpCapability StorageBuffer16BitAccess' '%half = OpTypeFloat 16' '%ushort = OpTypeInt 16 0' 'OpLoad %half .* Aligned 2' 'OpLoad %v4half .* Aligned 2' 'OpFConvert %float' 'OpFConvert %v4float' 'OpUConvert %ushort'; do
     echo "$hd" | grep -qE "$w" || hm="$hm [$w]"
@@ -371,8 +377,9 @@ if [ -n "$VI" ] && make -s build/rigvk >/dev/null 2>&1; then
   [ "$fails" = 0 ] && ok gpu:e2e5 || bad gpu:e2e5 "$fails failures (last exit $c)"
   for k in $GPU_E2E; do
     sw=""; [ "$k" = e2e_vram ] && sw=0
-    RIGVK_GPU_SLOT_VRAM_MB=${sw:-${RIGVK_GPU_SLOT_VRAM_MB-}} timeout 60 "$T/gpu_$k" >"$T/$k.out" && [ ! -s "$T/$k.out" ] && ok "gpu:$k" || bad "gpu:$k" failed
+    RIGVK_GPU_SLOT_VRAM_MB=${sw:-${RIGVK_GPU_SLOT_VRAM_MB-}} timeout 60 "$T/gpu_$k" >"$T/$k.out" 2>"$T/$k.run.err" && [ ! -s "$T/$k.out" ] && ok "gpu:$k" || bad "gpu:$k" "failed $(head -c 300 "$T/$k.run.err")"
   done
+  [ "$(cat "$T/e2e_spec.run.err")" = '{"rigvk_unprepared_spec":"sk","spec":{"0":7}}' ] && ok gpu:e2e_spec:one_unprepared_line || bad gpu:e2e_spec:one_unprepared_line "$(head -c 300 "$T/e2e_spec.run.err")"
   RIGVK_NO_STORAGE16=1 timeout 60 "$T/gpu_e2e_half" skip-ok; c1=$?; RIGVK_NO_STORAGE16=1 timeout 60 "$T/gpu_e2e_half"; c2=$?
   [ "$c1" = 0 ] && [ "$c2" = 19 ] && ok gpu:e2e_half:no_storage16_reported || bad gpu:e2e_half:no_storage16_reported "$c1 $c2"
   hc=$(timeout 60 "$T/gpu_e2e_half" count); c=$?; hn=$(echo "$hc" | sed -n 's/^{"half_self_readback_unrounded":\([0-9]*\),"of":4096}$/\1/p')
@@ -803,6 +810,10 @@ echo "$d" | grep -qE '66 41 89 03 +\smov +WORD PTR \[r11\],ax' && ok mem16:regs0
 echo "$d" | grep -qE 'push +ax' && bad mem16:regs0:no_push16 present || ok mem16:regs0:no_push16
 err bad_escape bad_literal
 err not_in_kernel_store8 not_in_kernel
+err spec_outside_kernel kernel_only
+err spec_id_range bad_literal
+err spec_default_mismatch bad_literal
+err spec_default_not_literal bad_literal
 
 Y='ymm[0-9]+'
 run vecfp 7 "$(python3 tools/vecref.py vecfp)"

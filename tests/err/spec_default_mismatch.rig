@@ -1,0 +1,12 @@
+kernel fn k1(%out: ptr) -> void {
+entry:
+  %v: i32 = spec.i32 0:i64, 3:i32
+  store.i32 %out, %v
+  ret
+}
+kernel fn k2(%out: ptr) -> void {
+entry:
+  %v: i32 = spec.i32 0:i64, 4:i32
+  store.i32 %out, %v
+  ret
+}
