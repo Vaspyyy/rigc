@@ -1,0 +1,30 @@
+import "std/tex.rig"
+fn shade(%slot: i32, %p: f32x4) -> f32x4 {
+entry:
+  %c: f32x4 = tex3d.f32x4 %slot, %p, 0.0:f32
+  %d: f32x4 = tex2d.f32x4 1:i32, %p, 1.5:f32
+  %r: f32x4 = add.f32x4 %c, %d
+  ret %r
+}
+
+kernel fn tk(%out: ptr) -> void {
+entry:
+  %g: i64 = global_id 0:i64
+  %i: i32 = trunc.i32 %g
+  %f: f32 = sitofp.f32 %i
+  %p: f32x4 = splat.f32x4 %f
+  %c: f32x4 = call shade(3:i32, %p)
+  %t: f32x4 = imgload3d.f32x4 0:i32, %i, 1:i32, 2:i32
+  %u: f32x4 = imgload2d.f32x4 2:i32, %i, 0:i32
+  %s: f32x4 = add.f32x4 %t, %u
+  %s2: f32x4 = add.f32x4 %s, %c
+  imgstore3d.f32x4 5:i32, %i, 0:i32, 0:i32, %s2
+  imgstore2d.f32x4 6:i32, %i, 3:i32, %s2
+  ret
+}
+
+kernel fn plain(%out: ptr) -> void {
+entry:
+  store.i64 %out, 1:i64
+  ret
+}

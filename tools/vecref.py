@@ -296,4 +296,76 @@ def f32x4():
     print('\n'.join(out))
 
 
-{'f32x4': f32x4, 'i32': i32, 'fpops': fpops, 'vecfp': vecfp, 'vecshift': vecshift, 'scalarfp': scalarfp}[sys.argv[1]]()
+def tex():
+    M = 2**64 - 1
+    def fnv(h, v): return ((h ^ v) * 1099511628211) & M
+    def fb(x): return struct.unpack('<I', struct.pack('<f', x))[0]
+    out = []
+    acc = 14695981039346656037
+    for h in range(65536):
+        f = struct.unpack('<e', h.to_bytes(2, 'little'))[0]
+        acc = fnv(acc, 0x7fc00000 if f != f else fb(f))
+    out.append('%x 0' % acc)
+    acc = 14695981039346656037
+    for i in range(65552):
+        b = (i * 65521) & 0xffffffff
+        if (b >> 23) & 255 == 255: b = 0
+        f = struct.unpack('<f', b.to_bytes(4, 'little'))[0]
+        try: h = int.from_bytes(struct.pack('<e', f), 'little')
+        except OverflowError: h = 0x7c00 | (0x8000 if b >> 31 else 0)
+        acc = fnv(acc, h)
+    out.append('%x' % acc)
+    out.append('0')
+    def tex_obj(w, h, d, comps, vals, linear, border, mips=None):
+        return dict(w=w, h=h, d=d, comps=comps, levels=[vals] + (mips or []), linear=linear, border=border)
+    def fetch(t, lvl, x, y, z):
+        w, h, d = max(1, t['w'] >> lvl), max(1, t['h'] >> lvl), max(1, t['d'] >> lvl)
+        if not (0 <= x < w and 0 <= y < h and 0 <= z < d):
+            if t['border']: return [0.0] * 4
+            x, y, z = min(max(x, 0), w - 1), min(max(y, 0), h - 1), min(max(z, 0), d - 1)
+        c = t['comps']; base = ((z * h + y) * w + x) * c
+        v = t['levels'][lvl][base:base + c]
+        return v + [0.0] * (3 - c if c < 3 else 0) + ([1.0] if c < 4 else [])
+    def lerp(a, b, t): return [x + t * (y - x) for x, y in zip(a, b)]
+    def level(t, lvl, u, v, wc, d3):
+        dims = [max(1, t['w'] >> lvl), max(1, t['h'] >> lvl), max(1, t['d'] >> lvl)]
+        cs = [u, v, wc if d3 else 0.0]
+        if not t['linear']:
+            i = [math.floor(c * n) for c, n in zip(cs, dims)]
+            if not d3: i[2] = 0
+            return fetch(t, lvl, *i)
+        xs = [c * n - 0.5 for c, n in zip(cs, dims)]
+        i0 = [math.floor(x) for x in xs]; a = [x - f for x, f in zip(xs, i0)]
+        if not d3: i0[2] = 0; a[2] = 0.0
+        def f(dx, dy, dz): return fetch(t, lvl, i0[0] + dx, i0[1] + dy, i0[2] + dz)
+        j0 = lerp(lerp(f(0, 0, 0), f(1, 0, 0), a[0]), lerp(f(0, 1, 0), f(1, 1, 0), a[0]), a[1])
+        if not d3: return j0
+        j1 = lerp(lerp(f(0, 0, 1), f(1, 0, 1), a[0]), lerp(f(0, 1, 1), f(1, 1, 1), a[0]), a[1])
+        return lerp(j0, j1, a[2])
+    def sample(t, c, lod, d3):
+        top = len(t['levels']) - 1
+        l = min(max(lod, 0.0), float(top)); lf = math.floor(l); tt = l - lf
+        r = level(t, int(lf), *c, d3)
+        return lerp(r, level(t, int(lf) + 1, *c, d3), tt) if tt > 0 else r
+    def pv(v): out.append(' '.join('%x' % fb(x) for x in v))
+    t0 = tex_obj(4, 4, 2, 1, [((3 * k) & 15) * 0.25 for k in range(32)], True, False)
+    pv(sample(t0, (0.375, 0.5, 0.25), 0.0, True)); pv(sample(t0, (-0.25, 1.5, 0.875), 0.0, True)); pv(sample(t0, (0.5, 0.3125, 0.5), 3.0, True))
+    t1 = tex_obj(2, 2, 2, 4, [q * 0.5 - 3.0 for q in range(32)], False, True)
+    pv(sample(t1, (0.75, 0.25, 0.75), 0.0, True)); pv(sample(t1, (1.25, 0.25, 0.75), 0.0, True)); pv(fetch(t1, 0, 1, 0, 1))
+    v2 = [((5 * r) & 7) * 0.125 for r in range(40)]
+    t2 = tex_obj(4, 4, 1, 2, v2[:32], True, False, [v2[32:40]])
+    for lod in (0.0, 0.5, 7.0, -1.0): pv(sample(t2, (0.375, 0.625, 0.0), lod, False))
+    def u8(v): return int(round(min(max(v, 0.0), 1.0) * 255))
+    px = [u8(x) for x in (0.5, 1.5, -0.25, struct.unpack('<f', struct.pack('<f', 0.0039215689))[0])]
+    out.append('%x' % int.from_bytes(bytes([0, 0, 0, 0] + px), 'little'))
+    def un(b): return struct.unpack('<f', struct.pack('<f', b / 255))[0] if b not in (0, 255) else b / 255
+    pv([un(b) for b in px])
+    hs = []
+    for f in (65520.0, 1.0009765625, 0.000030517578125, -1.00146484375):
+        try: hs.append(int.from_bytes(struct.pack('<e', f), 'little'))
+        except OverflowError: hs.append(0x7c00)
+    out.append('%x' % sum(h << (16 * k) for k, h in enumerate(hs)))
+    print('\n'.join(out))
+
+
+{'tex': tex, 'f32x4': f32x4, 'i32': i32, 'fpops': fpops, 'vecfp': vecfp, 'vecshift': vecshift, 'scalarfp': scalarfp}[sys.argv[1]]()

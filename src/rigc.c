@@ -92,7 +92,10 @@ static const u8 gp_order[14] = {RAX, RCX, RDX, RSI, RDI, R8, R9, R10, RBX, RBP, 
 static const u8 gp_callee_list[6] = {RBX, RBP, R12, R13, R14, R15};
 
 enum { O_NOP, O_BIN, O_CMP, O_CAST, O_FMA, O_LOAD, O_STORE, O_PTRADD, O_CALL, O_SYS, O_ALLOCA, O_STR, O_BR, O_BRC, O_RET,
-       O_ICALL, O_SPAWN, O_FNADDR, O_ATOM, O_FENCE, O_TRAP, O_GID, O_SEL, O_VLANE, O_LDS, O_BARRIER };
+       O_ICALL, O_SPAWN, O_FNADDR, O_ATOM, O_FENCE, O_TRAP, O_GID, O_SEL, O_VLANE, O_LDS, O_BARRIER, O_TEX };
+enum { TX_S3, TX_S2, TX_L3, TX_L2, TX_W3, TX_W2 };
+static const char *const tx_names[] = {"tex3d", "tex2d", "imgload3d", "imgload2d", "imgstore3d", "imgstore2d"};
+static const u8 tx_na[] = {3, 3, 4, 3, 5, 4};
 enum { LD_LOAD, LD_STORE, LD_ADD, LD_MIN, LD_MAX };
 enum { VL_EXTRACT, VL_INSERT, VL_DOT3, VL_DOT4 };
 enum { A_ADD, A_CAS, A_LOAD, A_STORE, A_MIN, A_MAX, A_XCHG };
@@ -111,7 +114,7 @@ static const u8 tr_glsl[] = {13, 14, 15, 16, 17, 18, 27, 29, 28, 30, 26, 25};
 INL int isround(u8 k) { return k == K_FLOOR || (k >= K_CEIL && k <= K_ROUND); }
 INL int isfs(u8 t) { return t == TF || t == TF32; }
 enum { KW_NONE, KW_BIN, KW_CMP, KW_CAST, KW_FMA, KW_LOAD, KW_STORE, KW_PTRADD, KW_CALL, KW_SYS, KW_ALLOCA, KW_SIZEOF, KW_FIELD, KW_STR,
-       KW_BR, KW_BRP, KW_RET, KW_ICALL, KW_SPAWN, KW_FNADDR, KW_ATOM, KW_ASTORE, KW_FENCE, KW_GID, KW_SPVMOD, KW_SEL, KW_VLANE, KW_LDS, KW_LDSST, KW_BARRIER };
+       KW_BR, KW_BRP, KW_RET, KW_ICALL, KW_SPAWN, KW_FNADDR, KW_ATOM, KW_ASTORE, KW_FENCE, KW_GID, KW_SPVMOD, KW_SEL, KW_VLANE, KW_LDS, KW_LDSST, KW_BARRIER, KW_TEX, KW_TEXST };
 enum { F_FUSE = 1, F_MEM = 2, F_RMW = 4, F_UNAL = 8 };
 enum { VF_CONST = 1, VF_REDUCE = 2 };
 enum { PH_READ, PH_SCAN, PH_LEX, PH_PARSE, PH_ANALYZE, PH_CODEGEN, PH_LINK, PH_WRITE, NPH };
@@ -259,7 +262,7 @@ typedef struct {
   const char *spirv_path, *inpath;
   struct SrcFile *files;
   FnRec *kfns;
-  u32 trfn_s[12], trfn_n[12];
+  u32 trfn_s[12], trfn_n[12], txfn_s[6], txfn_n[6];
   OpE ops[1024];
 } G;
 static G g;
@@ -724,6 +727,7 @@ static void op_init(void) {
   op_reg("local_id", 0, KW_GID, 1, 0, TI);
   op_reg("group_id", 0, KW_GID, 2, 0, TI);
   op_reg("barrier", 0, KW_BARRIER, 0, 0, 0);
+  for (int j = 0; j < 6; j++) op_reg(tx_names[j], "f32x4", j < 4 ? KW_TEX : KW_TEXST, (u8)j, TV4, j < 4 ? TV4 : TV);
   {
     static const u8 lt4[] = {TI32, TF32, TV4};
     for (int j = 0; j < 3; j++) { op_reg("lds_load", tname[lt4[j]], KW_LDS, LD_LOAD, lt4[j], lt4[j]); op_reg("lds_store", tname[lt4[j]], KW_LDSST, LD_STORE, lt4[j], TV); }
@@ -1250,6 +1254,38 @@ static __attribute__((noreturn, noinline)) void op_err(u32 s, u32 e) {
 }
 
 static int kernel_ok(const Ins *x);
+static void tex_parse(Ins *x, u8 sub, u32 os, u32 oe) {
+  static const u8 ty[6][5] = {{TI32, TV4, TF32}, {TI32, TV4, TF32}, {TI32, TI32, TI32, TI32}, {TI32, TI32, TI32}, {TI32, TI32, TI32, TI32, TV4}, {TI32, TI32, TI32, TV4}};
+  u32 na = tx_na[sub];
+  x->op = O_TEX;
+  x->sub = sub;
+  x->xa = w->nxargs;
+  x->nx = (u8)na;
+  u64 sig = 0;
+  for (u32 j = 0; j < na; j++) {
+    Opnd o = operand();
+    if (j + 1 < na) comma(o); else nocomma(o);
+    need(o, ty[sub][j]);
+    xpush(o.id);
+    sig |= (u64)ty[sub][j] << (4 * j);
+  }
+  if (w->kernel) return;
+  if (!g.txfn_n[sub]) {
+    static char m[160];
+    Bw b = {m, m + 150};
+    bs(&b, "import \"std/tex.rig\" (on the CPU this op calls ");
+    bs(&b, tx_names[sub]);
+    bs(&b, "_f32x4)");
+    *b.p = 0;
+    fail("undef_fn", os, oe, m);
+  }
+  FCall fc = {.ns = g.txfn_s[sub], .nn = g.txfn_n[sub], .nh = fn_hash(src + g.txfn_s[sub], g.txfn_n[sub]), .ret = sub < TX_W3 ? TV4 : TV, .s = os, .e = oe, .na = (u8)na, .sig = sig};
+  x->op = O_CALL;
+  x->sub = 0;
+  x->aux = w->nfc;
+  *PUSH(w->fcalls, w->nfc, w->cfc) = fc;
+  w->eff |= E_CALL;
+}
 static void tr_call(Ins *x, u32 os, u32 oe) {
   u32 k = x->op == O_CAST ? (u32)(x->sub - K_SIN) : 10u + (x->sub - B_POW);
   if (!g.trfn_n[k]) {
@@ -1502,6 +1538,10 @@ static void parse_def(void) {
     x->aux = (u32)w->vals[a.id].bits;
     break;
   }
+  case KW_TEX:
+    tex_parse(x, o->sub, os, oe);
+    x = &w->ins[w->nins];
+    break;
   case KW_LDS: {
     if (w->kernel != 1 || !w->lds_bytes) fail("kernel_only", os, oe, "lds ops only inside a kernel fn with a shared [BYTES] clause");
     Opnd a = operand();
@@ -1744,7 +1784,7 @@ static void parse_body(void) {
     if (UNLIKELY(e == s)) fail("syntax", s, s, "}");
     if (c0 == '}') { tp += 2; break; }
     OpE *o = e - s <= 16 ? op_find(key16(src + s, e - s)) : 0;
-    if (o && (o->kw == KW_BR || o->kw == KW_BRP || o->kw == KW_RET || o->kw == KW_CALL || o->kw == KW_STORE || o->kw == KW_ICALL || o->kw == KW_ASTORE || o->kw == KW_FENCE || o->kw == KW_LDSST || o->kw == KW_BARRIER)) {
+    if (o && (o->kw == KW_BR || o->kw == KW_BRP || o->kw == KW_RET || o->kw == KW_CALL || o->kw == KW_STORE || o->kw == KW_ICALL || o->kw == KW_ASTORE || o->kw == KW_FENCE || o->kw == KW_LDSST || o->kw == KW_BARRIER || o->kw == KW_TEXST)) {
       if (UNLIKELY(w->term)) fail("unreachable", s, s, "block label before instruction");
       if (UNLIKELY(w->kernel) && (o->kw == KW_ICALL || (o->kw == KW_ASTORE && o->t != TI32) || o->kw == KW_FENCE || (o->kw == KW_STORE && !kernel_ok(&(Ins){.op = O_STORE, .t = o->t, .fl = o->sub == 1 ? F_UNAL : 0, .nx = o->sub > 1 ? nx_of[o->sub] : 0}))))
         kop_fail(s, e);
@@ -1753,6 +1793,7 @@ static void parse_body(void) {
       else if (o->kw == KW_CALL) { Ins *x = ins_slot(); u32 rid; if (!parse_call(x, TV, s, &rid)) w->nins++; }
       else if (o->kw == KW_ICALL) { Ins *x = ins_slot(); parse_icall(x, TV); w->nins++; }
       else if (o->kw == KW_FENCE) { w->eff |= E_WRITE; ins_push(mk(O_FENCE, TV)); }
+      else if (o->kw == KW_TEXST) { Ins *x = ins_slot(); *x = mk(O_TEX, TV); tex_parse(x, o->sub, s, e); w->nins++; }
       else if (o->kw == KW_BARRIER || o->kw == KW_LDSST) {
         if (w->kernel != 1 || (o->kw == KW_LDSST && !w->lds_bytes)) fail("kernel_only", s, e, "barrier/lds_store only inside a kernel fn (lds_store needs a shared [BYTES] clause)");
         Ins x = mk(o->kw == KW_BARRIER ? O_BARRIER : O_LDS, o->kw == KW_BARRIER ? TV : o->t);
@@ -1816,6 +1857,7 @@ INL u32 uses_of(const Ins *x, u32 *o) {
   case O_ICALL: o[n++] = x->a;
   /* fallthrough */
   case O_CALL:
+  case O_TEX:
   case O_SYS:
     for (u32 j = 0; j < x->nx; j++) o[n++] = w->xargs[x->xa + j];
     return n;
@@ -4529,6 +4571,45 @@ static u32 svconst(u32 *cache, u32 vt, u32 sc) {
   sop(SB_TYPES, 44, 7); spw(SB_TYPES, vt); spw(SB_TYPES, id); for (int k = 0; k < 4; k++) spw(SB_TYPES, sc);
   return *cache = id;
 }
+typedef struct { u32 fnid, ns, nn, pcvar, ldsvar; } KEnt;
+static KEnt *kents;
+static u32 nkents, tx_var[4], tx_eptr[4], tx_ty[4], st_f3, st_f2, st_uv2;
+static void tex_types(void) {
+  if (tx_var[0]) return;
+  static const u32 dims[4] = {2, 2, 1, 1}, cnt[4] = {128, 128, 32, 32};
+  spv_need(2, 55, 0);
+  spv_need(4, 56, 0);
+  spv_need(8, 29, 0);
+  spv_need(16, 31, 0);
+  for (int b = 0; b < 4; b++) {
+    u32 img = sid(), el = img;
+    sop(SB_TYPES, 25, 9); spw(SB_TYPES, img); spw(SB_TYPES, st_f32); spw(SB_TYPES, dims[b]); spw(SB_TYPES, 0); spw(SB_TYPES, 0); spw(SB_TYPES, 0); spw(SB_TYPES, (b & 1) ? 2 : 1); spw(SB_TYPES, 0);
+    if (!(b & 1)) { el = sid(); sop(SB_TYPES, 27, 3); spw(SB_TYPES, el); spw(SB_TYPES, img); }
+    u32 len = sconst_raw(st_u32, cnt[b], 0, 0), arr = sid(), pa = sid(), pe = sid(), var = sid();
+    sop(SB_TYPES, 28, 4); spw(SB_TYPES, arr); spw(SB_TYPES, el); spw(SB_TYPES, len);
+    sop(SB_TYPES, 32, 4); spw(SB_TYPES, pa); spw(SB_TYPES, 0); spw(SB_TYPES, arr);
+    sop(SB_TYPES, 32, 4); spw(SB_TYPES, pe); spw(SB_TYPES, 0); spw(SB_TYPES, el);
+    sop(SB_TYPES, 59, 4); spw(SB_TYPES, pa); spw(SB_TYPES, var); spw(SB_TYPES, 0);
+    sop(SB_DEC, 71, 4); spw(SB_DEC, var); spw(SB_DEC, 34); spw(SB_DEC, 0);
+    sop(SB_DEC, 71, 4); spw(SB_DEC, var); spw(SB_DEC, 33); spw(SB_DEC, (u32)b);
+    tx_var[b] = var; tx_eptr[b] = pe; tx_ty[b] = el;
+  }
+  st_f3 = sid(); sop(SB_TYPES, 23, 4); spw(SB_TYPES, st_f3); spw(SB_TYPES, st_f32); spw(SB_TYPES, 3);
+  st_f2 = sid(); sop(SB_TYPES, 23, 4); spw(SB_TYPES, st_f2); spw(SB_TYPES, st_f32); spw(SB_TYPES, 2);
+  st_uv2 = sid(); sop(SB_TYPES, 23, 4); spw(SB_TYPES, st_uv2); spw(SB_TYPES, st_u32); spw(SB_TYPES, 2);
+}
+static void spv_finish(void) {
+  for (u32 k = 0; k < nkents; k++) {
+    KEnt *E = &kents[k];
+    u32 nw = E->nn / 4 + 1, nt = tx_var[0] ? 4 : 0;
+    sop(SB_ENTRY, 15, 3 + nw + 3 + (E->pcvar != 0) + (E->ldsvar != 0) + nt); spw(SB_ENTRY, 5); spw(SB_ENTRY, E->fnid); sstr(SB_ENTRY, src + E->ns, E->nn);
+    spw(SB_ENTRY, st_gid); spw(SB_ENTRY, st_lid); spw(SB_ENTRY, st_wid);
+    if (E->pcvar) spw(SB_ENTRY, E->pcvar);
+    if (E->ldsvar) spw(SB_ENTRY, E->ldsvar);
+    for (u32 b = 0; b < nt; b++) spw(SB_ENTRY, tx_var[b]);
+  }
+  nkents = 0;
+}
 static u32 sptr(u32 *cache, u32 scl, u8 t) {
   if (t == TP) t = TI;
   if (cache[t]) return cache[t];
@@ -4611,7 +4692,7 @@ static int kernel_ok(const Ins *x) {
   case O_CAST: return (x->sub < K_SPLATB && x->sub != K_SPLAT) || (x->sub == K_SPLAT && x->t == TV4) || ((x->sub == K_SQRT || isround(x->sub) || x->sub == K_ABS) && !is256(x->t)) || x->sub >= K_SITOFP32;
   case O_LOAD: case O_STORE: return (!(x->fl & F_UNAL) || x->t == TV4) && !x->pf && ((!x->nx && (x->t == TI || x->t == TP || x->t == TF || x->t == TF32 || x->t == TI32 || x->t == TV4)) || (x->nx == 4 && x->t == TI) || (x->op == O_LOAD && x->nx && x->t == TI));
   case O_SEL: return !is256(x->t);
-  case O_PTRADD: case O_BR: case O_BRC: case O_RET: case O_GID: case O_CALL: case O_VLANE: case O_LDS: case O_BARRIER: return 1;
+  case O_PTRADD: case O_BR: case O_BRC: case O_RET: case O_GID: case O_CALL: case O_VLANE: case O_LDS: case O_BARRIER: case O_TEX: return 1;
   case O_ATOM: return x->t == TI32 || (x->t == TF32 && x->sub == A_ADD);
   default: return 0;
   }
@@ -4942,10 +5023,8 @@ static int emit_spirv_try(u32 gi) {
     sop(SB_TYPES, 59, 4); spw(SB_TYPES, pt); spw(SB_TYPES, ldsvar); spw(SB_TYPES, 4);
   }
   if (!helper) {
-    u32 nl = w->fname_n, nw = nl / 4 + 1;
-    sop(SB_ENTRY, 15, 3 + nw + 3 + (pcvar != 0) + (ldsvar != 0)); spw(SB_ENTRY, 5); spw(SB_ENTRY, fnid); sstr(SB_ENTRY, src + w->fname_s, nl); spw(SB_ENTRY, st_gid); spw(SB_ENTRY, st_lid); spw(SB_ENTRY, st_wid);
-    if (pcvar) spw(SB_ENTRY, pcvar);
-    if (ldsvar) spw(SB_ENTRY, ldsvar);
+    if (!kents) kents = (KEnt *)map_anon(sizeof(KEnt) * ((u64)g.nitems + 1));
+    kents[nkents++] = (KEnt){fnid, w->fname_s, w->fname_n, pcvar, ldsvar};
     sop(SB_EXEC, 16, 6); spw(SB_EXEC, fnid); spw(SB_EXEC, 17); spw(SB_EXEC, w->wg[0]); spw(SB_EXEC, w->wg[1]); spw(SB_EXEC, w->wg[2]);
     for (u32 i = 0; i < np_; i++) sptr(st_pcp, 9, w->pt[i]);
   }
@@ -5098,6 +5177,23 @@ static int emit_spirv_try(u32 gi) {
         if (x->t == TF32) spv_need(1, 6033, "SPV_EXT_shader_atomic_float_add");
         u32 op = x->t == TF32 ? 6035 : x->sub == A_ADD ? 234 : x->sub == A_MIN ? 236 : x->sub == A_MAX ? 238 : 229;
         sop(F0, op, 7); spw(F0, ty); spw(F0, d); spw(F0, pid); spw(F0, sc); spw(F0, sm); spw(F0, VOP(x->b));
+        break;
+      }
+      case O_TEX: {
+        tex_types();
+        u32 sub = x->sub, d3 = sub == TX_S3 || sub == TX_L3 || sub == TX_W3, samp = sub <= TX_S2, b = (d3 ? 0 : 2) + !samp;
+        u32 pe = sid(), im = sid(), co = sid(), *xa = &xargs[x->xa];
+        sop(F0, 65, 5); spw(F0, tx_eptr[b]); spw(F0, pe); spw(F0, tx_var[b]); spw(F0, VOP(xa[0]));
+        sop(F0, 61, 4); spw(F0, tx_ty[b]); spw(F0, im); spw(F0, pe);
+        if (samp) {
+          u32 v = VOP(xa[1]);
+          sop(F0, 79, 5 + 2 + d3); spw(F0, d3 ? st_f3 : st_f2); spw(F0, co); spw(F0, v); spw(F0, v); spw(F0, 0); spw(F0, 1); if (d3) spw(F0, 2);
+          sop(F0, 88, 7); spw(F0, st_v4); spw(F0, d); spw(F0, im); spw(F0, co); spw(F0, 2); spw(F0, VOP(xa[2]));
+          break;
+        }
+        sop(F0, 80, 3 + 2 + d3); spw(F0, d3 ? st_v3 : st_uv2); spw(F0, co); spw(F0, VOP(xa[1])); spw(F0, VOP(xa[2])); if (d3) spw(F0, VOP(xa[3]));
+        if (sub == TX_L3 || sub == TX_L2) { sop(F0, 98, 5); spw(F0, st_v4); spw(F0, d); spw(F0, im); spw(F0, co); }
+        else { sop(F0, 99, 4); spw(F0, im); spw(F0, co); spw(F0, VOP(xa[d3 ? 4 : 3])); }
         break;
       }
       case O_BARRIER: {
@@ -5924,6 +6020,13 @@ int rigc_main(long *sp) {
     for (u32 k = 0; k < 12; k++)
       if (slen(tr_names[k]) == nn - 4 && !memcmp(src + ns, tr_names[k], nn - 4)) { g.trfn_s[k] = ns; g.trfn_n[k] = nn; }
   }
+  for (u32 i = 0; i < g.nitems; i++) {
+    if (g.items[i].kind != 0) continue;
+    u32 nn, ns = item_name(i, &nn);
+    if (nn < 11 || nn > 16 || memcmp(src + ns + nn - 6, "_f32x4", 6)) continue;
+    for (u32 k = 0; k < 6; k++)
+      if (slen(tx_names[k]) == nn - 6 && !memcmp(src + ns, tx_names[k], nn - 6)) { g.txfn_s[k] = ns; g.txfn_n[k] = nn; }
+  }
   g.soa_mask = 15;
   while (g.soa_mask < 2 * nsoa + 2) g.soa_mask = g.soa_mask * 2 + 1;
   g.soas = ra(&w0.meta, sizeof(Soa) * (u64)(nsoa + 1), 8);
@@ -5939,6 +6042,7 @@ int rigc_main(long *sp) {
     for (u32 k = 0; k < ngfn; k++) { Item *it = &g.items[gfns[k].item]; parse_item(it->s, it->e); emit_spirv_fn(k); }
     w0.kernel = 0;
     if (ngc) { w0.tmp.p = w0.tmp0; kernel_calls_check(); }
+    spv_finish();
     u32 nw = spv_module_words(0);
     u8 *blob = map_anon(8ull + 4ull * nw);
     u64 nbytes = 4ull * nw;
@@ -5966,6 +6070,7 @@ int rigc_main(long *sp) {
       if (g.items[i].kind == 1 || g.items[i].kind == 3 || g.items[i].inl) g.env = hash_text(src + g.items[i].s, g.items[i].e - g.items[i].s, g.env);
     if (g.spv_blob) g.env = hash_text(g.spv_blob, g.spv_blob_n, g.env);
     g.env = hash_text((const u8 *)g.trfn_n, sizeof g.trfn_n, g.env);
+    g.env = hash_text((const u8 *)g.txfn_n, sizeof g.txfn_n, g.env);
     cache_load();
   }
   u64 maxch = (u64)g.srclen / (g.chunk_bytes ? g.chunk_bytes : 1) + 2;

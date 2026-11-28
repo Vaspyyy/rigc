@@ -92,6 +92,7 @@ for want in 'lock xadd +DWORD PTR \[r[a-z0-9]+\],r[a-z0-9]+d' 'lock cmpxchg +DWO
   'xchg +QWORD PTR \[r[a-z0-9]+\],r[a-z0-9]+' 'cmovl +r[a-z0-9]+d,' 'cmovg +r[a-z0-9]+d,' 'vaddss +xmm15,xmm15,' 'vmovd +xmm15,eax' 'vmovd +r[a-z0-9]+d,xmm15'; do
   echo "$d" | grep -qE "$want" && ok "std:atomics:op:$want" || bad "std:atomics:op:$want" missing
 done
+std tex "$(python3 tools/vecref.py tex)"
 std math_special "$(cat tests/std/math_special.want)"
 std math_ops "$(printf '3f000000\n3f3504f3\n41200000\n3c1374bd\n7f800000\n0')"
 d=$(dis "$T/std_math_ops")

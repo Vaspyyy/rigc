@@ -78,6 +78,7 @@ entry:
 - `str "..."` adds no NUL: write `\0` yourself when a syscall wants a C string.
 - Maths: `import "std/math.rig"` for `sin_f32 cos_f32 tan_f32 asin_f32 acos_f32 atan_f32 atan2_f32 exp_f32 exp2_f32 log_f32 log2_f32 pow_f32 fract_f32 clamp_f32 mix_f32 smoothstep_f32` (f32, ~1-2 ulp, callable from CPU code and from `kernel fn`s). There is no f64 math library. In kernels prefer the op words `sin.f32 %x` ... `pow.f32 %x, %y` (fast GPU hardware; on the CPU they call the std/math.rig fn, so import it): ~1e-6 apart from the std versions.
 - 3D vectors: `f32x4` (xmm on the CPU, vec4 on the GPU): `splat.f32x4`, `insert.f32x4 %v, %x, 1:i64`, `extract.f32 %v, 2:i64`, `dot3.f32`, `add/mul/fma/min/max.f32x4`; pass and return them like scalars. Not as `kernel fn` params (pass through memory).
+- Textures: `tex3d.f32x4 %slot, %uvw, %lod`, `imgload3d.f32x4`, `imgstore3d.f32x4` (and 2D twins) in kernels; the GPU side is set up with std/gpu.rig `gpu_tex_*`, the CPU side (for shared helpers and tests) needs `import "std/tex.rig"` + `tex_cpu_init`/`tex_cpu_bind`/`tex_cpu_mip`.
 - `alloca` is static per instruction (same address on every loop iteration), not a fresh allocation.
 - `load` / `store.f32x8` (and int vectors) need 32B alignment; use `loadu` / `storeu` otherwise. No vector literals: use `splat`.
 - Limits: 6 int/ptr args, 8 float/vector args, 16 block params / edge args.

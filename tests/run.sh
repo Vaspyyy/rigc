@@ -240,7 +240,8 @@ err effect_violation_pure effect_violation
 err unknown_effect
 
 GPU_E2E="e2e_calls e2e_vram stencil e2e_fpops e2e_math e2e_cfg e2e_i32 e2e_trans e2e_vec4 e2e_atomics e2e_atomicf e2e_shared"
-GPU_VAL="dup_types"
+GPU_VAL="dup_types tex_ops"
+grep -q "^fn gpu_tex_create" std/gpu.rig && GPU_E2E="$GPU_E2E e2e_tex"
 for k in kernels e2e $GPU_E2E $GPU_VAL; do
   if $R "tests/gpu/$k.rig" -o "$T/gpu_$k" --spirv "$T/$k.spv" 2>"$T/$k.err" && [ "$(head -c 4 "$T/$k.spv" | od -An -tx1 | tr -d ' ')" = "03022307" ]; then ok "spirv:$k:magic"
   else bad "spirv:$k:magic" "$(head -3 "$T/$k.err")"; fi

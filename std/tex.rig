@@ -1,0 +1,587 @@
+fn tex_table() -> ptr
+  effects [pure, leaf]
+{
+entry:
+  %p: ptr = inttoptr.ptr 119846767427584:i64
+  ret %p
+}
+
+fn tex_cpu_init() -> i64 {
+entry:
+  %t: ptr = call tex_table()
+  %r: i64 = syscall 9:i64, %t, 65536:i64, 3:i64, 1048610:i64, -1:i64, 0:i64
+  %ok: bool = eq.i64 %r, 119846767427584:i64
+  %exists: bool = eq.i64 %r, -17:i64
+  %good: bool = or.bool %ok, %exists
+  %res: i64 = select.i64 %good, 0:i64, %r
+  ret %res
+}
+
+fn tex_options(%format: i64, %mips: i64, %linear: i64, %border: i64) -> i64
+  effects [pure, leaf]
+{
+entry:
+  %m8: i64 = shl.i64 %mips, 8:i64
+  %l16: i64 = shl.i64 %linear, 16:i64
+  %b17: i64 = shl.i64 %border, 17:i64
+  %a: i64 = or.i64 %format, %m8
+  %b: i64 = or.i64 %l16, %b17
+  %r: i64 = or.i64 %a, %b
+  ret %r
+}
+
+fn tex_entry(%id: i64) -> ptr
+  effects [pure]
+{
+entry:
+  %t: ptr = call tex_table()
+  %o: i64 = mul.i64 %id, 256:i64
+  %e: ptr = ptradd.ptr %t, %o
+  ret %e
+}
+
+fn tex_cpu_bind(%id: i64, %w: i64, %h: i64, %d: i64, %options: i64) -> void {
+entry:
+  %e: ptr = call tex_entry(%id)
+  store.i64 %e, %w
+  %e8: ptr = ptradd.ptr %e, 8:i64
+  store.i64 %e8, %h
+  %e16: ptr = ptradd.ptr %e, 16:i64
+  store.i64 %e16, %d
+  %e24: ptr = ptradd.ptr %e, 24:i64
+  store.i64 %e24, %options
+  ret
+}
+
+fn tex_cpu_mip(%id: i64, %mip: i64, %data: ptr) -> void {
+entry:
+  %e: ptr = call tex_entry(%id)
+  %o: i64 = mul.i64 %mip, 8:i64
+  %o2: i64 = add.i64 %o, 32:i64
+  %p: ptr = ptradd.ptr %e, %o2
+  store.ptr %p, %data
+  ret
+}
+
+fn tex_texel_bytes(%fmt: i64) -> i64
+  effects [pure, leaf]
+{
+entry:
+  %sh: i64 = mul.i64 %fmt, 8:i64
+  %t: i64 = shr.i64 1127068205581314:i64, %sh
+  %b: i64 = and.i64 %t, 255:i64
+  ret %b
+}
+
+fn tex_h2f(%h: i64) -> f32
+  effects [pure, leaf]
+{
+entry:
+  %s: i64 = and.i64 %h, 32768:i64
+  %s31: i64 = shl.i64 %s, 16:i64
+  %e: i64 = shr.i64 %h, 10:i64
+  %e5: i64 = and.i64 %e, 31:i64
+  %m: i64 = and.i64 %h, 1023:i64
+  %m13: i64 = shl.i64 %m, 13:i64
+  %en: i64 = add.i64 %e5, 112:i64
+  %en23: i64 = shl.i64 %en, 23:i64
+  %nb: i64 = or.i64 %en23, %m13
+  %nan: i64 = or.i64 %m13, 2139095040:i64
+  %isinf: bool = eq.i64 %e5, 31:i64
+  %b1: i64 = select.i64 %isinf, %nan, %nb
+  %mf: f32 = sitofp.f32 %m
+  %sub: f32 = mul.f32 %mf, 5.960464477539063e-08:f32
+  %subb: i64 = bitcast.i64 %sub
+  %isz: bool = eq.i64 %e5, 0:i64
+  %b2: i64 = select.i64 %isz, %subb, %b1
+  %b3: i64 = or.i64 %b2, %s31
+  %f: f32 = bitcast.f32 %b3
+  ret %f
+}
+
+fn tex_f2h(%f: f32) -> i64
+  effects [pure, leaf]
+{
+entry:
+  %bits: i64 = bitcast.i64 %f
+  %sh: i64 = shr.i64 %bits, 16:i64
+  %sign: i64 = and.i64 %sh, 32768:i64
+  %e0: i64 = shr.i64 %bits, 23:i64
+  %e: i64 = and.i64 %e0, 255:i64
+  %m: i64 = and.i64 %bits, 8388607:i64
+  %isspec: bool = eq.i64 %e, 255:i64
+  %mnz: bool = ne.i64 %m, 0:i64
+  %qn: i64 = select.i64 %mnz, 512:i64, 0:i64
+  %spec0: i64 = or.i64 %sign, 31744:i64
+  %spec: i64 = or.i64 %spec0, %qn
+  %E: i64 = sub.i64 %e, 112:i64
+  %hm: i64 = shr.i64 %m, 13:i64
+  %rem: i64 = and.i64 %m, 8191:i64
+  %odd: i64 = and.i64 %hm, 1:i64
+  %gt: bool = gt.i64 %rem, 4096:i64
+  %tie: bool = eq.i64 %rem, 4096:i64
+  %oddb: bool = eq.i64 %odd, 1:i64
+  %tieo: bool = and.bool %tie, %oddb
+  %up: bool = or.bool %gt, %tieo
+  %inc: i64 = zext.i64 %up
+  %E10: i64 = shl.i64 %E, 10:i64
+  %nm0: i64 = add.i64 %E10, %hm
+  %nm: i64 = add.i64 %nm0, %inc
+  %big: bool = gt.i64 %nm, 31743:i64
+  %nm2: i64 = select.i64 %big, 31744:i64, %nm
+  %norm: i64 = or.i64 %sign, %nm2
+  %mfull: i64 = or.i64 %m, 8388608:i64
+  %shf: i64 = sub.i64 14:i64, %E
+  %shc: i64 = select.i64 %isspec, 24:i64, %shf
+  %c63: bool = gt.i64 %shc, 63:i64
+  %shm: i64 = select.i64 %c63, 63:i64, %shc
+  %sm: i64 = shr.i64 %mfull, %shm
+  %one: i64 = shl.i64 1:i64, %shm
+  %mask: i64 = sub.i64 %one, 1:i64
+  %srem: i64 = and.i64 %mfull, %mask
+  %half: i64 = shr.i64 %one, 1:i64
+  %sodd: i64 = and.i64 %sm, 1:i64
+  %sgt: bool = gt.i64 %srem, %half
+  %stie: bool = eq.i64 %srem, %half
+  %soddb: bool = eq.i64 %sodd, 1:i64
+  %stieo: bool = and.bool %stie, %soddb
+  %sup: bool = or.bool %sgt, %stieo
+  %sinc: i64 = zext.i64 %sup
+  %smv: i64 = add.i64 %sm, %sinc
+  %subn: i64 = or.i64 %sign, %smv
+  %tiny: bool = lt.i64 %E, -10:i64
+  %subz: i64 = select.i64 %tiny, %sign, %subn
+  %issub: bool = le.i64 %E, 0:i64
+  %r0: i64 = select.i64 %issub, %subz, %norm
+  %r: i64 = select.i64 %isspec, %spec, %r0
+  ret %r
+}
+
+fn tex_unorm(%b: i64) -> f32
+  effects [pure, leaf]
+{
+entry:
+  %f: f32 = sitofp.f32 %b
+  %r: f32 = div.f32 %f, 255.0:f32
+  ret %r
+}
+
+fn tex_decode(%fmt: i64, %p: ptr) -> f32x4
+  effects [pure]
+{
+entry:
+  %z: f32x4 = splat.f32x4 0.0:f32
+  %base: f32x4 = insert.f32x4 %z, 1.0:f32, 3:i64
+  %f2: bool = le.i64 %fmt, 2:i64
+  br %f2, half, other
+half:
+  %h0: i64 = load16.i64 %p
+  %r0: f32 = call tex_h2f(%h0)
+  %v0: f32x4 = insert.f32x4 %base, %r0, 0:i64
+  %one: bool = eq.i64 %fmt, 0:i64
+  br %one, done(%v0), half2
+half2:
+  %p2: ptr = ptradd.ptr %p, 2:i64
+  %h1: i64 = load16.i64 %p2
+  %r1: f32 = call tex_h2f(%h1)
+  %v1: f32x4 = insert.f32x4 %v0, %r1, 1:i64
+  %two: bool = eq.i64 %fmt, 1:i64
+  br %two, done(%v1), half4
+half4:
+  %p4: ptr = ptradd.ptr %p, 4:i64
+  %h2: i64 = load16.i64 %p4
+  %r2: f32 = call tex_h2f(%h2)
+  %v2: f32x4 = insert.f32x4 %v1, %r2, 2:i64
+  %p6: ptr = ptradd.ptr %p, 6:i64
+  %h3: i64 = load16.i64 %p6
+  %r3: f32 = call tex_h2f(%h3)
+  %v3: f32x4 = insert.f32x4 %v2, %r3, 3:i64
+  br done(%v3)
+other:
+  %is3: bool = eq.i64 %fmt, 3:i64
+  br %is3, f32r, other2
+f32r:
+  %x: f32 = load.f32 %p
+  %vx: f32x4 = insert.f32x4 %base, %x, 0:i64
+  br done(%vx)
+other2:
+  %is4: bool = eq.i64 %fmt, 4:i64
+  br %is4, f32rgba, u8s
+f32rgba:
+  %q: f32x4 = loadu.f32x4 %p
+  br done(%q)
+u8s:
+  %b0: i64 = load8.i64 %p
+  %u0: f32 = call tex_unorm(%b0)
+  %w0: f32x4 = insert.f32x4 %base, %u0, 0:i64
+  %is5: bool = eq.i64 %fmt, 5:i64
+  br %is5, done(%w0), u8rgba
+u8rgba:
+  %pb1: ptr = ptradd.ptr %p, 1:i64
+  %b1: i64 = load8.i64 %pb1
+  %u1: f32 = call tex_unorm(%b1)
+  %w1: f32x4 = insert.f32x4 %w0, %u1, 1:i64
+  %pb2: ptr = ptradd.ptr %p, 2:i64
+  %b2: i64 = load8.i64 %pb2
+  %u2: f32 = call tex_unorm(%b2)
+  %w2: f32x4 = insert.f32x4 %w1, %u2, 2:i64
+  %pb3: ptr = ptradd.ptr %p, 3:i64
+  %b3: i64 = load8.i64 %pb3
+  %u3: f32 = call tex_unorm(%b3)
+  %w3: f32x4 = insert.f32x4 %w2, %u3, 3:i64
+  br done(%w3)
+done(%v: f32x4):
+  ret %v
+}
+
+fn tex_dim(%e: ptr, %k: i64, %mip: i64) -> i64
+  effects [pure]
+{
+entry:
+  %o: i64 = mul.i64 %k, 8:i64
+  %p: ptr = ptradd.ptr %e, %o
+  %n: i64 = load.i64 %p
+  %s: i64 = shr.i64 %n, %mip
+  %z: bool = lt.i64 %s, 1:i64
+  %r: i64 = select.i64 %z, 1:i64, %s
+  ret %r
+}
+
+fn tex_clampi(%v: i64, %n: i64) -> i64
+  effects [pure, leaf]
+{
+entry:
+  %neg: bool = lt.i64 %v, 0:i64
+  %a: i64 = select.i64 %neg, 0:i64, %v
+  %top: i64 = sub.i64 %n, 1:i64
+  %big: bool = gt.i64 %a, %top
+  %r: i64 = select.i64 %big, %top, %a
+  ret %r
+}
+
+fn tex_outside(%v: i64, %n: i64) -> bool
+  effects [pure, leaf]
+{
+entry:
+  %neg: bool = lt.i64 %v, 0:i64
+  %big: bool = ge.i64 %v, %n
+  %r: bool = or.bool %neg, %big
+  ret %r
+}
+
+fn tex_fetch(%e: ptr, %mip: i64, %x: i64, %y: i64, %z: i64) -> f32x4
+  effects [pure]
+{
+entry:
+  %wm: i64 = call tex_dim(%e, 0:i64, %mip)
+  %hm: i64 = call tex_dim(%e, 1:i64, %mip)
+  %dm: i64 = call tex_dim(%e, 2:i64, %mip)
+  %op: ptr = ptradd.ptr %e, 24:i64
+  %opts: i64 = load.i64 %op
+  %bs: i64 = shr.i64 %opts, 17:i64
+  %border: i64 = and.i64 %bs, 1:i64
+  %ox: bool = call tex_outside(%x, %wm)
+  %oy: bool = call tex_outside(%y, %hm)
+  %oz: bool = call tex_outside(%z, %dm)
+  %oxy: bool = or.bool %ox, %oy
+  %out: bool = or.bool %oxy, %oz
+  %isb: bool = eq.i64 %border, 1:i64
+  %zero: bool = and.bool %out, %isb
+  br %zero, blank, read
+blank:
+  %zv: f32x4 = splat.f32x4 0.0:f32
+  ret %zv
+read:
+  %cx: i64 = call tex_clampi(%x, %wm)
+  %cy: i64 = call tex_clampi(%y, %hm)
+  %cz: i64 = call tex_clampi(%z, %dm)
+  %fmt: i64 = and.i64 %opts, 255:i64
+  %bpt: i64 = call tex_texel_bytes(%fmt)
+  %zh: i64 = mul.i64 %cz, %hm
+  %zy: i64 = add.i64 %zh, %cy
+  %row: i64 = mul.i64 %zy, %wm
+  %idx: i64 = add.i64 %row, %cx
+  %off: i64 = mul.i64 %idx, %bpt
+  %mo: i64 = mul.i64 %mip, 8:i64
+  %mo2: i64 = add.i64 %mo, 32:i64
+  %mp: ptr = ptradd.ptr %e, %mo2
+  %data: ptr = load.ptr %mp
+  %tp: ptr = ptradd.ptr %data, %off
+  %v: f32x4 = call tex_decode(%fmt, %tp)
+  ret %v
+}
+
+fn tex_axis(%u: f32, %n: i64, %lin: bool) -> f32x4
+  effects [pure, leaf]
+{
+entry:
+  %nf: f32 = sitofp.f32 %n
+  %x: f32 = mul.f32 %u, %nf
+  %xl: f32 = sub.f32 %x, 0.5:f32
+  %xs: f32 = select.f32 %lin, %xl, %x
+  %x0: f32 = floor.f32 %xs
+  %a: f32 = sub.f32 %xs, %x0
+  %z: f32x4 = splat.f32x4 %x0
+  %r: f32x4 = insert.f32x4 %z, %a, 1:i64
+  ret %r
+}
+
+fn tex_level(%e: ptr, %mip: i64, %c: f32x4, %d3: bool) -> f32x4
+  effects [pure]
+{
+entry:
+  %op: ptr = ptradd.ptr %e, 24:i64
+  %opts: i64 = load.i64 %op
+  %ls: i64 = shr.i64 %opts, 16:i64
+  %l1: i64 = and.i64 %ls, 1:i64
+  %lin: bool = eq.i64 %l1, 1:i64
+  %wm: i64 = call tex_dim(%e, 0:i64, %mip)
+  %hm: i64 = call tex_dim(%e, 1:i64, %mip)
+  %dm: i64 = call tex_dim(%e, 2:i64, %mip)
+  %u: f32 = extract.f32 %c, 0:i64
+  %v: f32 = extract.f32 %c, 1:i64
+  %w: f32 = extract.f32 %c, 2:i64
+  %ax: f32x4 = call tex_axis(%u, %wm, %lin)
+  %ay: f32x4 = call tex_axis(%v, %hm, %lin)
+  %az: f32x4 = call tex_axis(%w, %dm, %lin)
+  %fx: f32 = extract.f32 %ax, 0:i64
+  %fy: f32 = extract.f32 %ay, 0:i64
+  %fz0: f32 = extract.f32 %az, 0:i64
+  %fz: f32 = select.f32 %d3, %fz0, 0.0:f32
+  %x0: i64 = fptosi.i64 %fx
+  %y0: i64 = fptosi.i64 %fy
+  %z0: i64 = fptosi.i64 %fz
+  br %lin, linear, nearest
+nearest:
+  %n: f32x4 = call tex_fetch(%e, %mip, %x0, %y0, %z0)
+  ret %n
+linear:
+  %wx: f32 = extract.f32 %ax, 1:i64
+  %wy: f32 = extract.f32 %ay, 1:i64
+  %wz0: f32 = extract.f32 %az, 1:i64
+  %wz: f32 = select.f32 %d3, %wz0, 0.0:f32
+  %x1: i64 = add.i64 %x0, 1:i64
+  %y1: i64 = add.i64 %y0, 1:i64
+  %z1: i64 = add.i64 %z0, 1:i64
+  %t000: f32x4 = call tex_fetch(%e, %mip, %x0, %y0, %z0)
+  %t100: f32x4 = call tex_fetch(%e, %mip, %x1, %y0, %z0)
+  %t010: f32x4 = call tex_fetch(%e, %mip, %x0, %y1, %z0)
+  %t110: f32x4 = call tex_fetch(%e, %mip, %x1, %y1, %z0)
+  %sx: f32x4 = splat.f32x4 %wx
+  %sy: f32x4 = splat.f32x4 %wy
+  %d00: f32x4 = sub.f32x4 %t100, %t000
+  %i00: f32x4 = fma.f32x4 %sx, %d00, %t000
+  %d10: f32x4 = sub.f32x4 %t110, %t010
+  %i10: f32x4 = fma.f32x4 %sx, %d10, %t010
+  %dy0: f32x4 = sub.f32x4 %i10, %i00
+  %j0: f32x4 = fma.f32x4 %sy, %dy0, %i00
+  br %d3, back, two
+two:
+  ret %j0
+back:
+  %t001: f32x4 = call tex_fetch(%e, %mip, %x0, %y0, %z1)
+  %t101: f32x4 = call tex_fetch(%e, %mip, %x1, %y0, %z1)
+  %t011: f32x4 = call tex_fetch(%e, %mip, %x0, %y1, %z1)
+  %t111: f32x4 = call tex_fetch(%e, %mip, %x1, %y1, %z1)
+  %d01: f32x4 = sub.f32x4 %t101, %t001
+  %i01: f32x4 = fma.f32x4 %sx, %d01, %t001
+  %d11: f32x4 = sub.f32x4 %t111, %t011
+  %i11: f32x4 = fma.f32x4 %sx, %d11, %t011
+  %dy1: f32x4 = sub.f32x4 %i11, %i01
+  %j1: f32x4 = fma.f32x4 %sy, %dy1, %i01
+  %sz: f32x4 = splat.f32x4 %wz
+  %dz: f32x4 = sub.f32x4 %j1, %j0
+  %r: f32x4 = fma.f32x4 %sz, %dz, %j0
+  ret %r
+}
+
+fn tex_sample(%id: i64, %c: f32x4, %lod: f32, %d3: bool) -> f32x4
+  effects [pure]
+{
+entry:
+  %e: ptr = call tex_entry(%id)
+  %op: ptr = ptradd.ptr %e, 24:i64
+  %opts: i64 = load.i64 %op
+  %ms: i64 = shr.i64 %opts, 8:i64
+  %m0: i64 = and.i64 %ms, 255:i64
+  %mz: bool = lt.i64 %m0, 1:i64
+  %mips: i64 = select.i64 %mz, 1:i64, %m0
+  %top: i64 = sub.i64 %mips, 1:i64
+  %topf: f32 = sitofp.f32 %top
+  %l0: f32 = max.f32 %lod, 0.0:f32
+  %l: f32 = min.f32 %l0, %topf
+  %lf: f32 = floor.f32 %l
+  %t: f32 = sub.f32 %l, %lf
+  %li: i64 = fptosi.i64 %lf
+  %a: f32x4 = call tex_level(%e, %li, %c, %d3)
+  %frac: bool = gt.f32 %t, 0.0:f32
+  br %frac, mix, done
+mix:
+  %lj: i64 = add.i64 %li, 1:i64
+  %b: f32x4 = call tex_level(%e, %lj, %c, %d3)
+  %st: f32x4 = splat.f32x4 %t
+  %d: f32x4 = sub.f32x4 %b, %a
+  %r: f32x4 = fma.f32x4 %st, %d, %a
+  ret %r
+done:
+  ret %a
+}
+
+fn tex3d_f32x4(%slot: i32, %uvw: f32x4, %lod: f32) -> f32x4
+  effects [pure]
+{
+entry:
+  %id: i64 = sext.i64 %slot
+  %r: f32x4 = call tex_sample(%id, %uvw, %lod, 1:bool)
+  ret %r
+}
+
+fn tex2d_f32x4(%slot: i32, %uv: f32x4, %lod: f32) -> f32x4
+  effects [pure]
+{
+entry:
+  %s: i64 = sext.i64 %slot
+  %id: i64 = add.i64 %s, 128:i64
+  %r: f32x4 = call tex_sample(%id, %uv, %lod, 0:bool)
+  ret %r
+}
+
+fn imgload3d_f32x4(%slot: i32, %x: i32, %y: i32, %z: i32) -> f32x4
+  effects [pure]
+{
+entry:
+  %id: i64 = sext.i64 %slot
+  %e: ptr = call tex_entry(%id)
+  %xi: i64 = sext.i64 %x
+  %yi: i64 = sext.i64 %y
+  %zi: i64 = sext.i64 %z
+  %r: f32x4 = call tex_fetch(%e, 0:i64, %xi, %yi, %zi)
+  ret %r
+}
+
+fn imgload2d_f32x4(%slot: i32, %x: i32, %y: i32) -> f32x4
+  effects [pure]
+{
+entry:
+  %s: i64 = sext.i64 %slot
+  %id: i64 = add.i64 %s, 128:i64
+  %e: ptr = call tex_entry(%id)
+  %xi: i64 = sext.i64 %x
+  %yi: i64 = sext.i64 %y
+  %r: f32x4 = call tex_fetch(%e, 0:i64, %xi, %yi, 0:i64)
+  ret %r
+}
+
+fn tex_u8enc(%v: f32) -> i64
+  effects [pure, leaf]
+{
+entry:
+  %a: f32 = max.f32 %v, 0.0:f32
+  %b: f32 = min.f32 %a, 1.0:f32
+  %s: f32 = mul.f32 %b, 255.0:f32
+  %r: f32 = round.f32 %s
+  %i: i64 = fptosi.i64 %r
+  ret %i
+}
+
+fn tex_store(%id: i64, %x: i32, %y: i32, %z: i32, %v: f32x4) -> void {
+entry:
+  %e: ptr = call tex_entry(%id)
+  %wm: i64 = call tex_dim(%e, 0:i64, 0:i64)
+  %hm: i64 = call tex_dim(%e, 1:i64, 0:i64)
+  %dm: i64 = call tex_dim(%e, 2:i64, 0:i64)
+  %xi: i64 = sext.i64 %x
+  %yi: i64 = sext.i64 %y
+  %zi: i64 = sext.i64 %z
+  %ox: bool = call tex_outside(%xi, %wm)
+  %oy: bool = call tex_outside(%yi, %hm)
+  %oz: bool = call tex_outside(%zi, %dm)
+  %oxy: bool = or.bool %ox, %oy
+  %out: bool = or.bool %oxy, %oz
+  br %out, skip, go
+skip:
+  ret
+go:
+  %op: ptr = ptradd.ptr %e, 24:i64
+  %opts: i64 = load.i64 %op
+  %fmt: i64 = and.i64 %opts, 255:i64
+  %bpt: i64 = call tex_texel_bytes(%fmt)
+  %zh: i64 = mul.i64 %zi, %hm
+  %zy: i64 = add.i64 %zh, %yi
+  %row: i64 = mul.i64 %zy, %wm
+  %idx: i64 = add.i64 %row, %xi
+  %off: i64 = mul.i64 %idx, %bpt
+  %mp: ptr = ptradd.ptr %e, 32:i64
+  %data: ptr = load.ptr %mp
+  %p: ptr = ptradd.ptr %data, %off
+  %c0: f32 = extract.f32 %v, 0:i64
+  %c1: f32 = extract.f32 %v, 1:i64
+  %c2: f32 = extract.f32 %v, 2:i64
+  %c3: f32 = extract.f32 %v, 3:i64
+  %f2: bool = le.i64 %fmt, 2:i64
+  br %f2, half, other
+half:
+  %h0: i64 = call tex_f2h(%c0)
+  store16.i64 %p, %h0
+  %one: bool = eq.i64 %fmt, 0:i64
+  br %one, end, half2
+half2:
+  %h1: i64 = call tex_f2h(%c1)
+  %p2: ptr = ptradd.ptr %p, 2:i64
+  store16.i64 %p2, %h1
+  %two: bool = eq.i64 %fmt, 1:i64
+  br %two, end, half4
+half4:
+  %h2: i64 = call tex_f2h(%c2)
+  %p4: ptr = ptradd.ptr %p, 4:i64
+  store16.i64 %p4, %h2
+  %h3: i64 = call tex_f2h(%c3)
+  %p6: ptr = ptradd.ptr %p, 6:i64
+  store16.i64 %p6, %h3
+  br end
+other:
+  %is3: bool = eq.i64 %fmt, 3:i64
+  br %is3, f32r, other2
+f32r:
+  store.f32 %p, %c0
+  br end
+other2:
+  %is4: bool = eq.i64 %fmt, 4:i64
+  br %is4, f32rgba, u8s
+f32rgba:
+  storeu.f32x4 %p, %v
+  br end
+u8s:
+  %b0: i64 = call tex_u8enc(%c0)
+  store8.i64 %p, %b0
+  %is5: bool = eq.i64 %fmt, 5:i64
+  br %is5, end, u8rgba
+u8rgba:
+  %b1: i64 = call tex_u8enc(%c1)
+  %pb1: ptr = ptradd.ptr %p, 1:i64
+  store8.i64 %pb1, %b1
+  %b2: i64 = call tex_u8enc(%c2)
+  %pb2: ptr = ptradd.ptr %p, 2:i64
+  store8.i64 %pb2, %b2
+  %b3: i64 = call tex_u8enc(%c3)
+  %pb3: ptr = ptradd.ptr %p, 3:i64
+  store8.i64 %pb3, %b3
+  br end
+end:
+  ret
+}
+
+fn imgstore3d_f32x4(%slot: i32, %x: i32, %y: i32, %z: i32, %v: f32x4) -> void {
+entry:
+  %id: i64 = sext.i64 %slot
+  call tex_store(%id, %x, %y, %z, %v)
+  ret
+}
+
+fn imgstore2d_f32x4(%slot: i32, %x: i32, %y: i32, %v: f32x4) -> void {
+entry:
+  %s: i64 = sext.i64 %slot
+  %id: i64 = add.i64 %s, 128:i64
+  call tex_store(%id, %x, %y, 0:i32, %v)
+  ret
+}

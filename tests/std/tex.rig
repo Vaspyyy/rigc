@@ -1,0 +1,202 @@
+import "std/fmt.rig"
+import "std/tex.rig"
+
+fn fnv(%h: i64, %v: i64) -> i64 {
+entry:
+  %x: i64 = xor.i64 %h, %v
+  %m: i64 = mul.i64 %x, 1099511628211:i64
+  ret %m
+}
+
+fn canon(%f: f32) -> i64 {
+entry:
+  %n: bool = ne.f32 %f, %f
+  %b: i64 = bitcast.i64 %f
+  %r: i64 = select.i64 %n, 2143289344:i64, %b
+  ret %r
+}
+
+fn pv(%w: ptr, %v: f32x4) -> void {
+entry:
+  %a: f32 = extract.f32 %v, 0:i64
+  %b: f32 = extract.f32 %v, 1:i64
+  %c: f32 = extract.f32 %v, 2:i64
+  %d: f32 = extract.f32 %v, 3:i64
+  %ab: i64 = bitcast.i64 %a
+  %bb: i64 = bitcast.i64 %b
+  %cb: i64 = bitcast.i64 %c
+  %db: i64 = bitcast.i64 %d
+  call w_u64_hex(%w, %ab)
+  call w_char(%w, 32:i64)
+  call w_u64_hex(%w, %bb)
+  call w_char(%w, 32:i64)
+  call w_u64_hex(%w, %cb)
+  call w_char(%w, 32:i64)
+  call w_u64_hex(%w, %db)
+  call w_char(%w, 10:i64)
+  ret
+}
+
+fn v3(%x: f32, %y: f32, %z: f32) -> f32x4 {
+entry:
+  %s: f32x4 = splat.f32x4 %x
+  %a: f32x4 = insert.f32x4 %s, %y, 1:i64
+  %b: f32x4 = insert.f32x4 %a, %z, 2:i64
+  ret %b
+}
+
+fn main() -> i64 {
+entry:
+  %w: ptr = call w_new(1:i64, 65536:i64)
+  br hl(0:i64, 14695981039346656037:i64, 0:i64)
+hl(%h: i64, %acc: i64, %bad: i64):
+  %f: f32 = call tex_h2f(%h)
+  %c: i64 = call canon(%f)
+  %acc2: i64 = call fnv(%acc, %c)
+  %back: i64 = call tex_f2h(%f)
+  %e: i64 = shr.i64 %h, 10:i64
+  %e5: i64 = and.i64 %e, 31:i64
+  %m: i64 = and.i64 %h, 1023:i64
+  %isn0: bool = eq.i64 %e5, 31:i64
+  %mn: bool = ne.i64 %m, 0:i64
+  %isn: bool = and.bool %isn0, %mn
+  %same: bool = eq.i64 %back, %h
+  %ok: bool = or.bool %same, %isn
+  %inc: i64 = select.i64 %ok, 0:i64, 1:i64
+  %bad2: i64 = add.i64 %bad, %inc
+  %h2: i64 = add.i64 %h, 1:i64
+  %hm: bool = lt.i64 %h2, 65536:i64
+  br %hm, hl(%h2, %acc2, %bad2), hd(%acc2, %bad2)
+hd(%hacc: i64, %hbad: i64):
+  call w_u64_hex(%w, %hacc)
+  call w_char(%w, 32:i64)
+  call w_i64(%w, %hbad)
+  call w_char(%w, 10:i64)
+  br fl(0:i64, 14695981039346656037:i64)
+fl(%i: i64, %facc: i64):
+  %bits: i64 = mul.i64 %i, 65521:i64
+  %b32: i64 = and.i64 %bits, 4294967295:i64
+  %ex: i64 = shr.i64 %b32, 23:i64
+  %ex8: i64 = and.i64 %ex, 255:i64
+  %spec: bool = eq.i64 %ex8, 255:i64
+  %b2: i64 = select.i64 %spec, 0:i64, %b32
+  %ff: f32 = bitcast.f32 %b2
+  %hh: i64 = call tex_f2h(%ff)
+  %facc2: i64 = call fnv(%facc, %hh)
+  %i2: i64 = add.i64 %i, 1:i64
+  %im: bool = lt.i64 %i2, 65552:i64
+  br %im, fl(%i2, %facc2), fd(%facc2)
+fd(%fh: i64):
+  call w_u64_hex(%w, %fh)
+  call w_char(%w, 10:i64)
+  %ini: i64 = call tex_cpu_init()
+  call w_i64(%w, %ini)
+  call w_char(%w, 10:i64)
+  %t0: ptr = alloca 64:i64
+  br t0f(0:i64)
+t0f(%k: i64):
+  %kk: i64 = mul.i64 %k, 3:i64
+  %km: i64 = and.i64 %kk, 15:i64
+  %kf: f32 = sitofp.f32 %km
+  %kv: f32 = mul.f32 %kf, 0.25:f32
+  %khh: i64 = call tex_f2h(%kv)
+  %ko: i64 = mul.i64 %k, 2:i64
+  %kp: ptr = ptradd.ptr %t0, %ko
+  store16.i64 %kp, %khh
+  %k2: i64 = add.i64 %k, 1:i64
+  %kmore: bool = lt.i64 %k2, 32:i64
+  br %kmore, t0f(%k2), t0d
+t0d:
+  %o0: i64 = call tex_options(0:i64, 1:i64, 1:i64, 0:i64)
+  call tex_cpu_bind(0:i64, 4:i64, 4:i64, 2:i64, %o0)
+  call tex_cpu_mip(0:i64, 0:i64, %t0)
+  %c1: f32x4 = call v3(0.375:f32, 0.5:f32, 0.25:f32)
+  %r1: f32x4 = tex3d.f32x4 0:i32, %c1, 0.0:f32
+  call pv(%w, %r1)
+  %c2: f32x4 = call v3(-0.25:f32, 1.5:f32, 0.875:f32)
+  %r2: f32x4 = tex3d.f32x4 0:i32, %c2, 0.0:f32
+  call pv(%w, %r2)
+  %c3: f32x4 = call v3(0.5:f32, 0.3125:f32, 0.5:f32)
+  %r3: f32x4 = tex3d.f32x4 0:i32, %c3, 3.0:f32
+  call pv(%w, %r3)
+  %t1: ptr = alloca 128:i64
+  br t1f(0:i64)
+t1f(%q: i64):
+  %qf: f32 = sitofp.f32 %q
+  %qv: f32 = fma.f32 %qf, 0.5:f32, -3.0:f32
+  %qo: i64 = mul.i64 %q, 4:i64
+  %qp: ptr = ptradd.ptr %t1, %qo
+  store.f32 %qp, %qv
+  %q2: i64 = add.i64 %q, 1:i64
+  %qm: bool = lt.i64 %q2, 32:i64
+  br %qm, t1f(%q2), t1d
+t1d:
+  %o1: i64 = call tex_options(4:i64, 1:i64, 0:i64, 1:i64)
+  call tex_cpu_bind(1:i64, 2:i64, 2:i64, 2:i64, %o1)
+  call tex_cpu_mip(1:i64, 0:i64, %t1)
+  %c4: f32x4 = call v3(0.75:f32, 0.25:f32, 0.75:f32)
+  %r4: f32x4 = tex3d.f32x4 1:i32, %c4, 0.0:f32
+  call pv(%w, %r4)
+  %c5: f32x4 = call v3(1.25:f32, 0.25:f32, 0.75:f32)
+  %r5: f32x4 = tex3d.f32x4 1:i32, %c5, 0.0:f32
+  call pv(%w, %r5)
+  %r6: f32x4 = imgload3d.f32x4 1:i32, 1:i32, 0:i32, 1:i32
+  call pv(%w, %r6)
+  %t2: ptr = alloca 128:i64
+  %t2m: ptr = ptradd.ptr %t2, 64:i64
+  br t2f(0:i64)
+t2f(%r: i64):
+  %rr: i64 = mul.i64 %r, 5:i64
+  %rm: i64 = and.i64 %rr, 7:i64
+  %rf: f32 = sitofp.f32 %rm
+  %rv: f32 = mul.f32 %rf, 0.125:f32
+  %rh: i64 = call tex_f2h(%rv)
+  %ro: i64 = mul.i64 %r, 2:i64
+  %rp: ptr = ptradd.ptr %t2, %ro
+  store16.i64 %rp, %rh
+  %rn: i64 = add.i64 %r, 1:i64
+  %rmore: bool = lt.i64 %rn, 40:i64
+  br %rmore, t2f(%rn), t2d
+t2d:
+  %o2: i64 = call tex_options(1:i64, 2:i64, 1:i64, 0:i64)
+  call tex_cpu_bind(130:i64, 4:i64, 4:i64, 1:i64, %o2)
+  call tex_cpu_mip(130:i64, 0:i64, %t2)
+  call tex_cpu_mip(130:i64, 1:i64, %t2m)
+  %c7: f32x4 = call v3(0.375:f32, 0.625:f32, 0.0:f32)
+  %r7: f32x4 = tex2d.f32x4 2:i32, %c7, 0.0:f32
+  call pv(%w, %r7)
+  %r8: f32x4 = tex2d.f32x4 2:i32, %c7, 0.5:f32
+  call pv(%w, %r8)
+  %r9: f32x4 = tex2d.f32x4 2:i32, %c7, 7.0:f32
+  call pv(%w, %r9)
+  %r10: f32x4 = tex2d.f32x4 2:i32, %c7, -1.0:f32
+  call pv(%w, %r10)
+  %t3: ptr = alloca 64:i64
+  store.i64 %t3, 0:i64
+  %t3b: ptr = ptradd.ptr %t3, 8:i64
+  store.i64 %t3b, 0:i64
+  %o3: i64 = call tex_options(6:i64, 1:i64, 0:i64, 0:i64)
+  call tex_cpu_bind(131:i64, 2:i64, 2:i64, 1:i64, %o3)
+  call tex_cpu_mip(131:i64, 0:i64, %t3)
+  %sv: f32x4 = call v3(0.5:f32, 1.5:f32, -0.25:f32)
+  %sv2: f32x4 = insert.f32x4 %sv, 0.0039215689:f32, 3:i64
+  imgstore2d.f32x4 3:i32, 1:i32, 1:i32, %sv2
+  imgstore2d.f32x4 3:i32, 5:i32, 1:i32, %sv2
+  %raw: i64 = load.i64 %t3b
+  call w_u64_hex(%w, %raw)
+  call w_char(%w, 10:i64)
+  %r11: f32x4 = imgload2d.f32x4 3:i32, 1:i32, 1:i32
+  call pv(%w, %r11)
+  %t4: ptr = alloca 64:i64
+  %o4: i64 = call tex_options(2:i64, 1:i64, 0:i64, 0:i64)
+  call tex_cpu_bind(2:i64, 1:i64, 1:i64, 1:i64, %o4)
+  call tex_cpu_mip(2:i64, 0:i64, %t4)
+  %hv: f32x4 = call v3(65520.0:f32, 1.0009765625:f32, 0.000030517578125:f32)
+  %hv2: f32x4 = insert.f32x4 %hv, -1.00146484375:f32, 3:i64
+  imgstore3d.f32x4 2:i32, 0:i32, 0:i32, 0:i32, %hv2
+  %raw2: i64 = load.i64 %t4
+  call w_u64_hex(%w, %raw2)
+  call w_char(%w, 10:i64)
+  %fl: i64 = call w_flush(%w)
+  ret 0:i64
+}
