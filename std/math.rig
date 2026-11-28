@@ -571,3 +571,306 @@ entry:
   %out: f32 = select.f32 %nan, %nanv, %r
   ret %out
 }
+
+fn math64_ksin(%x: f64, %y: f64) -> f64
+  effects [pure]
+{
+entry:
+  %z: f64 = mul.f64 %x, %x
+  %v: f64 = mul.f64 %z, %x
+  %p0: f64 = fma.f64 %z, 1.58969099521155010221e-10:f64, -2.50507602534068634195e-8:f64
+  %p1: f64 = fma.f64 %z, %p0, 2.75573137070700676789e-6:f64
+  %p2: f64 = fma.f64 %z, %p1, -1.98412698298579493134e-4:f64
+  %r: f64 = fma.f64 %z, %p2, 8.33333333332248946124e-3:f64
+  %hy: f64 = mul.f64 %y, 0.5:f64
+  %vr: f64 = mul.f64 %v, %r
+  %a: f64 = sub.f64 %hy, %vr
+  %za: f64 = mul.f64 %z, %a
+  %b: f64 = sub.f64 %za, %y
+  %vs: f64 = mul.f64 %v, -1.66666666666666324348e-1:f64
+  %c: f64 = sub.f64 %b, %vs
+  %s: f64 = sub.f64 %x, %c
+  ret %s
+}
+
+fn math64_kcos(%x: f64, %y: f64) -> f64
+  effects [pure]
+{
+entry:
+  %z: f64 = mul.f64 %x, %x
+  %p0: f64 = fma.f64 %z, -1.13596475577881948265e-11:f64, 2.08757232129817482790e-9:f64
+  %p1: f64 = fma.f64 %z, %p0, -2.75573143513906633035e-7:f64
+  %p2: f64 = fma.f64 %z, %p1, 2.48015872894767294178e-5:f64
+  %p3: f64 = fma.f64 %z, %p2, -1.38888888888741095749e-3:f64
+  %p4: f64 = fma.f64 %z, %p3, 4.16666666666666019037e-2:f64
+  %r: f64 = mul.f64 %z, %p4
+  %hz: f64 = mul.f64 %z, 0.5:f64
+  %w: f64 = sub.f64 1.0:f64, %hz
+  %w1: f64 = sub.f64 1.0:f64, %w
+  %w2: f64 = sub.f64 %w1, %hz
+  %zr: f64 = mul.f64 %z, %r
+  %xy: f64 = mul.f64 %x, %y
+  %t0: f64 = sub.f64 %zr, %xy
+  %t: f64 = add.f64 %w2, %t0
+  %c: f64 = add.f64 %w, %t
+  ret %c
+}
+
+fn math64_sc(%x: f64, %q0: i64) -> f64
+  effects [pure]
+{
+entry:
+  %xs: f64 = mul.f64 %x, 0.6366197723675814:f64
+  %n: f64 = round.f64 %xs
+  %nn: f64 = mul.f64 %n, -1.0:f64
+  %r1: f64 = fma.f64 %nn, 1.5707963267948966:f64, %x
+  %t: f64 = mul.f64 %n, 6.123233995736766e-17:f64
+  %tn: f64 = mul.f64 %t, -1.0:f64
+  %pe: f64 = fma.f64 %n, 6.123233995736766e-17:f64, %tn
+  %h: f64 = sub.f64 %r1, %t
+  %bb: f64 = sub.f64 %h, %r1
+  %hb: f64 = sub.f64 %h, %bb
+  %e1: f64 = sub.f64 %r1, %hb
+  %e2: f64 = sub.f64 %tn, %bb
+  %er: f64 = add.f64 %e1, %e2
+  %ep: f64 = sub.f64 %er, %pe
+  %lo: f64 = fma.f64 %nn, -1.4973849048591698e-33:f64, %ep
+  %hi: f64 = add.f64 %h, %lo
+  %hd: f64 = sub.f64 %hi, %h
+  %lo2: f64 = sub.f64 %lo, %hd
+  %s: f64 = call math64_ksin(%hi, %lo2)
+  %c: f64 = call math64_kcos(%hi, %lo2)
+  %ni: i64 = fptosi.i64 %n
+  %nq: i64 = add.i64 %ni, %q0
+  %q1: i64 = and.i64 %nq, 1:i64
+  %q2: i64 = and.i64 %nq, 2:i64
+  %odd: bool = ne.i64 %q1, 0:i64
+  %neg: bool = ne.i64 %q2, 0:i64
+  %v: f64 = select.f64 %odd, %c, %s
+  %vn: f64 = mul.f64 %v, -1.0:f64
+  %res: f64 = select.f64 %neg, %vn, %v
+  ret %res
+}
+
+fn sin_f64(%x: f64) -> f64
+  effects [pure]
+{
+entry:
+  %v: f64 = call math64_sc(%x, 0:i64)
+  %z: bool = eq.f64 %x, 0.0:f64
+  %r: f64 = select.f64 %z, %x, %v
+  ret %r
+}
+
+fn cos_f64(%x: f64) -> f64
+  effects [pure]
+{
+entry:
+  %v: f64 = call math64_sc(%x, 1:i64)
+  ret %v
+}
+
+fn exp_f64(%x: f64) -> f64
+  effects [pure]
+{
+entry:
+  %xa: f64 = max.f64 %x, -746.0:f64
+  %xc: f64 = min.f64 %xa, 710.0:f64
+  %kx: f64 = mul.f64 %xc, 1.4426950408889634:f64
+  %k: f64 = round.f64 %kx
+  %kn: f64 = mul.f64 %k, -1.0:f64
+  %hi: f64 = fma.f64 %kn, 6.93147180369123816490e-1:f64, %xc
+  %lo: f64 = mul.f64 %k, 1.90821492927058770002e-10:f64
+  %r: f64 = sub.f64 %hi, %lo
+  %t: f64 = mul.f64 %r, %r
+  %p0: f64 = fma.f64 %t, 4.13813679705723846039e-8:f64, -1.65339022054652515390e-6:f64
+  %p1: f64 = fma.f64 %t, %p0, 6.61375632143793436117e-5:f64
+  %p2: f64 = fma.f64 %t, %p1, -2.77777777770155933842e-3:f64
+  %p3: f64 = fma.f64 %t, %p2, 1.66666666666666019037e-1:f64
+  %tp: f64 = mul.f64 %t, %p3
+  %c: f64 = sub.f64 %r, %tp
+  %rc: f64 = mul.f64 %r, %c
+  %dn: f64 = sub.f64 2.0:f64, %c
+  %q: f64 = div.f64 %rc, %dn
+  %a: f64 = sub.f64 %lo, %q
+  %b: f64 = sub.f64 %a, %hi
+  %y: f64 = sub.f64 1.0:f64, %b
+  %ki: i64 = fptosi.i64 %k
+  %k1: i64 = sar.i64 %ki, 1:i64
+  %k2: i64 = sub.i64 %ki, %k1
+  %e1: i64 = add.i64 %k1, 1023:i64
+  %e2: i64 = add.i64 %k2, 1023:i64
+  %b1: i64 = shl.i64 %e1, 52:i64
+  %b2: i64 = shl.i64 %e2, 52:i64
+  %s1: f64 = bitcast.f64 %b1
+  %s2: f64 = bitcast.f64 %b2
+  %y1: f64 = mul.f64 %y, %s1
+  %y2: f64 = mul.f64 %y1, %s2
+  %nan: bool = ne.f64 %x, %x
+  %res: f64 = select.f64 %nan, %x, %y2
+  ret %res
+}
+
+fn log_f64(%x: f64) -> f64
+  effects [pure]
+{
+entry:
+  %sub: bool = lt.f64 %x, 2.2250738585072014e-308:f64
+  %xb: f64 = mul.f64 %x, 18014398509481984.0:f64
+  %xs: f64 = select.f64 %sub, %xb, %x
+  %ka: i64 = select.i64 %sub, -54:i64, 0:i64
+  %b: i64 = bitcast.i64 %xs
+  %b52: i64 = shr.i64 %b, 52:i64
+  %e: i64 = and.i64 %b52, 2047:i64
+  %m: i64 = and.i64 %b, 4503599627370495:i64
+  %mi: i64 = add.i64 %m, 2638827906662400:i64
+  %i: i64 = and.i64 %mi, 4503599627370496:i64
+  %ix: i64 = xor.i64 %i, 4607182418800017408:i64
+  %mb: i64 = or.i64 %m, %ix
+  %xm: f64 = bitcast.f64 %mb
+  %i52: i64 = shr.i64 %i, 52:i64
+  %k0: i64 = sub.i64 %e, 1023:i64
+  %k1: i64 = add.i64 %k0, %i52
+  %k: i64 = add.i64 %k1, %ka
+  %kf: f64 = sitofp.f64 %k
+  %f: f64 = sub.f64 %xm, 1.0:f64
+  %ff: f64 = mul.f64 %f, %f
+  %hfsq: f64 = mul.f64 %ff, 0.5:f64
+  %d: f64 = add.f64 %f, 2.0:f64
+  %s: f64 = div.f64 %f, %d
+  %z: f64 = mul.f64 %s, %s
+  %w: f64 = mul.f64 %z, %z
+  %a0: f64 = fma.f64 %w, 1.531383769920937332e-1:f64, 2.222219843214978396e-1:f64
+  %a1: f64 = fma.f64 %w, %a0, 3.999999999940941908e-1:f64
+  %t1: f64 = mul.f64 %w, %a1
+  %c0: f64 = fma.f64 %w, 1.479819860511658591e-1:f64, 1.818357216161805012e-1:f64
+  %c1: f64 = fma.f64 %w, %c0, 2.857142874366239149e-1:f64
+  %c2: f64 = fma.f64 %w, %c1, 6.666666666666735130e-1:f64
+  %t2: f64 = mul.f64 %z, %c2
+  %rr: f64 = add.f64 %t2, %t1
+  %hr: f64 = add.f64 %hfsq, %rr
+  %klo: f64 = mul.f64 %kf, 1.90821492927058770002e-10:f64
+  %sh: f64 = fma.f64 %s, %hr, %klo
+  %u: f64 = sub.f64 %hfsq, %sh
+  %u2: f64 = sub.f64 %u, %f
+  %khi: f64 = mul.f64 %kf, 6.93147180369123816490e-1:f64
+  %v: f64 = sub.f64 %khi, %u2
+  %neg: bool = lt.f64 %x, 0.0:f64
+  %nan: bool = ne.f64 %x, %x
+  %bad: bool = or.bool %neg, %nan
+  %zero: bool = eq.f64 %x, 0.0:f64
+  %inf: bool = eq.f64 %x, inf:f64
+  %r1: f64 = select.f64 %inf, %x, %v
+  %r2: f64 = select.f64 %zero, -inf:f64, %r1
+  %r3: f64 = select.f64 %bad, nan:f64, %r2
+  ret %r3
+}
+
+fn math64_copysign(%a: f64, %s: f64) -> f64
+  effects [pure]
+{
+entry:
+  %ab: i64 = bitcast.i64 %a
+  %sb: i64 = bitcast.i64 %s
+  %am: i64 = and.i64 %ab, 9223372036854775807:i64
+  %sm: i64 = and.i64 %sb, -9223372036854775808:i64
+  %rb: i64 = or.i64 %am, %sm
+  %r: f64 = bitcast.f64 %rb
+  ret %r
+}
+
+fn math64_atan_pos(%ax: f64) -> f64
+  effects [pure]
+{
+entry:
+  %c0: bool = lt.f64 %ax, 0.4375:f64
+  %c1: bool = lt.f64 %ax, 0.6875:f64
+  %c2: bool = lt.f64 %ax, 1.1875:f64
+  %c3: bool = lt.f64 %ax, 2.4375:f64
+  %n1: f64 = fma.f64 %ax, 2.0:f64, -1.0:f64
+  %n2: f64 = sub.f64 %ax, 1.0:f64
+  %n3: f64 = sub.f64 %ax, 1.5:f64
+  %d1: f64 = add.f64 %ax, 2.0:f64
+  %d2: f64 = add.f64 %ax, 1.0:f64
+  %d3: f64 = fma.f64 %ax, 1.5:f64, 1.0:f64
+  %na: f64 = select.f64 %c3, %n3, -1.0:f64
+  %nb: f64 = select.f64 %c2, %n2, %na
+  %nc: f64 = select.f64 %c1, %n1, %nb
+  %num: f64 = select.f64 %c0, %ax, %nc
+  %da: f64 = select.f64 %c3, %d3, %ax
+  %db: f64 = select.f64 %c2, %d2, %da
+  %dc: f64 = select.f64 %c1, %d1, %db
+  %den: f64 = select.f64 %c0, 1.0:f64, %dc
+  %ha: f64 = select.f64 %c3, 9.82793723247329054082e-1:f64, 1.57079632679489655800:f64
+  %hb: f64 = select.f64 %c2, 7.85398163397448278999e-1:f64, %ha
+  %hc: f64 = select.f64 %c1, 4.63647609000806093515e-1:f64, %hb
+  %hi: f64 = select.f64 %c0, 0.0:f64, %hc
+  %la: f64 = select.f64 %c3, 1.39033110312309984516e-17:f64, 6.12323399573676603587e-17:f64
+  %lb: f64 = select.f64 %c2, 3.06161699786838301793e-17:f64, %la
+  %lc: f64 = select.f64 %c1, 2.26987774529616870924e-17:f64, %lb
+  %lo: f64 = select.f64 %c0, 0.0:f64, %lc
+  %t: f64 = div.f64 %num, %den
+  %z: f64 = mul.f64 %t, %t
+  %w: f64 = mul.f64 %z, %z
+  %e0: f64 = fma.f64 %w, 1.62858201153657823623e-2:f64, 4.97687799461593236017e-2:f64
+  %e1: f64 = fma.f64 %w, %e0, 6.66107313738753120669e-2:f64
+  %e2: f64 = fma.f64 %w, %e1, 9.09088713343650656196e-2:f64
+  %e3: f64 = fma.f64 %w, %e2, 1.42857142725034663711e-1:f64
+  %e4: f64 = fma.f64 %w, %e3, 3.33333333333329318027e-1:f64
+  %s1: f64 = mul.f64 %z, %e4
+  %o0: f64 = fma.f64 %w, -3.65315727442169155270e-2:f64, -5.83357013379057348645e-2:f64
+  %o1: f64 = fma.f64 %w, %o0, -7.69187620504482999495e-2:f64
+  %o2: f64 = fma.f64 %w, %o1, -1.11111104054623557880e-1:f64
+  %o3: f64 = fma.f64 %w, %o2, -1.99999999998764832476e-1:f64
+  %s2: f64 = mul.f64 %w, %o3
+  %ss: f64 = add.f64 %s1, %s2
+  %ts: f64 = mul.f64 %t, %ss
+  %u: f64 = sub.f64 %ts, %lo
+  %u2: f64 = sub.f64 %u, %t
+  %r: f64 = sub.f64 %hi, %u2
+  ret %r
+}
+
+fn atan_f64(%x: f64) -> f64
+  effects [pure]
+{
+entry:
+  %ax: f64 = abs.f64 %x
+  %a: f64 = call math64_atan_pos(%ax)
+  %r: f64 = call math64_copysign(%a, %x)
+  ret %r
+}
+
+fn atan2_f64(%y: f64, %x: f64) -> f64
+  effects [pure]
+{
+entry:
+  %ax: f64 = abs.f64 %x
+  %ay: f64 = abs.f64 %y
+  %swap: bool = gt.f64 %ay, %ax
+  %mn: f64 = select.f64 %swap, %ax, %ay
+  %mx: f64 = select.f64 %swap, %ay, %ax
+  %q: f64 = div.f64 %mn, %mx
+  %mz: bool = eq.f64 %mx, 0.0:f64
+  %t: f64 = select.f64 %mz, 0.0:f64, %q
+  %a: f64 = call math64_atan_pos(%t)
+  %xb: i64 = bitcast.i64 %x
+  %xneg: bool = lt.i64 %xb, 0:i64
+  %flip: bool = xor.bool %swap, %xneg
+  %an: f64 = mul.f64 %a, -1.0:f64
+  %sa: f64 = select.f64 %flip, %an, %a
+  %bh0: f64 = select.f64 %swap, 1.5707963267948966:f64, 0.0:f64
+  %bl0: f64 = select.f64 %swap, 6.123233995736766e-17:f64, 0.0:f64
+  %bh1: f64 = select.f64 %swap, 1.5707963267948966:f64, 3.141592653589793:f64
+  %bl1: f64 = select.f64 %swap, 6.123233995736766e-17:f64, 1.2246467991473532e-16:f64
+  %bh: f64 = select.f64 %xneg, %bh1, %bh0
+  %bl: f64 = select.f64 %xneg, %bl1, %bl0
+  %in: f64 = add.f64 %sa, %bl
+  %a3: f64 = add.f64 %bh, %in
+  %r: f64 = call math64_copysign(%a3, %y)
+  %nan: bool = ne.f64 %q, %q
+  %nz: bool = ne.f64 %mx, 0.0:f64
+  %isn: bool = and.bool %nan, %nz
+  %r2: f64 = select.f64 %isn, nan:f64, %r
+  ret %r2
+}

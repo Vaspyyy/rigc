@@ -112,6 +112,16 @@ done
 cmp -s "$T/std_math_base.out" "$T/std_math_r0.out" && cmp -s "$T/std_math_base.out" "$T/std_math_t3.out" && ok std:math:same_bits_all_cfgs || bad std:math:same_bits_all_cfgs differs
 python3 tools/mathref.py < "$T/std_math_base.out" > "$T/std_math.json" && ok std:math:ulp_bounds || bad std:math:ulp_bounds "$(grep '"ok":false' "$T/std_math.json")"
 cat "$T/std_math.json"
+for cfg in base r0 t3; do
+  case $cfg in base) flags="" ;; r0) flags="--regs 0" ;; t3) flags="--threads 3 --chunk 1" ;; esac
+  if $R tests/std/math64.rig -o "$T/std_math64_$cfg" $flags 2>"$T/std_math64.err"; then
+    "$T/std_math64_$cfg" > "$T/std_math64_$cfg.out"; c=$?
+    [ "$c" = 0 ] && ok "std:math64:$cfg:exit" || bad "std:math64:$cfg:exit" "$c"
+  else bad "std:math64:$cfg:compile" "$(cat "$T/std_math64.err")"; fi
+done
+cmp -s "$T/std_math64_base.out" "$T/std_math64_r0.out" && cmp -s "$T/std_math64_base.out" "$T/std_math64_t3.out" && ok std:math64:same_bits_all_cfgs || bad std:math64:same_bits_all_cfgs differs
+python3 tools/mathref64.py < "$T/std_math64_base.out" > "$T/std_math64.json" && ok std:math64:ulp_bounds || bad std:math64:ulp_bounds "$(grep '"ok":false' "$T/std_math64.json")"
+cat "$T/std_math64.json"
 d=$(dis "$T/std_math_base")
 for want in 'vfmadd(132|213|231)ss +xmm' 'vroundss +xmm[0-9]+,xmm[0-9]+,xmm[0-9]+,0x8' 'vucomiss +xmm' 'vblendvps +xmm' 'vsqrtss +xmm' 'vdivss +xmm' 'vcvttss2si +r'; do
   echo "$d" | grep -qE "$want" && ok "std:math:op:$want" || bad "std:math:op:$want" missing
