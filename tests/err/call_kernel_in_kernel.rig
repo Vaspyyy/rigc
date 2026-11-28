@@ -1,0 +1,10 @@
+kernel fn a(%out: ptr) -> void {
+entry:
+  ret
+}
+
+kernel fn b(%out: ptr) -> void {
+entry:
+  call a(%out)
+  ret
+}

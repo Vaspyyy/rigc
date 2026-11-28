@@ -1185,6 +1185,17 @@ static __attribute__((noreturn, noinline)) void op_err(u32 s, u32 e) {
   fail("bad_op_type", s, e, "op defined for this type");
 }
 
+static int kernel_ok(const Ins *x);
+static __attribute__((noreturn, noinline)) void kop_fail(u32 s, u32 e) {
+  static char m[512];
+  Bw b = {m, m + 500};
+  bs(&b, w->kernel == 1 ? "kernel-legal op (kernel " : "kernel-legal op (fn ");
+  for (u32 k = 0; k < w->fname_n && k < 64; k++) *b.p++ = (char)src[w->fname_s + k];
+  bs(&b, w->kernel == 1 ? " runs on the GPU)" : " is called from a kernel, so it also runs on the GPU)");
+  bs(&b, ": int/bool/f32/f64 ops, cmp, select, casts (no splat/movemask/popcnt/tzcnt/lzcnt/bswap), sqrt/floor/min/max.{f32,f64}, fma, load/store.{i64,ptr,f32,f64}, load32/store32.i64, ptradd, call, br, ret");
+  *b.p = 0;
+  fail("not_in_kernel", s, e, m);
+}
 static void parse_def(void) {
   u32 s = TKS, e = TKE;
   if (UNLIKELY(e - s < 3 || src[e - 1] != ':')) fail("syntax", s, e, "%name:");
@@ -1373,7 +1384,7 @@ static void parse_def(void) {
     nocomma(a);
     need(a, TI);
     if (!(w->vals[a.id].fl & VF_CONST) || w->vals[a.id].bits > 2) fail("bad_literal", a.s, a.e, "global_id 0:i64 | 1:i64 | 2:i64");
-    if (!w->kernel) fail("kernel_only", s, a.e, "global_id only inside kernel fn");
+    if (w->kernel != 1) fail("kernel_only", s, a.e, "global_id only inside kernel fn (pass it to helper fns as a param)");
     x->op = O_GID;
     x->aux = (u32)w->vals[a.id].bits;
     break;
@@ -1461,6 +1472,7 @@ static void parse_def(void) {
   x->dst = id;
   if (x->op != O_CMP && x->op != O_BIN) x->t = (u8)t;
   w->vals[id].def = w->nins++;
+  if (UNLIKELY(w->kernel) && !kernel_ok(x)) kop_fail(os, oe);
 }
 
 static void parse_contract(int ensure, u32 b) {
@@ -1609,6 +1621,8 @@ static void parse_body(void) {
     OpE *o = e - s <= 16 ? op_find(key16(src + s, e - s)) : 0;
     if (o && (o->kw == KW_BR || o->kw == KW_BRP || o->kw == KW_RET || o->kw == KW_CALL || o->kw == KW_STORE || o->kw == KW_ICALL || o->kw == KW_ASTORE || o->kw == KW_FENCE)) {
       if (UNLIKELY(w->term)) fail("unreachable", s, s, "block label before instruction");
+      if (UNLIKELY(w->kernel) && (o->kw == KW_ICALL || o->kw == KW_ASTORE || o->kw == KW_FENCE || (o->kw == KW_STORE && !kernel_ok(&(Ins){.op = O_STORE, .t = o->t, .fl = o->sub == 1 ? F_UNAL : 0, .nx = o->sub > 1 ? nx_of[o->sub] : 0}))))
+        kop_fail(s, e);
       tp += 2;
       if (o->kw == KW_BR || o->kw == KW_BRP) { parse_br(o->kw == KW_BRP); w->term = 1; }
       else if (o->kw == KW_CALL) { Ins *x = ins_slot(); u32 rid; if (!parse_call(x, TV, s, &rid)) w->nins++; }
@@ -3428,7 +3442,7 @@ static void parse_item(u32 s, u32 e) {
   u64 t1 = __rdtsc();
   fn_arrays(nt);
   tp = w->toks + 2;
-  if (w->kernel) {
+  if (w->kernel == 1) {
     if (TKE - TKS != 2 || src[TKS] != 'f' || src[TKS + 1] != 'n') fail("syntax", TKS, TKE, "kernel fn");
     tp += 2;
   }
@@ -3464,7 +3478,11 @@ static void parse_item(u32 s, u32 e) {
   w->first_user = 1;
   w->wg[0] = 64;
   w->wg[1] = w->wg[2] = 1;
-  if (w->kernel) {
+  if (w->kernel == 2) {
+    int bad = is256(w->ret);
+    for (u32 i = 0; i < w->np; i++) bad |= is256(w->pt[i]);
+    if (bad) fail("not_in_kernel", ns, tp[-1], "fn called from a kernel: params and result i64|ptr|bool|f32|f64|void");
+  } else if (w->kernel) {
     if (w->ret != TV) fail("kernel_sig", ns, tp[-1], "kernel fn returns void");
     for (u32 i = 0; i < w->np; i++)
       if (w->pt[i] == TB || is256(w->pt[i])) fail("kernel_sig", ns, tp[-1], "kernel params are i64|ptr|f32|f64");
@@ -3501,7 +3519,12 @@ static void parse_item(u32 s, u32 e) {
       expect(']');
     } else if ((hn == 7 && !memcmp(src + hs, "require", 7)) || (hn == 6 && !memcmp(src + hs, "ensure", 6))) {
       int ens = hn == 6;
-      if (w->kernel) fail("not_in_kernel", hs, TKE, "no contracts in kernels");
+      if (w->kernel == 1) fail("not_in_kernel", hs, TKE, "no contracts in kernels");
+      if (w->kernel == 2) {
+        while (!tok_is('}')) { if (TKE == TKS) fail("syntax", TKS, TKE, "}"); tp += 2; }
+        tp += 2;
+        continue;
+      }
       if (ens ? w->post_blk != NONE : have_req) fail("duplicate_clause", hs, TKE, ens ? "one ensure clause" : "one require clause");
       tp += 2;
       if (!w->nblks) anon_blk();
@@ -4160,22 +4183,103 @@ static int kernel_ok(const Ins *x) {
   case O_CAST: return (x->sub < K_SPLATB && x->sub != K_SPLAT) || ((x->sub == K_SQRT || x->sub == K_FLOOR) && !is256(x->t));
   case O_LOAD: case O_STORE: return !(x->fl & F_UNAL) && !x->pf && ((!x->nx && (x->t == TI || x->t == TP || x->t == TF || x->t == TF32)) || (x->nx == 4 && x->t == TI));
   case O_SEL: return !is256(x->t);
-  case O_PTRADD: case O_BR: case O_BRC: case O_RET: case O_GID: return 1;
+  case O_PTRADD: case O_BR: case O_BRC: case O_RET: case O_GID: case O_CALL: return 1;
   default: return 0;
   }
 }
 
-static void emit_spirv_fn(void) {
+typedef struct { u32 item, id, ftype; u64 sig; u8 np, ret; } GFn;
+typedef struct { u32 from, to, s, e; u64 sig; u8 na, ret; } GCall;
+static GFn *gfns;
+static GCall *gcalls;
+static u32 ngfn, ngc, cgc, *gfn_of_item, *fitem_ht, fitem_mask;
+static u32 item_name(u32 i, u32 *nn) {
+  u32 s = g.items[i].s + (g.items[i].kind == 3 ? 10 : 3), e = s;
+  while (e < g.items[i].e && src[e] != '(' && src[e] > 0x20) e++;
+  *nn = e - s;
+  return s;
+}
+static void fitem_init(void) {
+  u32 n = 0;
+  for (u32 i = 0; i < g.nitems; i++) n += g.items[i].kind == 0 || g.items[i].kind == 3;
+  fitem_mask = 15;
+  while (fitem_mask < 2 * n + 2) fitem_mask = fitem_mask * 2 + 1;
+  fitem_ht = (u32 *)map_anon(4ull * (fitem_mask + 1));
+  gfn_of_item = (u32 *)map_anon(4ull * g.nitems + 4);
+  gfns = (GFn *)map_anon(sizeof(GFn) * ((u64)n + 1));
+  cgc = g.srclen / 8 + 16;
+  gcalls = (GCall *)map_anon(sizeof(GCall) * (u64)cgc);
+  for (u32 i = 0; i < g.nitems; i++) {
+    gfn_of_item[i] = NONE;
+    if (g.items[i].kind != 0 && g.items[i].kind != 3) continue;
+    u32 nn, s = item_name(i, &nn), h = (u32)fn_hash(src + s, nn) & fitem_mask;
+    while (fitem_ht[h]) h = (h + 1) & fitem_mask;
+    fitem_ht[h] = i + 1;
+  }
+}
+static u32 gfn_ref(const FCall *fc, u32 from) {
+  if (!fitem_ht) fitem_init();
+  u32 h = (u32)fc->nh & fitem_mask, it = NONE, nn;
+  for (; fitem_ht[h]; h = (h + 1) & fitem_mask) {
+    u32 s = item_name(fitem_ht[h] - 1, &nn);
+    if (nn == fc->nn && !memcmp(src + s, src + fc->ns, nn)) { it = fitem_ht[h] - 1; break; }
+  }
+  if (it == NONE) fail("undef_fn", fc->ns, fc->ns + fc->nn, "defined fn");
+  if (g.items[it].kind == 3) fail("call_sig", fc->s, fc->e, "kernels run on the GPU via std/gpu.rig, not called");
+  if (gfn_of_item[it] == NONE) { gfn_of_item[it] = ngfn; gfns[ngfn++] = (GFn){.item = it, .id = sid()}; }
+  if (ngc == cgc) die("limit_exceeded", "kernel calls");
+  gcalls[ngc++] = (GCall){from, gfn_of_item[it], fc->s, fc->e, fc->sig, fc->na, fc->ret};
+  return gfns[gfn_of_item[it]].id;
+}
+static void kernel_calls_check(void) {
+  for (u32 i = 0; i < ngc; i++) {
+    GCall *c = &gcalls[i];
+    GFn *F = &gfns[c->to];
+    if (c->na != F->np || c->sig != F->sig || c->ret != F->ret) fail("call_sig", c->s, c->e, "args/result matching fn signature");
+  }
+  u32 *off = tz(4ull * (ngfn + 2)), *adj = TA(u32, ngc + 1), *fill = tz(4ull * (ngfn + 1));
+  u32 *stk = TA(u32, ngfn + 1), *it = tz(4ull * (ngfn + 1));
+  u8 *col = tz(ngfn + 1);
+  for (u32 i = 0; i < ngc; i++) if (gcalls[i].from != NONE) off[gcalls[i].from + 1]++;
+  for (u32 i = 0; i < ngfn; i++) off[i + 1] += off[i];
+  for (u32 i = 0; i < ngc; i++) if (gcalls[i].from != NONE) adj[off[gcalls[i].from] + fill[gcalls[i].from]++] = i;
+  for (u32 r = 0; r < ngfn; r++) {
+    if (col[r]) continue;
+    u32 sp = 0;
+    stk[sp++] = r;
+    col[r] = 1;
+    while (sp) {
+      u32 f = stk[sp - 1];
+      if (off[f] + it[f] < off[f + 1]) {
+        GCall *c = &gcalls[adj[off[f] + it[f]++]];
+        if (col[c->to] == 1) fail("kernel_recursion", c->s, c->e, "no recursion in fns called from kernels (the GPU has no call stack)");
+        if (!col[c->to]) { col[c->to] = 1; stk[sp++] = c->to; }
+      } else { col[f] = 2; sp--; }
+    }
+  }
+}
+static u32 spv_ftype(u8 ret, u32 np, const u8 *pt) {
+  static u32 fts[256], ftn;
+  static u64 ftk[256], ftk2[256];
+  if (ret == TV && !np) return st_fn;
+  u64 k = ret | (u64)np << 4, k2 = 0;
+  for (u32 i = 0; i < np; i++) k2 |= (u64)pt[i] << (4 * i);
+  for (u32 i = 0; i < ftn; i++) if (ftk[i] == k && ftk2[i] == k2) return fts[i];
+  u32 id = sid();
+  sop(SB_TYPES, 33, 3 + np); spw(SB_TYPES, id); spw(SB_TYPES, ret == TV ? st_void : sty(ret));
+  for (u32 i = 0; i < np; i++) spw(SB_TYPES, sty(pt[i]));
+  if (ftn < 256) { ftk[ftn] = k; ftk2[ftn] = k2; fts[ftn++] = id; }
+  return id;
+}
+
+static void emit_spirv_fn(u32 gi) {
   if (!st_void) spv_init();
   Val *vals = w->vals;
   Ins *ins = w->ins;
   Blk *blks = w->blks;
   Edge *edges = w->edges;
   u32 *xargs = w->xargs;
-  for (u32 i = 0; i < w->nins; i++)
-    if (!kernel_ok(&ins[i]))
-      fail("not_in_kernel", w->fname_s, w->fname_s + w->fname_n, "kernel subset: int/bool/f32/f64 ops, cmp, select, casts (no splat/movemask/popcnt/tzcnt/lzcnt/bswap), sqrt/floor/min/max.{f32,f64}, fma, load/store.{i64,ptr,f32,f64}, load32/store32.i64, ptradd, global_id, br, ret");
-  u32 nb = w->nblks, n = nb + 1, VX = nb, s2[2], np_ = w->np, nvals = w->nvals;
+  u32 nb = w->nblks, n = nb + 1, VX = nb, s2[2], np_ = w->np, nvals = w->nvals, helper = gi != NONE;
   u32 *soff = tz(4ull * (n + 1)), *poff = tz(4ull * (n + 1));
   u32 *sadj = TA(u32, 2 * n + 1), *padj = TA(u32, 2 * n + 1);
   u32 *rsoff = tz(4ull * (n + 1)), *rpoff = tz(4ull * (n + 1));
@@ -4271,7 +4375,7 @@ static void emit_spirv_fn(void) {
     for (u32 b = 0; b < nb; b++)
       if (mark2[b] == stamp && (inner[b] == NONE || lsize[inner[b]] > size)) inner[b] = h;
   }
-  u32 unr = NONE;
+  u32 nunr = 0;
   for (u32 k = 0; k < nr; k++) {
     u32 b = rpo[k];
     Ins *t = &ins[blks[b].last - 1];
@@ -4279,15 +4383,20 @@ static void emit_spirv_fn(void) {
     u32 A = edges[t->aux].blk, B = edges[t->aux2].blk, L = inner[b];
     if (L != NONE && (A == lmerge[L] || B == lmerge[L] || A == lcont[L] || B == lcont[L] || A == L || B == L)) continue;
     u32 m = ipdom[b];
-    if (m == VX || m == NONE) { unr = nb; m = nb; }
+    if (m == VX || m == NONE) m = nb + nunr++;
     else if (mused[m]++) kfail("block is the merge of two constructs; add a separate join block");
     smerge[b] = m;
   }
-  u32 *vid = TA(u32, nvals + 1), *lbl = TA(u32, nb + 1);
+  u32 *vid = TA(u32, nvals + 1), *lbl = TA(u32, nb + nunr + 1);
   for (u32 v = 0; v < nvals; v++) vid[v] = (vals[v].fl & VF_CONST) ? NONE : sid();
-  for (u32 b = 0; b <= nb; b++) lbl[b] = sid();
-  u32 pcvar = 0, fnid = sid();
-  if (np_) {
+  for (u32 b = 0; b < nb + nunr; b++) lbl[b] = sid();
+  u32 pcvar = 0, fnid = helper ? gfns[gi].id : sid(), ftype = st_fn;
+  if (helper) {
+    ftype = spv_ftype(w->ret, np_, w->pt);
+    gfns[gi].np = (u8)np_;
+    gfns[gi].ret = w->ret;
+    for (u32 i = 0; i < np_; i++) gfns[gi].sig |= (u64)w->pt[i] << (4 * i);
+  } else if (np_) {
     u32 st = sid();
     sop(SB_TYPES, 30, 2 + np_); spw(SB_TYPES, st);
     for (u32 i = 0; i < np_; i++) spw(SB_TYPES, sty(w->pt[i]));
@@ -4298,11 +4407,13 @@ static void emit_spirv_fn(void) {
     pcvar = sid();
     sop(SB_TYPES, 59, 4); spw(SB_TYPES, pt); spw(SB_TYPES, pcvar); spw(SB_TYPES, 9);
   }
-  u32 nl = w->fname_n, nw = nl / 4 + 1;
-  sop(SB_ENTRY, 15, 3 + nw + 1 + (pcvar != 0)); spw(SB_ENTRY, 5); spw(SB_ENTRY, fnid); sstr(SB_ENTRY, src + w->fname_s, nl); spw(SB_ENTRY, st_gid);
-  if (pcvar) spw(SB_ENTRY, pcvar);
-  sop(SB_EXEC, 16, 6); spw(SB_EXEC, fnid); spw(SB_EXEC, 17); spw(SB_EXEC, w->wg[0]); spw(SB_EXEC, w->wg[1]); spw(SB_EXEC, w->wg[2]);
-  for (u32 i = 0; i < np_; i++) sptr(st_pcp, 9, w->pt[i]);
+  if (!helper) {
+    u32 nl = w->fname_n, nw = nl / 4 + 1;
+    sop(SB_ENTRY, 15, 3 + nw + 1 + (pcvar != 0)); spw(SB_ENTRY, 5); spw(SB_ENTRY, fnid); sstr(SB_ENTRY, src + w->fname_s, nl); spw(SB_ENTRY, st_gid);
+    if (pcvar) spw(SB_ENTRY, pcvar);
+    sop(SB_EXEC, 16, 6); spw(SB_EXEC, fnid); spw(SB_EXEC, 17); spw(SB_EXEC, w->wg[0]); spw(SB_EXEC, w->wg[1]); spw(SB_EXEC, w->wg[2]);
+    for (u32 i = 0; i < np_; i++) sptr(st_pcp, 9, w->pt[i]);
+  }
   for (u32 k = 0; k < nr; k++) {
     Blk *B = &blks[rpo[k]];
     for (u32 i = B->first; i < B->last; i++) {
@@ -4316,10 +4427,11 @@ static void emit_spirv_fn(void) {
       if (x->op == O_GID) sconst_raw(st_u32, 0, 0, 0);
     }
   }
-  for (u32 i = 0; i < np_; i++) sconst_raw(st_u32, i, 0, 0);
+  if (!helper) for (u32 i = 0; i < np_; i++) sconst_raw(st_u32, i, 0, 0);
 #define VOP(v) ((vals[v].fl & VF_CONST) ? sconst(vals[v].type, vals[v].bits) : vid[v])
 #define F0 SB_FNS
-  sop(F0, 54, 5); spw(F0, st_void); spw(F0, fnid); spw(F0, 0); spw(F0, st_fn);
+  sop(F0, 54, 5); spw(F0, w->ret == TV ? st_void : sty(w->ret)); spw(F0, fnid); spw(F0, 0); spw(F0, ftype);
+  if (helper) for (u32 i = 0; i < np_; i++) { sop(F0, 55, 3); spw(F0, sty(w->pt[i])); spw(F0, vid[w->pids[i]]); }
   for (u32 k = 0; k < nr; k++) {
     u32 b = rpo[k];
     Blk *B = &blks[b];
@@ -4337,7 +4449,7 @@ static void emit_spirv_fn(void) {
         spw(F0, lbl[pb]);
       }
     }
-    if (b == 0)
+    if (b == 0 && !helper)
       for (u32 i = 0; i < np_; i++) {
         u32 ac = sid();
         sop(F0, 65, 5); spw(F0, st_pcp[w->pt[i]]); spw(F0, ac); spw(F0, pcvar); spw(F0, sconst_raw(st_u32, i, 0, 0));
@@ -4418,16 +4530,25 @@ static void emit_spirv_fn(void) {
         sop(F0, 250, 4); spw(F0, VOP(x->a)); spw(F0, lbl[edges[x->aux].blk]); spw(F0, lbl[edges[x->aux2].blk]);
         break;
       case O_RET:
-        sop(F0, 253, 1);
+        if (x->a != NONE) { sop(F0, 254, 2); spw(F0, VOP(x->a)); }
+        else sop(F0, 253, 1);
         break;
+      case O_CALL: {
+        u32 fid = gfn_ref(&w->fcalls[x->aux], gi);
+        if (!d) d = sid();
+        sop(F0, 57, 4 + x->nx); spw(F0, x->t == TV ? st_void : sty(x->t)); spw(F0, d); spw(F0, fid);
+        for (u32 j = 0; j < x->nx; j++) spw(F0, VOP(xargs[x->xa + j]));
+        break;
+      }
       default: break;
       }
     }
   }
-  if (unr != NONE) { sop(F0, 248, 2); spw(F0, lbl[nb]); sop(F0, 255, 1); }
+  for (u32 u = 0; u < nunr; u++) { sop(F0, 248, 2); spw(F0, lbl[nb + u]); sop(F0, 255, 1); }
   sop(F0, 56, 1);
 #undef VOP
 #undef F0
+  if (helper) return;
   FnRec *K = &g.kfns[g.nkern++];
   memset(K, 0, sizeof *K);
   K->ns = w->fname_s;
@@ -5129,8 +5250,11 @@ int rigc_main(long *sp) {
     g.kfns = ra(&w0.meta, sizeof(FnRec) * (u64)nker, 8);
     w0.kernel = 1;
     for (u32 i = 0; i < g.nitems; i++)
-      if (g.items[i].kind == 3) { parse_item(g.items[i].s, g.items[i].e); emit_spirv_fn(); }
+      if (g.items[i].kind == 3) { parse_item(g.items[i].s, g.items[i].e); emit_spirv_fn(NONE); }
+    w0.kernel = 2;
+    for (u32 k = 0; k < ngfn; k++) { Item *it = &g.items[gfns[k].item]; parse_item(it->s, it->e); emit_spirv_fn(k); }
     w0.kernel = 0;
+    if (ngc) { w0.tmp.p = w0.tmp0; kernel_calls_check(); }
     u32 nw = spv_module_words(0);
     u8 *blob = map_anon(8ull + 4ull * nw);
     u64 nbytes = 4ull * nw;
@@ -5156,6 +5280,7 @@ int rigc_main(long *sp) {
     g.env = (K16){RIGC_VERSION ^ (u64)g.regs_gp << 32, g.regs_vec | (u64)g.relax << 32 | (u64)g.shrink << 33 | (u64)g.contracts_on << 34};
     for (u32 i = 0; i < g.nitems; i++)
       if (g.items[i].kind == 1 || g.items[i].kind == 3 || g.items[i].inl) g.env = hash_text(src + g.items[i].s, g.items[i].e - g.items[i].s, g.env);
+    if (g.spv_blob) g.env = hash_text(g.spv_blob, g.spv_blob_n, g.env);
     cache_load();
   }
   u64 maxch = (u64)g.srclen / (g.chunk_bytes ? g.chunk_bytes : 1) + 2;

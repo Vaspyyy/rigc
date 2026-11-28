@@ -19,7 +19,8 @@ Paths are relative to `~/Projekte/rigc`.
 2. `tests/rig/*.rig`: tiny programs, one feature each. Start with `hello`, `fib`, `loop`, `calls`, `memops`, `contracts`, `vecint`, `threads`. Their expected exit code and the opcodes they must emit are in `tests/run.sh` (`seek fib tests/run.sh`).
 3. `tests/err/<code>*.rig`: the smallest program that triggers each error code. When rigc rejects your code, open the file named after its `err` value (`ls tests/err | grep <code>`).
 4. Real code: `std/*.rig` (idiomatic loops, SIMD, syscalls, memory layouts), `tests/std/*.rig` (std calls in use), then `examples/seek.rig` (thread pool, directory walk), `examples/life.rig` (u8x32 SIMD, raw terminal), `examples/pulse.rig` (/proc parsing, JSON output).
-5. To see how a feature is used: `seek atomic_cas std examples tests`.
+5. GPU code (`kernel fn` -> SPIR-V/Vulkan): slice 5d under "Vertical slices" (kernel subset, calls from kernels, `std/gpu.rig`), then `tests/gpu/e2e.rig` (dispatch from the CPU) and `tests/gpu/e2e_calls.rig` (kernels calling shared helper fns, GPU result checked against the same fns on the CPU).
+6. To see how a feature is used: `seek atomic_cas std examples tests`.
 
 ## Starter (compiles and prints `sum=5050`)
 

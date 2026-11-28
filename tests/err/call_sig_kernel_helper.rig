@@ -1,0 +1,11 @@
+fn f(%x: i64) -> i64 {
+entry:
+  ret %x
+}
+
+kernel fn k(%out: ptr) -> void {
+entry:
+  %v: i64 = call f(1.0:f64)
+  store.i64 %out, %v
+  ret
+}

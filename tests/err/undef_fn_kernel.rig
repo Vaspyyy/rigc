@@ -1,0 +1,6 @@
+kernel fn k(%out: ptr) -> void {
+entry:
+  %v: i64 = call nothere(1:i64)
+  store.i64 %out, %v
+  ret
+}

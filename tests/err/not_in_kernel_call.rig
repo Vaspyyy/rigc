@@ -1,0 +1,12 @@
+fn spl(%x: f32) -> f32 {
+entry:
+  %v: f32x8 = splat.f32x8 %x
+  ret %x
+}
+
+kernel fn k(%out: ptr, %x: f32) -> void {
+entry:
+  %v: f32 = call spl(%x)
+  store.f32 %out, %v
+  ret
+}

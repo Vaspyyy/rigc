@@ -1,0 +1,12 @@
+fn gid() -> i64 {
+entry:
+  %i: i64 = global_id 0:i64
+  ret %i
+}
+
+kernel fn k(%out: ptr) -> void {
+entry:
+  %v: i64 = call gid()
+  store.i64 %out, %v
+  ret
+}

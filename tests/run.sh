@@ -239,7 +239,8 @@ err effect_violation
 err effect_violation_pure effect_violation
 err unknown_effect
 
-for k in kernels e2e; do
+GPU_E2E="e2e_calls"
+for k in kernels e2e $GPU_E2E; do
   if $R "tests/gpu/$k.rig" -o "$T/gpu_$k" --spirv "$T/$k.spv" 2>"$T/$k.err" && [ "$(head -c 4 "$T/$k.spv" | od -An -tx1 | tr -d ' ')" = "03022307" ]; then ok "spirv:$k:magic"
   else bad "spirv:$k:magic" "$(head -3 "$T/$k.err")"; fi
   $R "tests/gpu/$k.rig" -o "$T/gpu2_$k" --spirv "$T/${k}2.spv" --threads 3 --chunk 1 2>/dev/null && cmp -s "$T/$k.spv" "$T/${k}2.spv" && ok "spirv:$k:deterministic" || bad "spirv:$k:deterministic" differs
@@ -251,7 +252,7 @@ i = b.find(s)
 sys.exit(0 if i >= 8 and int.from_bytes(b[i - 8:i], "little") == len(s) else 1)
 PY
 if command -v spirv-val >/dev/null; then
-  for k in kernels e2e; do
+  for k in kernels e2e $GPU_E2E; do
     spirv-val --target-env vulkan1.2 "$T/$k.spv" 2>"$T/$k.val" && ok "spirv_val:$k" || bad "spirv_val:$k" "$(head -3 "$T/$k.val")"
   done
 else echo '{"test":"spirv_val","skipped":"spirv-val not installed"}'; fi
@@ -259,8 +260,17 @@ if [ -f /usr/include/vulkan/vulkan.h ] && make -s build/rigvk >/dev/null 2>&1 &&
   fails=0
   for i in 1 2 3 4 5; do timeout 60 "$T/gpu_e2e"; c=$?; [ "$c" = 12 ] || fails=$((fails+1)); done
   [ "$fails" = 0 ] && ok gpu:e2e5 || bad gpu:e2e5 "$fails failures (last exit $c)"
+  for k in $GPU_E2E; do timeout 60 "$T/gpu_$k"; c=$?; [ "$c" = 0 ] && ok "gpu:$k" || bad "gpu:$k" "exit $c"; done
 else echo '{"test":"gpu:e2e","skipped":"no vulkan headers/device"}'; fi
 err not_in_kernel
+err not_in_kernel_call not_in_kernel
+out=$($R tests/err/not_in_kernel_call.rig -o "$T/nikc" 2>&1)
+echo "$out" | grep -q '"line":3,"expected":"kernel-legal op (fn spl is called from a kernel[^"]*","got":"splat.f32x8"' && ok err:not_in_kernel_call:names || bad err:not_in_kernel_call:names "$out"
+err kernel_recursion
+err call_kernel_in_kernel call_sig
+err undef_fn_kernel undef_fn
+err kernel_only_helper kernel_only
+err call_sig_kernel_helper call_sig
 err kernel_sig
 err kernel_cfg
 err call_sig_kernel call_sig

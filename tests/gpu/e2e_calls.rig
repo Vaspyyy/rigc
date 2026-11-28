@@ -1,0 +1,157 @@
+import "std/gpu.rig"
+
+fn tri(%n: i64) -> i64
+  effects [pure, leaf]
+  require {
+    %tri_nn: bool = ge.i64 %n, 0:i64
+    check %tri_nn
+  }
+  ensure(%tri_r) {
+    %tri_ok: bool = ge.i64 %tri_r, 0:i64
+    check %tri_ok
+  }
+{
+entry:
+  %z: bool = eq.i64 %n, 0:i64
+  br %z, zero, start
+zero:
+  ret 0:i64
+start:
+  br loop(1:i64, 0:i64)
+loop(%k: i64, %acc: i64):
+  %acc2: i64 = add.i64 %acc, %k
+  %k2: i64 = add.i64 %k, 1:i64
+  %more: bool = le.i64 %k2, %n
+  br %more, loop(%k2, %acc2), done
+done:
+  ret %acc2
+}
+
+fn pick(%c: bool, %a: i64, %b: i64) -> i64 {
+entry:
+  br %c, ra, rb
+ra:
+  ret %a
+rb:
+  ret %b
+}
+
+fn twice(%x: i64) -> i64 @inline {
+entry:
+  %r: i64 = add.i64 %x, %x
+  ret %r
+}
+
+fn mix3(%i: i64) -> i64 {
+entry:
+  %t: i64 = call tri(%i)
+  %odd: i64 = and.i64 %i, 1:i64
+  %isodd: bool = eq.i64 %odd, 1:i64
+  %neg: i64 = sub.i64 0:i64, %t
+  %p: i64 = call pick(%isodd, %neg, %t)
+  %d: i64 = call twice(%p)
+  ret %d
+}
+
+fn put(%p: ptr, %v: i64) -> void {
+entry:
+  store.i64 %p, %v
+  ret
+}
+
+fn half(%x: f64) -> f64 {
+entry:
+  %r: f64 = mul.f64 %x, 0.5:f64
+  ret %r
+}
+
+fn root32(%x: f32, %lo: f32) -> f32 {
+entry:
+  %s: f32 = sqrt.f32 %x
+  %f: f32 = floor.f32 %s
+  %m: f32 = max.f32 %f, %lo
+  ret %m
+}
+
+fn both(%i: i64) -> f64 {
+entry:
+  %x: f64 = sitofp.f64 %i
+  %h: f64 = call half(%x)
+  %x32: f32 = fptrunc.f32 %x
+  %r32: f32 = call root32(%x32, 2.0:f32)
+  %r: f64 = fpext.f64 %r32
+  %s: f64 = add.f64 %h, %r
+  ret %s
+}
+
+kernel fn callk(%out: ptr, %fout: ptr, %n: i64) -> void {
+entry:
+  %i: i64 = global_id 0:i64
+  %in: bool = lt.i64 %i, %n
+  br %in, body, done
+body:
+  %v: i64 = call mix3(%i)
+  %o: i64 = mul.i64 %i, 8:i64
+  %p: ptr = ptradd.ptr %out, %o
+  call put(%p, %v)
+  %f: f64 = call both(%i)
+  %fp: ptr = ptradd.ptr %fout, %o
+  store.f64 %fp, %f
+  br done
+done:
+  ret
+}
+
+fn main() -> i64 {
+entry:
+  %helper: ptr = str "build/rigvk\0"
+  %g: ptr = call gpu_open(%helper, 1048576:i64, 0:i64)
+  %null: bool = eq.ptr %g, 0:ptr
+  br %null, e10, loaded
+loaded:
+  %mod: ptr = spirv_module
+  %lr: i64 = call gpu_load(%g, %mod)
+  %heap: ptr = call gpu_heap(%g)
+  %fb: ptr = ptradd.ptr %heap, 65536:i64
+  %pc: ptr = call gpu_pc(%g)
+  %dx: ptr = call gpu_addr(%g, %heap)
+  %df: ptr = call gpu_addr(%g, %fb)
+  store.ptr %pc, %dx
+  %pc1: ptr = ptradd.ptr %pc, 8:i64
+  store.ptr %pc1, %df
+  %pc2: ptr = ptradd.ptr %pc, 16:i64
+  store.i64 %pc2, 100:i64
+  %name: ptr = str "callk\0"
+  %st: i64 = call gpu_dispatch(%g, %name, 2:i64, 1:i64, 1:i64)
+  %stok: bool = eq.i64 %st, 0:i64
+  br %stok, check(0:i64), e11
+check(%j: i64):
+  %more: bool = lt.i64 %j, 100:i64
+  br %more, chk(%j), fin
+chk(%k: i64):
+  %want: i64 = call mix3(%k)
+  %o: i64 = mul.i64 %k, 8:i64
+  %p: ptr = ptradd.ptr %heap, %o
+  %got: i64 = load.i64 %p
+  %same: bool = eq.i64 %got, %want
+  br %same, chkf(%k), e12
+chkf(%k1: i64):
+  %wantf: f64 = call both(%k1)
+  %o1: i64 = mul.i64 %k1, 8:i64
+  %fp: ptr = ptradd.ptr %fb, %o1
+  %gotf: f64 = load.f64 %fp
+  %samef: bool = eq.f64 %gotf, %wantf
+  %k2: i64 = add.i64 %k1, 1:i64
+  br %samef, check(%k2), e13
+fin:
+  call gpu_close(%g)
+  ret 0:i64
+e10:
+  ret 10:i64
+e11:
+  ret 11:i64
+e12:
+  ret 12:i64
+e13:
+  ret 13:i64
+}
