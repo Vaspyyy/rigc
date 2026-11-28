@@ -93,7 +93,7 @@ static const u8 gp_order[14] = {RAX, RCX, RDX, RSI, RDI, R8, R9, R10, RBX, RBP, 
 static const u8 gp_callee_list[6] = {RBX, RBP, R12, R13, R14, R15};
 
 enum { O_NOP, O_BIN, O_CMP, O_CAST, O_FMA, O_LOAD, O_STORE, O_PTRADD, O_CALL, O_SYS, O_ALLOCA, O_STR, O_BR, O_BRC, O_RET,
-       O_ICALL, O_SPAWN, O_FNADDR, O_ATOM, O_FENCE, O_TRAP, O_GID, O_SEL, O_VLANE, O_LDS, O_BARRIER, O_TEX };
+       O_ICALL, O_SPAWN, O_FNADDR, O_ATOM, O_FENCE, O_TRAP, O_GID, O_SEL, O_VLANE, O_LDS, O_BARRIER, O_TEX, O_GREC };
 enum { TX_S3, TX_S2, TX_L3, TX_L2, TX_W3, TX_W2 };
 static const char *const tx_names[] = {"tex3d", "tex2d", "imgload3d", "imgload2d", "imgstore3d", "imgstore2d"};
 static const u8 tx_na[] = {3, 3, 4, 3, 5, 4};
@@ -115,7 +115,7 @@ static const u8 tr_glsl[] = {13, 14, 15, 16, 17, 18, 27, 29, 28, 30, 26, 25};
 INL int isround(u8 k) { return k == K_FLOOR || (k >= K_CEIL && k <= K_ROUND); }
 INL int isfs(u8 t) { return t == TF || t == TF32; }
 enum { KW_NONE, KW_BIN, KW_CMP, KW_CAST, KW_FMA, KW_LOAD, KW_STORE, KW_PTRADD, KW_CALL, KW_SYS, KW_ALLOCA, KW_SIZEOF, KW_FIELD, KW_STR,
-       KW_BR, KW_BRP, KW_RET, KW_ICALL, KW_SPAWN, KW_FNADDR, KW_ATOM, KW_ASTORE, KW_FENCE, KW_GID, KW_SPVMOD, KW_SEL, KW_VLANE, KW_LDS, KW_LDSST, KW_BARRIER, KW_TEX, KW_TEXST, KW_CPUD };
+       KW_BR, KW_BRP, KW_RET, KW_ICALL, KW_SPAWN, KW_FNADDR, KW_ATOM, KW_ASTORE, KW_FENCE, KW_GID, KW_SPVMOD, KW_SEL, KW_VLANE, KW_LDS, KW_LDSST, KW_BARRIER, KW_TEX, KW_TEXST, KW_CPUD, KW_CHECK };
 enum { F_FUSE = 1, F_MEM = 2, F_RMW = 4, F_UNAL = 8, F_UNS = 16 };
 enum { VF_CONST = 1, VF_REDUCE = 2, VF_UNDEF = 4 };
 enum { BF_CONT = 1, BF_JOIN = 2 };
@@ -139,7 +139,7 @@ typedef struct { u32 at, pos, nn, s_rel, e_rel, flags; u64 nh, sig; u8 na, ret, 
 typedef struct { u32 at, pos, n, raw; } CSr;
 typedef struct { u32 ns, nn; u64 nh, sig; u32 off, size, cr0, ncr, sr0, nsr, chunk, is, ie, nins, eff_s, eff_e; u16 nreq, nens; u8 np, ret, falign, eff_decl, eff_local, eff, kernel; K16 key; const CHdr *ce; } FnRec;
 typedef struct { u32 ns, nn; u32 cap; u8 nf, ft[MAXP]; u32 fs[MAXP], fn[MAXP]; u64 foff[MAXP], fbytes[MAXP], size; } Soa;
-typedef struct { u32 s, e, t; u8 kind, inl, cpu; } Item;
+typedef struct { u32 s, e, t; u8 kind, inl, cpu, gcr; } Item;
 typedef struct { u32 ns, nn, ts, te, nv, vs[3], ve[3]; u8 t, st; u64 bits; } Cst;
 typedef struct {
   u32 ns, nn;
@@ -201,7 +201,8 @@ typedef struct W {
   u8 has_mem, has_hint, np, ret, is_worker, inl, inl_depth, noframe, eff, eff_decl, kernel, first_user;
   u16 nreq, nens;
   u32 eff_s, eff_e, post_blk, pend_edge, wg[3], lds_bytes, kctx, klds;
-  u8 has_bar;
+  u8 has_bar, gcr;
+  u16 nchk;
   u8 pt[MAXP];
   u32 pids[MAXP];
   u32 fname_s, fname_n;
@@ -271,7 +272,7 @@ typedef struct {
   Cst *csts;
   u32 *cst_ht, cst_mask, ncst;
   u64 *kmeta;
-  u32 kdisp_s, kdisp_n, kbar_s, kbar_n;
+  u32 kdisp_s, kdisp_n, kbar_s, kbar_n, gc_n;
 } G;
 static G g;
 #define src (g.srcp)
@@ -773,6 +774,7 @@ static void op_init(void) {
   op_reg("local_id", 0, KW_GID, 1, 0, TI);
   op_reg("group_id", 0, KW_GID, 2, 0, TI);
   op_reg("barrier", 0, KW_BARRIER, 0, 0, 0);
+  op_reg("check", 0, KW_CHECK, 0, 0, 0);
   for (int j = 0; j < 6; j++) op_reg(tx_names[j], "f32x4", j < 4 ? KW_TEX : KW_TEXST, (u8)j, TV4, j < 4 ? TV4 : TV);
   {
     static const u8 lt4[] = {TI32, TF32, TV4};
@@ -1939,6 +1941,64 @@ static void parse_def(void) {
   if (UNLIKELY(w->kernel == 1 || w->kernel == 2) && !kernel_ok(x)) kop_fail(os, oe);
 }
 
+static void spv_init(void);
+static void gc_string(u32 id, int kind, u32 idx, u32 va, u32 vb);
+static void emit_check(Opnd c, u32 s, int kind, u32 idx) {
+  u32 cont = anon_blk(), trap = anon_blk();
+  Ins br = mk(O_BRC, TV);
+  br.a = c.id;
+  br.sub = 255;
+  *PUSH(w->edges, w->nedges, w->cedges) = (Edge){.blk = cont, .xa = w->nxargs, .s = s, .e = c.e};
+  br.aux = w->nedges - 1;
+  *PUSH(w->edges, w->nedges, w->cedges) = (Edge){.blk = trap, .xa = w->nxargs, .s = s, .e = c.e};
+  br.aux2 = w->nedges - 1;
+  ins_push(br);
+  w->blks[w->cur].last = w->nins;
+  w->blks[trap].first = w->nins;
+  if (w->kernel == 1 || w->kernel == 2) {
+    u32 va = NONE, vb = NONE;
+    Val *V = &w->vals[c.id];
+    if (!(V->fl & VF_CONST) && V->def < w->nins) {
+      Ins *d = &w->ins[V->def];
+      if ((d->op == O_CMP || (d->op == O_BIN && d->t == TB)) && d->a != NONE && d->b != NONE) { va = d->a; vb = d->b; }
+    }
+    if (va != NONE) {
+      u8 ta = w->vals[va].type, tb = w->vals[vb].type;
+      if (!(ta == TI || ta == TI32 || ta == TF || ta == TF32 || ta == TB || ta == TP) || !(tb == TI || tb == TI32 || tb == TF || tb == TF32 || tb == TB || tb == TP)) va = vb = NONE;
+    }
+    gc_string(g.gc_n, kind, idx, va, vb);
+    Ins r = mk(O_GREC, TV);
+    r.a = va;
+    r.b = vb;
+    r.aux = g.gc_n++;
+    if (va != NONE && !(w->vals[va].fl & VF_CONST)) w->vals[va].nuse++;
+    if (vb != NONE && !(w->vals[vb].fl & VF_CONST)) w->vals[vb].nuse++;
+    ins_push(r);
+    *PUSH(w->edges, w->nedges, w->cedges) = (Edge){.blk = cont, .xa = w->nxargs, .s = s, .e = c.e};
+    Ins j = mk(O_BR, TV);
+    j.aux = w->nedges - 1;
+    ins_push(j);
+  } else {
+    static const char *const kn[] = {"require", "ensure", "check"};
+    char *msg = ra(&w->meta, (u64)w->fname_n + 64, 1);
+    Bw bw = {msg, msg + w->fname_n + 64};
+    bs(&bw, "{\"contract\":\"");
+    bs(&bw, kn[kind]);
+    bs(&bw, "\",\"fn\":\"");
+    for (u32 k = 0; k < w->fname_n; k++) *bw.p++ = (char)src[w->fname_s + k];
+    bs(&bw, "\",\"check\":");
+    bu(&bw, idx);
+    bs(&bw, "}\n");
+    *PUSH(w->fstrs, w->nfs, w->cfs) = (FStr){(const u8 *)msg, (u32)(bw.p - msg), 1};
+    Ins t = mk(O_TRAP, TV);
+    t.aux = w->nfs - 1;
+    ins_push(t);
+  }
+  w->blks[trap].last = w->nins;
+  w->blks[cont].first = w->nins;
+  w->cur = cont;
+}
+
 static void parse_contract(int ensure, u32 b) {
   u32 idx = 0, pv = NONE;
   w->cur = b;
@@ -1977,31 +2037,7 @@ static void parse_contract(int ensure, u32 b) {
       if (!(w->vals[c.id].fl & VF_CONST)) w->vals[c.id].nuse--;
       continue;
     }
-    u32 cont = anon_blk(), trap = anon_blk();
-    Ins br = mk(O_BRC, TV);
-    br.a = c.id;
-    br.sub = 255;
-    *PUSH(w->edges, w->nedges, w->cedges) = (Edge){.blk = cont, .xa = w->nxargs, .s = s, .e = c.e};
-    br.aux = w->nedges - 1;
-    *PUSH(w->edges, w->nedges, w->cedges) = (Edge){.blk = trap, .xa = w->nxargs, .s = s, .e = c.e};
-    br.aux2 = w->nedges - 1;
-    ins_push(br);
-    w->blks[w->cur].last = w->nins;
-    char *msg = ra(&w->meta, (u64)w->fname_n + 64, 1);
-    Bw bw = {msg, msg + w->fname_n + 64};
-    bs(&bw, ensure ? "{\"contract\":\"ensure\",\"fn\":\"" : "{\"contract\":\"require\",\"fn\":\"");
-    for (u32 k = 0; k < w->fname_n; k++) *bw.p++ = (char)src[w->fname_s + k];
-    bs(&bw, "\",\"check\":");
-    bu(&bw, idx++);
-    bs(&bw, "}\n");
-    *PUSH(w->fstrs, w->nfs, w->cfs) = (FStr){(const u8 *)msg, (u32)(bw.p - msg), 1};
-    w->blks[trap].first = w->nins;
-    Ins t = mk(O_TRAP, TV);
-    t.aux = w->nfs - 1;
-    ins_push(t);
-    w->blks[trap].last = w->nins;
-    w->blks[cont].first = w->nins;
-    w->cur = cont;
+    emit_check(c, s, ensure, idx++);
   }
   if (ensure) {
     Ins r = mk(O_RET, w->ret);
@@ -2083,6 +2119,16 @@ static void parse_body(void) {
     if (UNLIKELY(e == s)) fail("syntax", s, s, "}");
     if (c0 == '}') { tp += 2; break; }
     OpE *o = e - s <= 16 ? op_find(key16(src + s, e - s)) : 0;
+    if (o && o->kw == KW_CHECK && src[tp[2]] != '(') {
+      if (UNLIKELY(w->term)) fail("unreachable", s, s, "block label before instruction");
+      tp += 2;
+      Opnd c = operand();
+      nocomma(c);
+      need(c, TB);
+      if (!g.contracts_on) { if (!(w->vals[c.id].fl & VF_CONST)) w->vals[c.id].nuse--; continue; }
+      emit_check(c, s, 2, w->nchk++);
+      continue;
+    }
     if (o && (o->kw == KW_BR || o->kw == KW_BRP || o->kw == KW_RET || o->kw == KW_CALL || o->kw == KW_STORE || o->kw == KW_ICALL || o->kw == KW_ASTORE || o->kw == KW_FENCE || o->kw == KW_LDSST || o->kw == KW_BARRIER || o->kw == KW_TEXST)) {
       if (UNLIKELY(w->term)) fail("unreachable", s, s, "block label before instruction");
       if (UNLIKELY(w->kernel == 1 || w->kernel == 2) && (o->kw == KW_ICALL || (o->kw == KW_ASTORE && o->t != TI32) || o->kw == KW_FENCE || (o->kw == KW_STORE && !kernel_ok(&(Ins){.op = O_STORE, .t = o->t, .fl = o->sub == 1 ? F_UNAL : 0, .nx = o->sub > 1 ? nx_of[o->sub] : 0}))))
@@ -4325,7 +4371,7 @@ static void parse_item(u32 s, u32 e) {
   }
   w->eff = w->eff_decl = 0;
   w->eff_s = w->eff_e = 0;
-  w->nreq = w->nens = 0;
+  w->nreq = w->nens = w->nchk = 0;
   w->post_blk = w->pend_edge = NONE;
   w->first_user = 1;
   w->wg[0] = 64;
@@ -4342,6 +4388,7 @@ static void parse_item(u32 s, u32 e) {
     if (w->inl) fail("not_in_kernel", ns, tp[-1], "no @inline on kernels");
   }
   int have_req = 0;
+  u32 *kreq = 0;
   while (UNLIKELY(!tok_is('{'))) {
     u32 hs = TKS, hn = TKE - TKS;
     if (hn == 7 && !memcmp(src + hs, "effects", 7)) {
@@ -4380,21 +4427,27 @@ static void parse_item(u32 s, u32 e) {
       expect(']');
     } else if ((hn == 7 && !memcmp(src + hs, "require", 7)) || (hn == 6 && !memcmp(src + hs, "ensure", 6))) {
       int ens = hn == 6;
-      if (w->kernel == 1 || w->kernel == 3) fail("not_in_kernel", hs, TKE, "no contracts in kernels");
-      if (w->kernel == 2) {
+      if (ens ? w->post_blk != NONE : have_req) fail("duplicate_clause", hs, TKE, ens ? "one ensure clause" : "one require clause");
+      tp += 2;
+      if ((w->kernel == 1 || w->kernel == 2) && !g.contracts_on) {
         while (!tok_is('}')) { if (TKE == TKS) fail("syntax", TKS, TKE, "}"); tp += 2; }
         tp += 2;
         continue;
       }
-      if (ens ? w->post_blk != NONE : have_req) fail("duplicate_clause", hs, TKE, ens ? "one ensure clause" : "one require clause");
-      tp += 2;
+      if (w->kernel == 3 && !ens) {
+        have_req = 1;
+        kreq = tp;
+        while (!tok_is('}')) { if (TKE == TKS) fail("syntax", TKS, TKE, "}"); tp += 2; }
+        tp += 2;
+        continue;
+      }
       if (!w->nblks) anon_blk();
       if (ens) { w->post_blk = anon_blk(); parse_contract(1, w->post_blk); }
       else { have_req = 1; parse_contract(0, 0); }
     } else fail("syntax", hs, TKE, "effects | require | ensure | {");
   }
   if (w->kernel == 3) {
-    u32 b0 = anon_blk(), pcv = val_new(TP, 0, 0, NONE), ctx = val_new(TP, 0, 0, NONE);
+    u32 b0 = w->nblks ? 0 : anon_blk(), pcv = val_new(TP, 0, 0, NONE), ctx = val_new(TP, 0, 0, NONE);
     w->cur = b0;
     w->blks[b0].first = w->nins;
     Ins *y = ins_slot();
@@ -4418,12 +4471,25 @@ static void parse_item(u32 s, u32 e) {
     w->pt[0] = w->pt[1] = TP;
     w->np = 2;
     w->has_mem = 1;
-    *PUSH(w->edges, w->nedges, w->cedges) = (Edge){.blk = 0, .xa = w->nxargs};
-    w->pend_edge = w->nedges - 1;
-    Ins j = mk(O_BR, TV);
-    j.aux = w->pend_edge;
-    ins_push(j);
-    w->blks[b0].last = w->nins;
+    if (kreq) {
+      u32 rb = anon_blk();
+      *PUSH(w->edges, w->nedges, w->cedges) = (Edge){.blk = rb, .xa = w->nxargs};
+      Ins j = mk(O_BR, TV);
+      j.aux = w->nedges - 1;
+      ins_push(j);
+      w->blks[b0].last = w->nins;
+      u32 *sv = tp;
+      tp = kreq;
+      parse_contract(0, rb);
+      tp = sv;
+    } else {
+      *PUSH(w->edges, w->nedges, w->cedges) = (Edge){.blk = 0, .xa = w->nxargs};
+      w->pend_edge = w->nedges - 1;
+      Ins j = mk(O_BR, TV);
+      j.aux = w->pend_edge;
+      ins_push(j);
+      w->blks[b0].last = w->nins;
+    }
     have_req = 1;
   }
   if (w->nblks && !have_req) {
@@ -4967,7 +5033,7 @@ static void unroll_pass(void) {
     if (w->blks[l].unroll >= 2) unroll_block(l);
 }
 
-enum { SB_CAP, SB_XTN, SB_EXT, SB_MEM, SB_ENTRY, SB_EXEC, SB_DEC, SB_TYPES, SB_FNS, NSB };
+enum { SB_CAP, SB_XTN, SB_EXT, SB_MEM, SB_ENTRY, SB_EXEC, SB_DBG, SB_DEC, SB_TYPES, SB_FNS, NSB };
 #define SPV_WORDS (1u << 22)
 typedef struct { u32 *w; u32 n; } SBuf;
 typedef struct { u32 type, lo, hi, id; } SConst;
@@ -5030,6 +5096,57 @@ static u32 svconst(u32 *cache, u32 vt, u32 sc) {
   sop(SB_TYPES, 44, 7); spw(SB_TYPES, vt); spw(SB_TYPES, id); for (int k = 0; k < 4; k++) spw(SB_TYPES, sc);
   return *cache = id;
 }
+static u32 st_gcvar;
+static u32 gc_var(void) {
+  if (st_gcvar) return st_gcvar;
+  u32 pt = sid();
+  sop(SB_TYPES, 32, 4); spw(SB_TYPES, pt); spw(SB_TYPES, 6); spw(SB_TYPES, st_u64);
+  st_gcvar = sid();
+  sop(SB_TYPES, 59, 4); spw(SB_TYPES, pt); spw(SB_TYPES, st_gcvar); spw(SB_TYPES, 6);
+  return st_gcvar;
+}
+static void gc_string(u32 id, int kind, u32 idx, u32 va, u32 vb) {
+  if (!st_void) spv_init();
+  char buf[320];
+  Bw bw = {buf, buf + 300};
+  bs(&bw, "rigc_contract ");
+  bu(&bw, id);
+  bs(&bw, " ");
+  bu(&bw, (u64)kind);
+  bs(&bw, " ");
+  bu(&bw, idx);
+  bs(&bw, " ");
+  bs(&bw, va == NONE ? "-" : tname[w->vals[va].type]);
+  bs(&bw, " ");
+  bs(&bw, vb == NONE ? "-" : tname[w->vals[vb].type]);
+  bs(&bw, " ");
+  for (u32 k = 0; k < w->fname_n && bw.p < bw.e; k++) *bw.p++ = (char)src[w->fname_s + k];
+  u32 n = (u32)(bw.p - buf);
+  sop(SB_DBG, 7, 2 + n / 4 + 1); spw(SB_DBG, sid()); sstr(SB_DBG, (const u8 *)buf, n);
+}
+static u32 gc_u64(u32 v, u32 *vid) {
+  if (v == NONE) return sconst(TI, 0);
+  Val *V = &w->vals[v];
+  u32 x = (V->fl & VF_CONST) ? sconst(V->type, V->bits) : vid[v];
+  if (V->type == TI || V->type == TP) return x;
+  u32 r = sid();
+  if (V->type == TF) { sop(SB_FNS, 124, 4); spw(SB_FNS, st_u64); spw(SB_FNS, r); spw(SB_FNS, x); return r; }
+  if (V->type == TB) { sop(SB_FNS, 169, 6); spw(SB_FNS, st_u64); spw(SB_FNS, r); spw(SB_FNS, x); spw(SB_FNS, sconst(TI, 1)); spw(SB_FNS, sconst(TI, 0)); return r; }
+  if (V->type == TF32) { u32 t = sid(); sop(SB_FNS, 124, 4); spw(SB_FNS, st_u32); spw(SB_FNS, t); spw(SB_FNS, x); x = t; }
+  sop(SB_FNS, 113, 4); spw(SB_FNS, st_u64); spw(SB_FNS, r); spw(SB_FNS, x);
+  return r;
+}
+static u32 st_gcfn, st_gcft;
+static u32 spv_ftype(u8 ret, u32 np, const u8 *pt);
+static u32 gc_fn(void) {
+  if (!st_gcfn) {
+    static const u8 pt[3] = {TI32, TI, TI};
+    st_gcft = spv_ftype(TV, 3, pt);
+    st_gcfn = sid();
+  }
+  return st_gcfn;
+}
+static void gc_emit_fn(void);
 typedef struct { u32 fnid, ns, nn, pcvar, ldsvar; } KEnt;
 static KEnt *kents;
 static u32 nkents, tx_var[4], tx_eptr[4], tx_ty[4], st_f3, st_f2, st_uv2;
@@ -5058,11 +5175,13 @@ static void tex_types(void) {
   st_uv2 = sid(); sop(SB_TYPES, 23, 4); spw(SB_TYPES, st_uv2); spw(SB_TYPES, st_u32); spw(SB_TYPES, 2);
 }
 static void spv_finish(void) {
+  if (st_gcfn) gc_emit_fn();
   for (u32 k = 0; k < nkents; k++) {
     KEnt *E = &kents[k];
     u32 nw = E->nn / 4 + 1, nt = tx_var[0] ? 4 : 0;
-    sop(SB_ENTRY, 15, 3 + nw + 3 + (E->pcvar != 0) + (E->ldsvar != 0) + nt); spw(SB_ENTRY, 5); spw(SB_ENTRY, E->fnid); sstr(SB_ENTRY, src + E->ns, E->nn);
+    sop(SB_ENTRY, 15, 3 + nw + 3 + (E->pcvar != 0) + (E->ldsvar != 0) + nt + (st_gcvar != 0)); spw(SB_ENTRY, 5); spw(SB_ENTRY, E->fnid); sstr(SB_ENTRY, src + E->ns, E->nn);
     spw(SB_ENTRY, st_gid); spw(SB_ENTRY, st_lid); spw(SB_ENTRY, st_wid);
+    if (st_gcvar) spw(SB_ENTRY, st_gcvar);
     if (E->pcvar) spw(SB_ENTRY, E->pcvar);
     if (E->ldsvar) spw(SB_ENTRY, E->ldsvar);
     for (u32 b = 0; b < nt; b++) spw(SB_ENTRY, tx_var[b]);
@@ -5075,6 +5194,34 @@ static u32 sptr(u32 *cache, u32 scl, u8 t) {
   u32 id = sid();
   sop(SB_TYPES, 32, 4); spw(SB_TYPES, id); spw(SB_TYPES, scl); spw(SB_TYPES, sty(t));
   return cache[t] = id;
+}
+static void gc_emit_fn(void) {
+  const int F = SB_FNS;
+  u32 pid = sid(), pa = sid(), pb = sid();
+  sop(F, 54, 5); spw(F, st_void); spw(F, st_gcfn); spw(F, 0); spw(F, st_gcft);
+  sop(F, 55, 3); spw(F, st_u32); spw(F, pid);
+  sop(F, 55, 3); spw(F, st_u64); spw(F, pa);
+  sop(F, 55, 3); spw(F, st_u64); spw(F, pb);
+  sop(F, 248, 2); spw(F, sid());
+  u32 ring = sid(), cp = sid(), old = sid(), ix = sid(), i64v = sid(), off = sid(), base = sid(), gv = sid(), one = sconst_raw(st_u32, 1, 0, 0);
+  sop(F, 61, 4); spw(F, st_u64); spw(F, ring); spw(F, gc_var());
+  sop(F, 120, 4); spw(F, psb32()); spw(F, cp); spw(F, ring);
+  sop(F, 234, 7); spw(F, st_u32); spw(F, old); spw(F, cp); spw(F, one); spw(F, sconst_raw(st_u32, 0, 0, 0)); spw(F, one);
+  sop(F, 12, 7); spw(F, st_u32); spw(F, ix); spw(F, st_glsl); spw(F, 38); spw(F, old); spw(F, sconst_raw(st_u32, 256, 0, 0));
+  sop(F, 113, 4); spw(F, st_u64); spw(F, i64v); spw(F, ix);
+  sop(F, 196, 5); spw(F, st_u64); spw(F, off); spw(F, i64v); spw(F, sconst(TI, 5));
+  sop(F, 128, 5); spw(F, st_u64); spw(F, base); spw(F, ring); spw(F, off);
+  sop(F, 61, 4); spw(F, st_v3); spw(F, gv); spw(F, st_gid);
+  u32 wv[6] = {pid, 0, 0, 0, pa, pb};
+  for (u32 k = 1; k < 4; k++) { wv[k] = sid(); sop(F, 81, 5); spw(F, st_u32); spw(F, wv[k]); spw(F, gv); spw(F, k - 1); }
+  for (u32 k = 0; k < 6; k++) {
+    u32 ad = sid(), pk = sid();
+    sop(F, 128, 5); spw(F, st_u64); spw(F, ad); spw(F, base); spw(F, sconst(TI, k < 4 ? 64 + 4 * k : 80 + 8 * (k - 4)));
+    sop(F, 120, 4); spw(F, k < 4 ? psb32() : sptr(st_psb, 5349, TI)); spw(F, pk); spw(F, ad);
+    sop(F, 62, 5); spw(F, pk); spw(F, wv[k]); spw(F, 2); spw(F, k < 4 ? 4 : 8);
+  }
+  sop(F, 253, 1);
+  sop(F, 56, 1);
 }
 static void spv_init(void) {
   for (int i = 0; i < NSB; i++) sb[i].w = (u32 *)map_anon(4ull * SPV_WORDS);
@@ -5199,6 +5346,39 @@ static u32 gfn_ref(const FCall *fc, u32 from) {
   if (ngc == cgc) die("limit_exceeded", "kernel calls");
   gcalls[ngc++] = (GCall){from, gfn_of_item[it], fc->s, fc->e, fc->sig, fc->na, fc->ret};
   return gfns[gfn_of_item[it]].id;
+}
+static u32 fitem_find(u32 ns, u32 nn) {
+  if (!fitem_ht) fitem_init();
+  for (u32 h = (u32)fn_hash(src + ns, nn) & fitem_mask; fitem_ht[h]; h = (h + 1) & fitem_mask) {
+    u32 n2, s2 = item_name(fitem_ht[h] - 1, &n2);
+    if (n2 == nn && !memcmp(src + s2, src + ns, nn)) return fitem_ht[h] - 1;
+  }
+  return NONE;
+}
+static u8 gc_reach(u32 i, u8 *col) {
+  if (col[i]) return col[i] == 3;
+  col[i] = 1;
+  u32 e = g.items[i].e;
+  u8 r = 0;
+  for (u32 q = g.items[i].s + 1; q + 6 < e && !r; q++) {
+    u8 pc = src[q - 1];
+    if (pc > 0x20 && pc != '{') continue;
+    if (!memcmp(src + q, "check", 5) && src[q + 5] <= 0x20) r = 1;
+    else if (!memcmp(src + q, "call", 4) && src[q + 4] <= 0x20) {
+      u32 a = q + 4;
+      while (a < e && src[a] <= 0x20) a++;
+      u32 b = a;
+      while (b < e && src[b] > 0x20 && src[b] != '(') b++;
+      u32 j = b > a ? fitem_find(a, b - a) : NONE;
+      if (j != NONE && g.items[j].kind == 0 && gc_reach(j, col)) r = 1;
+    }
+  }
+  col[i] = r ? 3 : 2;
+  return r;
+}
+static void gc_scan(void) {
+  u8 *col = (u8 *)map_anon((u64)g.nitems + 1);
+  for (u32 i = 0; i < g.nitems; i++) if (g.items[i].kind == 3) g.items[i].gcr = gc_reach(i, col);
 }
 static void kernel_calls_check(void) {
   for (u32 i = 0; i < ngc; i++) {
@@ -6228,11 +6408,13 @@ static int emit_spirv_try(u32 gi) {
     gfns[gi].np = (u8)np_;
     gfns[gi].ret = w->ret;
     for (u32 i = 0; i < np_; i++) gfns[gi].sig |= (u64)w->pt[i] << (4 * i);
-  } else if (np_) {
+  } else if (np_ || w->gcr) {
     u32 st = sid();
-    sop(SB_TYPES, 30, 2 + np_); spw(SB_TYPES, st);
+    sop(SB_TYPES, 30, 2 + np_ + w->gcr); spw(SB_TYPES, st);
     for (u32 i = 0; i < np_; i++) spw(SB_TYPES, sty(w->pt[i]));
+    if (w->gcr) spw(SB_TYPES, st_u64);
     for (u32 i = 0; i < np_; i++) { sop(SB_DEC, 72, 5); spw(SB_DEC, st); spw(SB_DEC, i); spw(SB_DEC, 35); spw(SB_DEC, 8 * i); }
+    if (w->gcr) { sop(SB_DEC, 72, 5); spw(SB_DEC, st); spw(SB_DEC, np_); spw(SB_DEC, 35); spw(SB_DEC, 128); }
     sop(SB_DEC, 71, 3); spw(SB_DEC, st); spw(SB_DEC, 2);
     u32 pt = sid();
     sop(SB_TYPES, 32, 4); spw(SB_TYPES, pt); spw(SB_TYPES, 9); spw(SB_TYPES, st);
@@ -6252,6 +6434,7 @@ static int emit_spirv_try(u32 gi) {
     kents[nkents++] = (KEnt){fnid, w->fname_s, w->fname_n, pcvar, ldsvar};
     sop(SB_EXEC, 16, 6); spw(SB_EXEC, fnid); spw(SB_EXEC, 17); spw(SB_EXEC, w->wg[0]); spw(SB_EXEC, w->wg[1]); spw(SB_EXEC, w->wg[2]);
     for (u32 i = 0; i < np_; i++) sptr(st_pcp, 9, w->pt[i]);
+    if (w->gcr) { sptr(st_pcp, 9, TI); sconst_raw(st_u32, np_, 0, 0); gc_var(); }
   }
   for (u32 k = 0; k < nr; k++) {
     Blk *B = &blks[rpo[k]];
@@ -6298,6 +6481,12 @@ static int emit_spirv_try(u32 gi) {
         sop(F0, 65, 5); spw(F0, sptr(st_pcp, 9, w->pt[i])); spw(F0, ac); spw(F0, pcvar); spw(F0, sconst_raw(st_u32, i, 0, 0));
         sop(F0, 61, 4); spw(F0, sty(w->pt[i])); spw(F0, vid[w->pids[i]]); spw(F0, ac);
       }
+    if (b == 0 && !helper && w->gcr) {
+      u32 ac = sid(), rv = sid();
+      sop(F0, 65, 5); spw(F0, sptr(st_pcp, 9, TI)); spw(F0, ac); spw(F0, pcvar); spw(F0, sconst_raw(st_u32, np_, 0, 0));
+      sop(F0, 61, 4); spw(F0, st_u64); spw(F0, rv); spw(F0, ac);
+      sop(F0, 62, 3); spw(F0, gc_var()); spw(F0, rv);
+    }
     for (u32 i = B->first; i < B->last; i++) {
       Ins *x = &ins[i];
       u32 d = x->dst != NONE ? vid[x->dst] : 0;
@@ -6451,6 +6640,11 @@ static int emit_spirv_try(u32 gi) {
         sop(F0, 80, 3 + 2 + d3); spw(F0, d3 ? st_v3 : st_uv2); spw(F0, co); spw(F0, VOP(xa[1])); spw(F0, VOP(xa[2])); if (d3) spw(F0, VOP(xa[3]));
         if (sub == TX_L3 || sub == TX_L2) { sop(F0, 98, 5); spw(F0, st_v4); spw(F0, d); spw(F0, im); spw(F0, co); }
         else { sop(F0, 99, 4); spw(F0, im); spw(F0, co); spw(F0, VOP(xa[d3 ? 4 : 3])); }
+        break;
+      }
+      case O_GREC: {
+        u32 a = gc_u64(x->a, vid), bb = gc_u64(x->b, vid);
+        sop(F0, 57, 7); spw(F0, st_void); spw(F0, sid()); spw(F0, gc_fn()); spw(F0, sconst_raw(st_u32, x->aux, 0, 0)); spw(F0, a); spw(F0, bb);
         break;
       }
       case O_BARRIER: {
@@ -6782,11 +6976,11 @@ static void join_report(void) {
 }
 
 static void scan_add(Item *it, u32 *n, u32 q) {
-  if (src[q] == 'f' && src[q + 1] == 'n' && src[q + 2] == ' ') it[(*n)++] = (Item){q, 0, 0, 0, 0, 0};
-  else if (src[q] == 's' && src[q + 1] == 'o' && src[q + 2] == 'a' && src[q + 3] == ' ') it[(*n)++] = (Item){q, 0, 0, 1, 0, 0};
-  else if (!memcmp(src + q, "import ", 7)) it[(*n)++] = (Item){q, 0, 0, 2, 0, 0};
-  else if (!memcmp(src + q, "kernel fn ", 10)) it[(*n)++] = (Item){q, 0, 0, 3, 0, 0};
-  else if (!memcmp(src + q, "const ", 6)) it[(*n)++] = (Item){q, 0, 0, 4, 0, 0};
+  if (src[q] == 'f' && src[q + 1] == 'n' && src[q + 2] == ' ') it[(*n)++] = (Item){q, 0, 0, 0, 0, 0, 0};
+  else if (src[q] == 's' && src[q + 1] == 'o' && src[q + 2] == 'a' && src[q + 3] == ' ') it[(*n)++] = (Item){q, 0, 0, 1, 0, 0, 0};
+  else if (!memcmp(src + q, "import ", 7)) it[(*n)++] = (Item){q, 0, 0, 2, 0, 0, 0};
+  else if (!memcmp(src + q, "kernel fn ", 10)) it[(*n)++] = (Item){q, 0, 0, 3, 0, 0, 0};
+  else if (!memcmp(src + q, "const ", 6)) it[(*n)++] = (Item){q, 0, 0, 4, 0, 0, 0};
 }
 static u32 scan_block(u32 lo, u32 hi, Item *it, u32 *lines_out) {
   u32 L = g.srclen, n = 0, lines = 0;
@@ -7363,9 +7557,11 @@ int rigc_main(long *sp) {
   if (nker) {
     g.kfns = ra(&w0.meta, sizeof(FnRec) * (u64)nker, 8);
     g.kmeta = ra(&w0.meta, 8ull * nker, 8);
+    if (g.contracts_on) gc_scan();
     w0.kernel = 1;
     for (u32 i = 0; i < g.nitems; i++)
-      if (g.items[i].kind == 3) { parse_item(g.items[i].s, g.items[i].e); emit_spirv_fn(NONE); }
+      if (g.items[i].kind == 3) { w0.gcr = g.items[i].gcr; parse_item(g.items[i].s, g.items[i].e); emit_spirv_fn(NONE); }
+    w0.gcr = 0;
     w0.kernel = 2;
     for (u32 k = 0; k < ngfn; k++) { Item *it = &g.items[gfns[k].item]; parse_item(it->s, it->e); emit_spirv_fn(k); }
     w0.kernel = 0;

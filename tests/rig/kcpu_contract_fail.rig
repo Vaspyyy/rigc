@@ -1,0 +1,26 @@
+import "std/kcpu.rig"
+
+kernel fn kreq(%out: ptr, %n: i64) -> void
+  require {
+    %pn: bool = gt.i64 %n, 0:i64
+    check %pn
+  }
+{
+entry:
+  %g: i64 = global_id 0:i64
+  %o: i64 = mul.i64 %g, 8:i64
+  %p: ptr = ptradd.ptr %out, %o
+  store.i64 %p, %n
+  ret
+}
+
+fn main() -> i64 {
+entry:
+  %buf: ptr = alloca 512:i64
+  %pc: ptr = alloca 128:i64
+  store.ptr %pc, %buf
+  %pn: ptr = ptradd.ptr %pc, 8:i64
+  store.i64 %pn, -1:i64
+  %r: i64 = cpu_dispatch kreq, %pc, 1:i64, 1:i64, 1:i64
+  ret 7:i64
+}

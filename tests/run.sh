@@ -230,6 +230,17 @@ for t in contract_req_fail:require:safe_div contract_ens_fail:ensure:bad_abs; do
     [ "$c" = 134 ] && [ "$e" = "{\"contract\":\"$kind\",\"fn\":\"$fn\",\"check\":0}" ] && ok "contract:$n:regs$regs" || bad "contract:$n:regs$regs" "exit $c $e"
   done
 done
+run check_body 23
+for t in check_body_fail:check:f:1 kcpu_contract_fail:require:kreq:0; do
+  n=${t%%:*}; rest=${t#*:}; kind=${rest%%:*}; rest=${rest#*:}; fn=${rest%%:*}; k=${rest#*:}
+  for regs in 99 0 2; do
+    $R "tests/rig/$n.rig" -o "$T/$n" --regs $regs 2>/dev/null
+    e=$("$T/$n" 2>&1 >/dev/null); c=$?
+    [ "$c" = 134 ] && [ "$e" = "{\"contract\":\"$kind\",\"fn\":\"$fn\",\"check\":$k}" ] && ok "contract:$n:regs$regs" || bad "contract:$n:regs$regs" "exit $c $e"
+  done
+done
+$R tests/rig/check_body_fail.rig -o "$T/nocheck" --no-contracts && "$T/nocheck"; c=$?
+[ "$c" = 254 ] && ok contract:no_contracts_check || bad contract:no_contracts_check "exit $c"
 $R tests/rig/contract_ens_fail.rig -o "$T/nocontracts" --no-contracts && "$T/nocontracts"; c=$?
 [ "$c" = 251 ] && ok contract:no_contracts || bad contract:no_contracts "exit $c"
 map=$($R tests/rig/contracts.rig --map)
@@ -240,7 +251,7 @@ err effect_violation_pure effect_violation
 err unknown_effect
 
 GPU_E2E="e2e_texture_heap e2e_calls e2e_vram stencil e2e_fpops e2e_math e2e_cfg e2e_i32 e2e_trans e2e_vec4 e2e_vec4ops e2e_i32x4 e2e_uns e2e_atomics e2e_atomicf e2e_shared e2e_tex e2e_kcpu e2e_async e2e_export e2e_cfg2"
-GPU_VAL="dup_types tex_ops e2e_pcache e2e_signal e2e_listcost"
+GPU_VAL="dup_types tex_ops e2e_pcache e2e_signal e2e_listcost e2e_contract"
 export RIGVK_PIPELINE_CACHE="$T/pcache_suite"
 for k in kernels e2e $GPU_E2E $GPU_VAL; do
   if $R "tests/gpu/$k.rig" -o "$T/gpu_$k" --spirv "$T/$k.spv" 2>"$T/$k.err" && [ "$(head -c 4 "$T/$k.spv" | od -An -tx1 | tr -d ' ')" = "03022307" ]; then ok "spirv:$k:magic"
@@ -270,6 +281,18 @@ if [ -f /usr/include/vulkan/vulkan.h ] && make -s build/rigvk >/dev/null 2>&1 &&
   lim=2000; vulkaninfo --summary 2>/dev/null | grep -q 'deviceName.*RTX 3070' || lim=999999999
   if [ "$c" = 0 ] && echo "$lc" | grep -q '"records":401,.*"time_matches_steps":1' && [ -n "$m" ] && [ "$m" -lt "$lim" ]; then ok "gpu:listcost:mean_ns=$m"
   else bad gpu:listcost "exit $c $lc"; fi
+  gco=$(timeout 60 "$T/gpu_e2e_contract" 2>"$T/contract.err"); c=$?
+  nl=$(grep -c '^{"gpu_contract":' "$T/contract.err")
+  if [ "$c" = 0 ] && [ -z "$gco" ] && [ "$nl" = 24 ] && [ "$(grep -v '^{"gpu_contract":' "$T/contract.err")" = '{"err":"rigvk_invalid_step"}' ] &&
+     grep -q '^{"gpu_contract":"require","fn":"lim","check":0,"gid":\[[0-9]*,0,0\],"a":[0-9]*,"b":1000,"failures":108}$' "$T/contract.err" &&
+     grep -q '^{"gpu_contract":"ensure","fn":"lim","check":0,"gid":\[[0-9]*,0,0\],"a":-[0-9]*,"b":0,"failures":173}$' "$T/contract.err" &&
+     grep -q '^{"gpu_contract":"check","fn":"kfail","check":0,"gid":\[[0-9]*,0,0\],"a":"[0-9]*","b":"500","failures":173}$' "$T/contract.err" &&
+     grep -q '^{"gpu_contract":"check","fn":"kfail","check":1,"gid":\[13,0,0\],"a":1003,"b":1003,"failures":173}$' "$T/contract.err"; then ok gpu:contract
+  else bad gpu:contract "exit $c lines $nl $(head -c 300 "$T/contract.err")"; fi
+  e=$("$T/gpu_e2e_contract" c 2>&1 >/dev/null); c=$?
+  [ "$c" = 134 ] && [ "$e" = '{"contract":"check","fn":"kfail","check":0}' ] && ok gpu:contract:cpu_dispatch || bad gpu:contract:cpu_dispatch "exit $c $e"
+  $R tests/gpu/e2e_contract.rig -o "$T/gpu_e2e_contract_nc" --no-contracts && e=$(timeout 60 "$T/gpu_e2e_contract_nc" n 2>&1); c=$?
+  [ "$c" = 0 ] && [ -z "$e" ] && ok gpu:contract:no_contracts || bad gpu:contract:no_contracts "exit $c $e"
   if cc tools/rigvk.c tests/gpu/texture_oom.c -Wl,--wrap=vkCreateImageView -lvulkan -o "$T/rigvk_texture_oom" &&
      $R tests/gpu/texture_oom.rig -o "$T/texture_oom" && timeout 15 "$T/texture_oom" "$T/rigvk_texture_oom"; then ok gpu:texture_oom
   else bad gpu:texture_oom failed; fi

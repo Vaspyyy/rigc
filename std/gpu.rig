@@ -37,6 +37,12 @@ const GPU_CMD_TIMELINE: i64 = 9:i64
 const GPU_SIGNAL: i64 = 792:i64
 const GPU_TL_FD: i64 = 800:i64
 const GPU_TL_MODE: i64 = 808:i64
+const GPU_GC_COUNT: i64 = 816:i64
+const GPU_GC_ON: i64 = 824:i64
+const GPU_GC_REC: i64 = 2048:i64
+const GPU_GC_REC_BYTES: i64 = 32:i64
+const GPU_GC_KEEP: i64 = 16:i64
+const GPU_CONTRACT: i64 = -7:i64
 const GPU_PCACHE: i64 = 776:i64
 const GPU_PCACHE_BYTES: i64 = 784:i64
 const GPU_PCACHE_OFF: i64 = 0:i64
@@ -842,4 +848,36 @@ xfail(%err: i64):
   ret %code
 ok:
   ret %fd
+}
+
+fn gpu_contracts_on(%g: ptr) -> i64 {
+entry:
+  %p: ptr = ptradd.ptr %g, $GPU_GC_ON
+  %v: i64 = load.i64 %p
+  ret %v
+}
+
+fn gpu_contract_count(%g: ptr) -> i64 {
+entry:
+  %p: ptr = ptradd.ptr %g, $GPU_GC_COUNT
+  %v: i64 = load.i64 %p
+  ret %v
+}
+
+fn gpu_contract_rec(%g: ptr, %i: i64) -> ptr {
+entry:
+  %n: i64 = call gpu_contract_count(%g)
+  %lo: bool = ge.i64 %i, 0:i64
+  %inn: bool = lt.i64 %i, %n
+  %ink: bool = lt.i64 %i, $GPU_GC_KEEP
+  %a: bool = and.bool %lo, %inn
+  %ok: bool = and.bool %a, %ink
+  br %ok, yes, no
+yes:
+  %o: i64 = mul.i64 %i, $GPU_GC_REC_BYTES
+  %b: ptr = ptradd.ptr %g, $GPU_GC_REC
+  %r: ptr = ptradd.ptr %b, %o
+  ret %r
+no:
+  ret 0:ptr
 }

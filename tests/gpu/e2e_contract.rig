@@ -1,0 +1,270 @@
+import "std/gpu.rig"
+import "std/kcpu.rig"
+
+fn lim(%x: i64) -> i64
+  require {
+    %ok: bool = lt.i64 %x, 1000:i64
+    check %ok
+  }
+  ensure(%r) {
+    %pos: bool = ge.i64 %r, 0:i64
+    check %pos
+  }
+{
+entry:
+  %d: i64 = sub.i64 999:i64, %x
+  ret %d
+}
+
+kernel fn kpass(%out: ptr, %n: i64) -> void
+  require {
+    %pn: bool = gt.i64 %n, 0:i64
+    check %pn
+  }
+{
+entry:
+  %g: i64 = global_id 0:i64
+  %v: i64 = call lim(%g)
+  %o: i64 = mul.i64 %g, 8:i64
+  %p: ptr = ptradd.ptr %out, %o
+  store.i64 %p, %v
+  ret
+}
+
+kernel fn kfail(%out: ptr, %base: i64) -> void {
+entry:
+  %gx: i64 = global_id 0:i64
+  %g: i64 = add.i64 %gx, %base
+  %v: i64 = call lim(%g)
+  %f: f32 = sitofp.f32 %g
+  %okf: bool = lt.f32 %f, 500.0:f32
+  check %okf
+  %gi: i32 = trunc.i32 %g
+  %oki: bool = ne.i32 %gi, 1003:i32
+  check %oki
+  %o: i64 = mul.i64 %gx, 8:i64
+  %p: ptr = ptradd.ptr %out, %o
+  store.i64 %p, %v
+  ret
+}
+
+kernel fn ktab(%out: ptr, %base: i64) -> void {
+entry:
+  %gx: i64 = global_id 0:i64
+  %g: i64 = add.i64 %gx, %base
+  %v: i64 = call	lim(%g)
+  %o: i64 = mul.i64 %gx, 8:i64
+  %p: ptr = ptradd.ptr %out, %o
+  store.i64 %p, %v
+  ret
+}
+
+fn rec_ok(%r: ptr, %base: i64) -> bool {
+entry:
+  %gxp: ptr = ptradd.ptr %r, 4:i64
+  %gx: i64 = load32.i64 %gxp
+  %g: i64 = add.i64 %gx, %base
+  %ap: ptr = ptradd.ptr %r, 16:i64
+  %a: i64 = load.i64 %ap
+  %bp: ptr = ptradd.ptr %r, 24:i64
+  %b: i64 = load.i64 %bp
+  %r1a: bool = eq.i64 %a, %g
+  %r1b: bool = eq.i64 %b, 1000:i64
+  %r1: bool = and.bool %r1a, %r1b
+  %neg: i64 = sub.i64 999:i64, %g
+  %r2a: bool = eq.i64 %a, %neg
+  %r2b: bool = eq.i64 %b, 0:i64
+  %r2: bool = and.bool %r2a, %r2b
+  %f: f32 = sitofp.f32 %g
+  %fb32: i32 = bitcast.i32 %f
+  %fb: i64 = zext.i64 %fb32
+  %r3a: bool = eq.i64 %a, %fb
+  %r3b: bool = eq.i64 %b, 1140457472:i64
+  %r3: bool = and.bool %r3a, %r3b
+  %r4a: bool = eq.i64 %a, 1003:i64
+  %r4b: bool = eq.i64 %b, 1003:i64
+  %r4c: bool = eq.i64 %g, 1003:i64
+  %r4ab: bool = and.bool %r4a, %r4b
+  %r4: bool = and.bool %r4ab, %r4c
+  %x12: bool = or.bool %r1, %r2
+  %x34: bool = or.bool %r3, %r4
+  %any: bool = or.bool %x12, %x34
+  ret %any
+}
+
+fn recs_ok(%g: ptr, %base: i64) -> bool {
+entry:
+  br l(0:i64)
+l(%i: i64):
+  %r: ptr = call gpu_contract_rec(%g, %i)
+  %end: bool = eq.ptr %r, 0:ptr
+  br %end, yes, c(%i, %r)
+c(%ci: i64, %cr: ptr):
+  %ok: bool = call rec_ok(%cr, %base)
+  %i2: i64 = add.i64 %ci, 1:i64
+  br %ok, l(%i2), no
+yes:
+  ret 1:bool
+no:
+  ret 0:bool
+}
+
+fn kfail_on(%g: ptr, %pc: ptr, %dh: ptr, %base: i64, %groups: i64) -> i64 {
+entry:
+  store.ptr %pc, %dh
+  %p1: ptr = ptradd.ptr %pc, 8:i64
+  store.i64 %p1, %base
+  %name: ptr = str "kfail\0"
+  %st: i64 = call gpu_dispatch(%g, %name, %groups, 1:i64, 1:i64)
+  ret %st
+}
+
+fn main(%argc: i64, %argv: ptr, %envp: ptr) -> i64 {
+entry:
+  %cpu: ptr = alloca 65536:i64
+  %cpc: ptr = alloca 128:i64
+  %mode: bool = gt.i64 %argc, 1:i64
+  br %mode, other, gpu
+other:
+  %a1p: ptr = ptradd.ptr %argv, 8:i64
+  %a1: ptr = load.ptr %a1p
+  %c0: i64 = load8.i64 %a1
+  %iscpu: bool = eq.i64 %c0, 99:i64
+  br %iscpu, cpufail, gpu
+cpufail:
+  store.ptr %cpc, %cpu
+  %cb: ptr = ptradd.ptr %cpc, 8:i64
+  store.i64 %cb, 990:i64
+  %rf: i64 = cpu_dispatch kfail, %cpc, 1:i64, 1:i64, 1:i64
+  ret 50:i64
+gpu:
+  %nc: bool = and.bool %mode, 1:bool
+  %helper: ptr = str "build/rigvk\0"
+  %g: ptr = call gpu_open(%helper, 1048576:i64, 0:i64)
+  %null: bool = eq.ptr %g, 0:ptr
+  br %null, e10, opened
+opened:
+  %on: i64 = call gpu_contracts_on(%g)
+  %onok: bool = eq.i64 %on, 1:i64
+  br %onok, go, e11
+go:
+  %mod: ptr = spirv_module
+  %lr: i64 = call gpu_load(%g, %mod)
+  %heap: ptr = call gpu_heap(%g)
+  %pc: ptr = call gpu_pc(%g)
+  %dh: ptr = call gpu_addr(%g, %heap)
+  store.ptr %pc, %dh
+  %p1: ptr = ptradd.ptr %pc, 8:i64
+  store.i64 %p1, 5:i64
+  %np: ptr = str "kpass\0"
+  %s1: i64 = call gpu_dispatch(%g, %np, 4:i64, 1:i64, 1:i64)
+  %n1: i64 = call gpu_contract_count(%g)
+  %s1ok: bool = eq.i64 %s1, 0:i64
+  %n1ok: bool = eq.i64 %n1, 0:i64
+  %pass: bool = and.bool %s1ok, %n1ok
+  br %pass, cpupass, e12
+cpupass:
+  store.ptr %cpc, %cpu
+  %cn: ptr = ptradd.ptr %cpc, 8:i64
+  store.i64 %cn, 5:i64
+  %rc: i64 = cpu_dispatch kpass, %cpc, 4:i64, 1:i64, 1:i64
+  %same: bool = call mem_eq(%heap, %cpu, 2048:i64)
+  br %same, fail1, e13
+fail1:
+  %s2: i64 = call kfail_on(%g, %pc, %dh, 990:i64, 1:i64)
+  %n2: i64 = call gpu_contract_count(%g)
+  br %nc, ncheck(%s2, %n2), fcheck(%s2, %n2)
+ncheck(%ns: i64, %nn: i64):
+  %nsok: bool = eq.i64 %ns, 0:i64
+  %nnok: bool = eq.i64 %nn, 0:i64
+  %nok: bool = and.bool %nsok, %nnok
+  call gpu_close(%g)
+  br %nok, done, e14
+fcheck(%fs: i64, %fn: i64):
+  %fsok: bool = eq.i64 %fs, $GPU_CONTRACT
+  %fnok: bool = eq.i64 %fn, 173:i64
+  %fok: bool = and.bool %fsok, %fnok
+  br %fok, frecs, e15
+frecs:
+  %rok: bool = call recs_ok(%g, 990:i64)
+  br %rok, over, e16
+over:
+  %s3: i64 = call kfail_on(%g, %pc, %dh, 2000:i64, 8:i64)
+  %n3: i64 = call gpu_contract_count(%g)
+  %s3ok: bool = eq.i64 %s3, $GPU_CONTRACT
+  %n3ok: bool = eq.i64 %n3, 1536:i64
+  %ook: bool = and.bool %s3ok, %n3ok
+  br %ook, orecs, e17
+orecs:
+  %r3ok: bool = call recs_ok(%g, 2000:i64)
+  br %r3ok, stale, e18
+stale:
+  call gpu_begin(%g)
+  %bf: i64 = call gpu_add_fill(%g, 0:ptr, 0:i64, 64:i64)
+  %s5: i64 = call gpu_submit(%g)
+  %n5: i64 = call gpu_contract_count(%g)
+  %s5ok: bool = eq.i64 %s5, -1:i64
+  %n5ok: bool = eq.i64 %n5, 0:i64
+  %stok: bool = and.bool %s5ok, %n5ok
+  br %stok, tab, e20
+tab:
+  store.ptr %pc, %dh
+  %tb: ptr = ptradd.ptr %pc, 8:i64
+  store.i64 %tb, 990:i64
+  %tn: ptr = str "ktab\0"
+  %s6: i64 = call gpu_dispatch(%g, %tn, 1:i64, 1:i64, 1:i64)
+  %n6: i64 = call gpu_contract_count(%g)
+  %s6ok: bool = eq.i64 %s6, $GPU_CONTRACT
+  %n6ok: bool = eq.i64 %n6, 108:i64
+  %t6: bool = and.bool %s6ok, %n6ok
+  br %t6, t6recs, e21
+t6recs:
+  %r6ok: bool = call recs_ok(%g, 990:i64)
+  br %r6ok, again, e22
+again:
+  %s4: i64 = call gpu_dispatch(%g, %np, 4:i64, 1:i64, 1:i64)
+  %n4: i64 = call gpu_contract_count(%g)
+  %s4ok: bool = eq.i64 %s4, 0:i64
+  %n4ok: bool = eq.i64 %n4, 0:i64
+  %aok: bool = and.bool %s4ok, %n4ok
+  call gpu_close(%g)
+  br %aok, done, e19
+done:
+  ret 0:i64
+e10:
+  ret 10:i64
+e11:
+  call gpu_close(%g)
+  ret 11:i64
+e12:
+  call gpu_close(%g)
+  ret 12:i64
+e13:
+  call gpu_close(%g)
+  ret 13:i64
+e14:
+  ret 14:i64
+e15:
+  call gpu_close(%g)
+  ret 15:i64
+e16:
+  call gpu_close(%g)
+  ret 16:i64
+e17:
+  call gpu_close(%g)
+  ret 17:i64
+e18:
+  call gpu_close(%g)
+  ret 18:i64
+e19:
+  ret 19:i64
+e20:
+  call gpu_close(%g)
+  ret 20:i64
+e21:
+  call gpu_close(%g)
+  ret 21:i64
+e22:
+  call gpu_close(%g)
+  ret 22:i64
+}

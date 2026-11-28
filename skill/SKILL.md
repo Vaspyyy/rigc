@@ -88,6 +88,7 @@ entry:
 - `load` / `store.f32x8` (and int vectors) need 32B alignment; use `loadu` / `storeu` otherwise. No vector literals: use `splat`.
 - Limits: 6 int/ptr args, 8 float/vector args, 16 block params / edge args.
 - `icall` does not check the signature. Clause (`require` / `ensure`) value names share the fn's namespace.
+- `check %ok` is also a plain statement inside a block (asserts mid-fn). In kernels and fns they call, failed checks do not stop the GPU: rigvk records them (kernel, check index, global id, the two compare operands), prints up to 8 `{"gpu_contract":...}` lines on stderr and the submit returns -7 (`$GPU_CONTRACT`); `gpu_contract_count(g)` / `gpu_contract_rec(g, i)` read them. Checks cost a compare and a branch when they pass; `--no-contracts` removes them.
 - Returning from `main` exits the process and kills every thread.
 
 ## When rig lacks something

@@ -26,6 +26,7 @@ enum {
   C_DEV_BASE = 64, C_HEAP_OFF = 72, C_READY = 80, C_MODE = 88, C_FORCE_COPY = 96, C_PC = 128, C_NAME = 256, PC_BYTES = 128
 };
 enum { CMD_DISPATCH = 1, CMD_QUIT = 2, CMD_SUBMIT, CMD_PREPARE, CMD_TEX_CREATE, CMD_TEX_DESTROY, CMD_TEX_EXPORT, CMD_TEX_INFO };
+enum { C_GC_COUNT = 816, C_GC_ON = 824, C_GC_REC = 2048, GC_MAX = 256, GC_REC = 32, GC_COPY = 16, GC_PRINT = 8, PC_RING = 128 };
 enum { CMD_TIMELINE = 9, C_SIGNAL = 792, C_TL_FD = 800, C_TL_MODE = 808, TL_SYNC_FILE = 1, TL_CPU = 2 };
 enum { C_PCACHE = 776, C_PCACHE_BYTES = 784, PC_OFF = 0, PC_LOADED = 1, PC_EMPTY = 2, PC_REJECTED = 3, PC_MAX_FILE = 256 << 20 };
 enum { C_EXPORTS = 720, C_EXPORT_SKIP = 728, C_EXPORT_MODS = 1024, C_EXPORT_INFO = 1600, MAX_EXPORT_MODS = 64 };
@@ -65,6 +66,11 @@ static Pipe *pipes;
 static size_t capacity;
 static size_t npipes;
 
+static VkBuffer gcbuf;
+static VkDeviceMemory gcmem;
+static uint8_t *gcmap;
+static uint64_t gc_addr;
+static int gc_ok;
 static int trace_time;
 static uint64_t now_us(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000 + (uint64_t)t.tv_nsec / 1000; }
 static void trace(const char *what, const char *name, uint64_t t0) { if (trace_time) fprintf(stderr, "{\"rigvk_time\":\"%s\",\"name\":\"%s\",\"us\":%llu}\n", what, name, (unsigned long long)(now_us() - t0)); }
@@ -564,7 +570,25 @@ static void init_vulkan(void) {
     init_textures();
     *ctl(C_TEXTURES) = 1;
   }
-  VkPushConstantRange pcr = {.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT, .offset = 0, .size = PC_BYTES};
+  if (props.limits.maxPushConstantsSize >= PC_BYTES + 8) {
+    VkBufferCreateInfo gci = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = 64 + (GC_MAX + 1) * GC_REC,
+                              .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT};
+    VK(vkCreateBuffer(dev, &gci, NULL, &gcbuf));
+    VkMemoryRequirements greq;
+    vkGetBufferMemoryRequirements(dev, gcbuf, &greq);
+    uint32_t gmt = find_mem(greq.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    if (gmt != UINT32_MAX) {
+      VkMemoryAllocateInfo gai = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .pNext = &flags, .allocationSize = greq.size, .memoryTypeIndex = gmt};
+      VK(vkAllocateMemory(dev, &gai, NULL, &gcmem));
+      VK(vkBindBufferMemory(dev, gcbuf, gcmem, 0));
+      VK(vkMapMemory(dev, gcmem, 0, VK_WHOLE_SIZE, 0, (void **)&gcmap));
+      VkBufferDeviceAddressInfo gba = {.sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO, .buffer = gcbuf};
+      gc_addr = vkGetBufferDeviceAddress(dev, &gba);
+      gc_ok = 1;
+    }
+  }
+  *ctl(C_GC_ON) = (uint64_t)gc_ok;
+  VkPushConstantRange pcr = {.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT, .offset = 0, .size = PC_BYTES + (gc_ok ? 8 : 0)};
   VkPipelineLayoutCreateInfo plci = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = texture_support, .pSetLayouts = &set_layout, .pushConstantRangeCount = 1, .pPushConstantRanges = &pcr};
   VK(vkCreatePipelineLayout(dev, &plci, 0, &layout));
   VkCommandPoolCreateInfo cpci = {.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, .queueFamilyIndex = qf};
@@ -943,7 +967,92 @@ static int texture_step(const Step *s) {
   }
 }
 
+static const char *gc_find(uint32_t id, uint32_t *kind, uint32_t *k, char *ta, char *tb, const char **fn, uint32_t *fnlen) {
+  uint64_t off = *ctl(C_SPV_OFF), nwords = *ctl(off) / 4;
+  const uint32_t *w = (const uint32_t *)(shm + off + 8);
+  for (uint64_t i = 5; i < nwords;) {
+    uint32_t wc = w[i] >> 16, op = w[i] & 0xffff;
+    if (!wc || i + wc > nwords) return NULL;
+    if (op == 7 && wc > 2) {
+      const char *str = (const char *)&w[i + 2];
+      size_t len = strnlen(str, (wc - 2) * 4);
+      unsigned id2, kind2, k2, n = 0;
+      char a2[8], b2[8];
+      if (len < (wc - 2) * 4 && sscanf(str, "rigc_contract %u %u %u %7s %7s %n", &id2, &kind2, &k2, a2, b2, (int *)&n) == 5 && n && id2 == id) {
+        *kind = kind2; *k = k2; memcpy(ta, a2, 8); memcpy(tb, b2, 8); *fn = str + n; *fnlen = (uint32_t)(len - n);
+        return str;
+      }
+    }
+    i += wc;
+  }
+  return NULL;
+}
+
+static void gc_value(char *out, size_t cap, const char *t, uint64_t bits) {
+  if (!strcmp(t, "i64")) snprintf(out, cap, "%lld", (long long)bits);
+  else if (!strcmp(t, "i32")) snprintf(out, cap, "%d", (int)(uint32_t)bits);
+  else if (!strcmp(t, "bool")) snprintf(out, cap, "%u", (unsigned)(bits & 1));
+  else if (!strcmp(t, "f32")) { float f; uint32_t u = (uint32_t)bits; memcpy(&f, &u, 4); snprintf(out, cap, "\"%.9g\"", f); }
+  else if (!strcmp(t, "f64")) { double d; memcpy(&d, &bits, 8); snprintf(out, cap, "\"%.17g\"", d); }
+  else if (!strcmp(t, "ptr")) snprintf(out, cap, "\"0x%llx\"", (unsigned long long)bits);
+  else snprintf(out, cap, "null");
+}
+
+static int gc_need(void) {
+  uint64_t off = *ctl(C_SPV_OFF), nbytes = *ctl(off), nwords = nbytes / 4;
+  if (off != 4096 || nbytes > 1048576-8) return 0;
+  const uint32_t *w = (const uint32_t *)(shm + off + 8);
+  for (uint64_t i = 5; i < nwords;) {
+    uint32_t wc = w[i] >> 16, op = w[i] & 0xffff;
+    if (!wc || i + wc > nwords) return 0;
+    if (op == 72 && wc == 5 && w[i + 3] == 35 && w[i + 4] >= PC_BYTES) return 1;
+    i += wc;
+  }
+  return 0;
+}
+static int gc_refuse(void) {
+  if (gc_ok || !gc_need()) return 0;
+  fprintf(stderr, "{\"err\":\"rigvk_contracts_unsupported\",\"need\":\"maxPushConstantsSize >= 136\"}\n");
+  return 1;
+}
+
+static int gc_report(void) {
+  if (!gc_ok) return 0;
+  uint32_t count;
+  memcpy(&count, gcmap, 4);
+  *ctl(C_GC_COUNT) = count;
+  if (!count) return 0;
+  uint32_t n = count < GC_MAX ? count : GC_MAX;
+  memcpy(shm + C_GC_REC, gcmap + 64, (size_t)(n < GC_COPY ? n : GC_COPY) * GC_REC);
+  static const char *kinds[] = {"require", "ensure", "check"};
+  uint32_t pick[GC_PRINT], np = 0;
+  uint8_t used[GC_MAX] = {0};
+  for (int pass = 0; pass < 2; pass++)
+    for (uint32_t i = 0; i < n && np < GC_PRINT; i++) {
+      uint32_t id;
+      memcpy(&id, gcmap + 64 + (size_t)i * GC_REC, 4);
+      int dup = 0;
+      for (uint32_t j = 0; j < np && !pass; j++) { uint32_t id2; memcpy(&id2, gcmap + 64 + (size_t)pick[j] * GC_REC, 4); dup |= id2 == id; }
+      if (!used[i] && !dup) { used[i] = 1; pick[np++] = i; }
+    }
+  for (uint32_t q = 0; q < np; q++) {
+    const uint8_t *r = gcmap + 64 + (size_t)pick[q] * GC_REC;
+    uint32_t id, gx, gy, gz, kind = 0, k = 0, fnlen = 0;
+    uint64_t a, b;
+    memcpy(&id, r, 4); memcpy(&gx, r + 4, 4); memcpy(&gy, r + 8, 4); memcpy(&gz, r + 12, 4); memcpy(&a, r + 16, 8); memcpy(&b, r + 24, 8);
+    char ta[8] = "-", tb[8] = "-", va[48], vb[48];
+    const char *fn = "?";
+    if (!gc_find(id, &kind, &k, ta, tb, &fn, &fnlen)) { fn = "?"; fnlen = 1; }
+    gc_value(va, sizeof va, ta, a);
+    gc_value(vb, sizeof vb, tb, b);
+    fprintf(stderr, "{\"gpu_contract\":\"%s\",\"fn\":\"%.*s\",\"check\":%u,\"gid\":[%u,%u,%u],\"a\":%s,\"b\":%s,\"failures\":%u}\n",
+            kinds[kind < 3 ? kind : 2], (int)fnlen, fn, k, gx, gy, gz, va, vb, count);
+  }
+  return -7;
+}
+
 static int submit(Step *steps, uint64_t count) {
+  *ctl(C_GC_COUNT) = 0;
   if (count > MAX_STEPS) return invalid();
   uint64_t skip = *ctl(C_EXPORT_SKIP);
   VK(vkResetCommandBuffer(cmd, 0));
@@ -959,6 +1068,7 @@ static int submit(Step *steps, uint64_t count) {
     foreign_barriers(1, skip);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &descriptors, 0, NULL);
   }
+  if (gc_ok) vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_COMPUTE_BIT, PC_RING, 8, &gc_addr);
   uint64_t hash = 0;
   VkPipeline bound = VK_NULL_HANDLE;
   const VkPipelineStageFlags list_stages = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT;
@@ -973,7 +1083,7 @@ static int submit(Step *steps, uint64_t count) {
     if (s->kind == 1) {
       const uint32_t *max = props.limits.maxComputeWorkGroupCount;
       if (!memchr(s->name, 0, sizeof s->name) || s->a > max[0] || s->b > max[1] || s->c > max[2]) return invalid();
-      if (!hash) hash = module_hash();
+      if (!hash) { hash = module_hash(); if (gc_refuse()) return invalid(); }
       VkPipeline p = get_pipeline(s->name, hash);
       if (p != bound) { vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p); bound = p; }
       vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, PC_BYTES, s->pc);
@@ -1001,6 +1111,7 @@ static int submit(Step *steps, uint64_t count) {
   VK(vkEndCommandBuffer(cmd));
   VkSubmitInfo si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cmd,
                      .signalSemaphoreCount = pending_point && tl_mode == TL_SYNC_FILE && !copy_mode, .pSignalSemaphores = &tl_sem};
+  if (gc_ok) memset(gcmap, 0, 64);
   VK(vkResetFences(dev, 1, &fence));
   VK(vkQueueSubmit(queue, 1, &si, fence));
   tl_attach();
@@ -1018,7 +1129,7 @@ static int submit(Step *steps, uint64_t count) {
     if (descriptors && export_moves(i, skip)) textures[i].foreign = 1;
   }
   if (copy_mode) memcpy(shm + heap_off, devmap, heap_size);
-  return 0;
+  return gc_report();
 }
 
 int main(void) {
@@ -1056,7 +1167,8 @@ int main(void) {
       memcpy(step.pc, shm+C_PC, PC_BYTES);
       *ctl(C_STATUS) = submit(&step, 1);
     } else if (c == CMD_PREPARE) {
-      if (shm[C_NAME]) { get_pipeline((char *)shm+C_NAME, module_hash()); *ctl(C_STATUS) = 0; }
+      if (gc_refuse()) *ctl(C_STATUS) = invalid();
+      else if (shm[C_NAME]) { get_pipeline((char *)shm+C_NAME, module_hash()); *ctl(C_STATUS) = 0; }
       else *ctl(C_STATUS) = prepare_all();
     } else if (c == CMD_TEX_CREATE || c == CMD_TEX_DESTROY || c == CMD_TEX_EXPORT) *ctl(C_STATUS) = texture_request(c == CMD_TEX_EXPORT ? 2 : c == CMD_TEX_CREATE);
     else if (c == CMD_TEX_INFO) *ctl(C_STATUS) = texture_info();

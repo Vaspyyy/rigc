@@ -1,0 +1,63 @@
+import "std/kcpu.rig"
+
+fn clampsum(%n: i64) -> i64 @inline {
+entry:
+  %ok: bool = ge.i64 %n, 0:i64
+  check %ok
+  %m: i64 = mul.i64 %n, 2:i64
+  ret %m
+}
+
+fn sum(%n: i64) -> i64 {
+entry:
+  br check(0:i64, 0:i64)
+check(%i: i64, %acc: i64):
+  %inr: bool = le.i64 %i, %n
+  check %inr
+  %acc2: i64 = add.i64 %acc, %i
+  %lim: bool = lt.i64 %acc2, 1000:i64
+  check %lim
+  %i2: i64 = add.i64 %i, 1:i64
+  %more: bool = lt.i64 %i2, %n
+  br %more, check(%i2, %acc2), done(%acc2)
+done(%r: i64):
+  %two: i64 = call clampsum(%r)
+  ret %two
+}
+
+kernel fn kfill(%out: ptr, %n: i64) -> void
+  require {
+    %pn: bool = gt.i64 %n, 0:i64
+    check %pn
+  }
+  ensure {
+    %pn2: bool = lt.i64 %n, 100:i64
+    check %pn2
+  }
+{
+entry:
+  %g: i64 = global_id 0:i64
+  %inr: bool = lt.i64 %g, 64:i64
+  check %inr
+  %v: i64 = mul.i64 %g, %n
+  %o: i64 = mul.i64 %g, 8:i64
+  %p: ptr = ptradd.ptr %out, %o
+  store.i64 %p, %v
+  ret
+}
+
+fn main() -> i64 {
+entry:
+  %buf: ptr = alloca 512:i64
+  %pc: ptr = alloca 128:i64
+  store.ptr %pc, %buf
+  %pn: ptr = ptradd.ptr %pc, 8:i64
+  store.i64 %pn, 3:i64
+  %r: i64 = cpu_dispatch kfill, %pc, 1:i64, 1:i64, 1:i64
+  %p63: ptr = ptradd.ptr %buf, 504:i64
+  %v63: i64 = load.i64 %p63
+  %s: i64 = call sum(10:i64)
+  %t: i64 = add.i64 %s, %v63
+  %u: i64 = add.i64 %t, %r
+  ret %u
+}
