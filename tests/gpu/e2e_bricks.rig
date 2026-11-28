@@ -13,7 +13,9 @@ const OFF_ACT: i64 = 262400:i64
 const OFF_LIST: i64 = 262656:i64
 const OFF_COUNT: i64 = 262912:i64
 const OFF_ARGS: i64 = 262976:i64
-const AREA: i64 = 263168:i64
+const OFF_TAB: i64 = 263168:i64
+const OFF_POOL: i64 = 263424:i64
+const AREA: i64 = 394496:i64
 const ZERO_FROM: i64 = 262144:i64
 const ZERO_BYTES: i64 = 1024:i64
 
@@ -340,6 +342,249 @@ done:
   ret
 }
 
+kernel fn table(%base: ptr) -> void
+  workgroup [64, 1, 1]
+{
+entry:
+  %k: i32 = global_id.i32 0:i64
+  %cp: ptr = ptradd.ptr %base, $OFF_COUNT
+  %n: i32 = load.i32 %cp
+  %in: bool = lt.i32 %k, %n
+  br %in, set, done
+set:
+  %b: i32 = call brick_xyz(%base, %k)
+  %b64: i64 = zext.i64 %b
+  %to: i64 = mul.i64 %b64, 4:i64
+  %tb: ptr = ptradd.ptr %base, $OFF_TAB
+  %tp: ptr = ptradd.ptr %tb, %to
+  store.i32 %tp, %k
+  br done
+done:
+  ret
+}
+
+fn pool_ptr(%base: ptr, %slot: i32, %cell: i32) -> ptr {
+entry:
+  %s9: i32 = shl.i32 %slot, 9:i32
+  %i: i32 = add.i32 %s9, %cell
+  %i64: i64 = zext.i64 %i
+  %o: i64 = mul.i64 %i64, 4:i64
+  %pb: ptr = ptradd.ptr %base, $OFF_POOL
+  %p: ptr = ptradd.ptr %pb, %o
+  ret %p
+}
+
+kernel fn gather(%base: ptr) -> void
+  workgroup [8, 8, 8]
+{
+entry:
+  %k: i32 = group_id.i32 0:i64
+  %b: i32 = call brick_xyz(%base, %k)
+  %bx: i32 = and.i32 %b, 3:i32
+  %b4: i32 = shr.i32 %b, 2:i32
+  %by: i32 = and.i32 %b4, 3:i32
+  %bz: i32 = shr.i32 %b, 4:i32
+  %lx: i32 = local_id.i32 0:i64
+  %ly: i32 = local_id.i32 1:i64
+  %lz: i32 = local_id.i32 2:i64
+  %x8: i32 = mul.i32 %bx, 8:i32
+  %y8: i32 = mul.i32 %by, 8:i32
+  %z8: i32 = mul.i32 %bz, 8:i32
+  %x: i32 = add.i32 %x8, %lx
+  %y: i32 = add.i32 %y8, %ly
+  %z: i32 = add.i32 %z8, %lz
+  %o: i64 = call cell_off(%x, %y, %z)
+  %src: ptr = ptradd.ptr %base, $OFF_A
+  %sp: ptr = ptradd.ptr %src, %o
+  %v: f32 = load.f32 %sp
+  %ly8: i32 = shl.i32 %ly, 3:i32
+  %lz64: i32 = shl.i32 %lz, 6:i32
+  %l1: i32 = add.i32 %lx, %ly8
+  %lin: i32 = add.i32 %l1, %lz64
+  %dp: ptr = call pool_ptr(%base, %k, %lin)
+  store.f32 %dp, %v
+  ret
+}
+
+fn bnd(%base: ptr, %x: i32, %y: i32, %z: i32) -> f32 {
+entry:
+  %cx: i32 = and.i32 %x, -2:i32
+  %cy: i32 = and.i32 %y, -2:i32
+  %cz: i32 = and.i32 %z, -2:i32
+  %a: ptr = ptradd.ptr %base, $OFF_A
+  %v: f32 = call ld(%a, %cx, %cy, %cz)
+  %h: f32 = mul.f32 %v, 0.5:f32
+  ret %h
+}
+
+fn tile_val(%base: ptr, %x: i32, %y: i32, %z: i32) -> f32 {
+entry:
+  %ux: bool = ugt.i32 %x, 31:i32
+  %uy: bool = ugt.i32 %y, 31:i32
+  %uz: bool = ugt.i32 %z, 31:i32
+  %o1: bool = or.bool %ux, %uy
+  %out: bool = or.bool %o1, %uz
+  br %out, edge, inside
+inside:
+  %nx: i32 = shr.i32 %x, 3:i32
+  %ny: i32 = shr.i32 %y, 3:i32
+  %nz: i32 = shr.i32 %z, 3:i32
+  %nz4: i32 = shl.i32 %nz, 4:i32
+  %ny4: i32 = shl.i32 %ny, 2:i32
+  %n1: i32 = add.i32 %nz4, %ny4
+  %nb: i32 = add.i32 %n1, %nx
+  %nb64: i64 = zext.i64 %nb
+  %to: i64 = mul.i64 %nb64, 4:i64
+  %tb: ptr = ptradd.ptr %base, $OFF_TAB
+  %tp: ptr = ptradd.ptr %tb, %to
+  %slot: i32 = load.i32 %tp
+  %none: bool = lt.i32 %slot, 0:i32
+  br %none, edge, pooled(%slot)
+pooled(%s: i32):
+  %cx: i32 = and.i32 %x, 7:i32
+  %cy: i32 = and.i32 %y, 7:i32
+  %cz: i32 = and.i32 %z, 7:i32
+  %cy8: i32 = shl.i32 %cy, 3:i32
+  %cz64: i32 = shl.i32 %cz, 6:i32
+  %c1: i32 = add.i32 %cx, %cy8
+  %c: i32 = add.i32 %c1, %cz64
+  %pp: ptr = call pool_ptr(%base, %s, %c)
+  %pv: f32 = load.f32 %pp
+  br res(%pv)
+edge:
+  %bv: f32 = call bnd(%base, %x, %y, %z)
+  br res(%bv)
+res(%r: f32):
+  ret %r
+}
+
+kernel fn rb(%base: ptr, %color: i32) -> void
+  workgroup [8, 8, 8]
+  shared [4000]
+{
+entry:
+  %k: i32 = group_id.i32 0:i64
+  %b: i32 = call brick_xyz(%base, %k)
+  %bx: i32 = and.i32 %b, 3:i32
+  %b4: i32 = shr.i32 %b, 2:i32
+  %by: i32 = and.i32 %b4, 3:i32
+  %bz: i32 = shr.i32 %b, 4:i32
+  %x8: i32 = mul.i32 %bx, 8:i32
+  %y8: i32 = mul.i32 %by, 8:i32
+  %z8: i32 = mul.i32 %bz, 8:i32
+  %ox: i32 = sub.i32 %x8, 1:i32
+  %oy: i32 = sub.i32 %y8, 1:i32
+  %oz: i32 = sub.i32 %z8, 1:i32
+  %lx: i32 = local_id.i32 0:i64
+  %ly: i32 = local_id.i32 1:i64
+  %lz: i32 = local_id.i32 2:i64
+  %ly8: i32 = shl.i32 %ly, 3:i32
+  %lz64: i32 = shl.i32 %lz, 6:i32
+  %l1: i32 = add.i32 %lx, %ly8
+  %lin: i32 = add.i32 %l1, %lz64
+  br fill(%lin)
+fill(%t: i32):
+  %more: bool = lt.i32 %t, 1000:i32
+  br %more, tcell(%t), loaded
+tcell(%tt: i32):
+  %tx: i32 = urem.i32 %tt, 10:i32
+  %t10: i32 = udiv.i32 %tt, 10:i32
+  %ty: i32 = urem.i32 %t10, 10:i32
+  %tz: i32 = udiv.i32 %tt, 100:i32
+  %gx: i32 = add.i32 %ox, %tx
+  %gy: i32 = add.i32 %oy, %ty
+  %gz: i32 = add.i32 %oz, %tz
+  %p1: i32 = add.i32 %gx, %gy
+  %p2: i32 = add.i32 %p1, %gz
+  %par: i32 = and.i32 %p2, 1:i32
+  %need: bool = ne.i32 %par, %color
+  br %need, fetch, put(0.0:f32)
+fetch:
+  %fv: f32 = call tile_val(%base, %gx, %gy, %gz)
+  br put(%fv)
+put(%v: f32):
+  %off: i32 = mul.i32 %tt, 4:i32
+  lds_store.f32 %off, %v
+  %t2: i32 = add.i32 %tt, 512:i32
+  br fill(%t2)
+loaded:
+  barrier
+  %cx: i32 = add.i32 %x8, %lx
+  %cy: i32 = add.i32 %y8, %ly
+  %cz: i32 = add.i32 %z8, %lz
+  %q1: i32 = add.i32 %cx, %cy
+  %q2: i32 = add.i32 %q1, %cz
+  %cpar: i32 = and.i32 %q2, 1:i32
+  %mine: bool = eq.i32 %cpar, %color
+  br %mine, update, done
+update:
+  %ly10: i32 = mul.i32 %ly, 10:i32
+  %lz100: i32 = mul.i32 %lz, 100:i32
+  %c0: i32 = add.i32 %lx, %ly10
+  %c1: i32 = add.i32 %c0, %lz100
+  %c: i32 = add.i32 %c1, 111:i32
+  %c4: i32 = mul.i32 %c, 4:i32
+  %oxm: i32 = sub.i32 %c4, 4:i32
+  %oxp: i32 = add.i32 %c4, 4:i32
+  %oym: i32 = sub.i32 %c4, 40:i32
+  %oyp: i32 = add.i32 %c4, 40:i32
+  %ozm: i32 = sub.i32 %c4, 400:i32
+  %ozp: i32 = add.i32 %c4, 400:i32
+  %n1: f32 = lds_load.f32 %oxm
+  %n2: f32 = lds_load.f32 %oxp
+  %n3: f32 = lds_load.f32 %oym
+  %n4: f32 = lds_load.f32 %oyp
+  %n5: f32 = lds_load.f32 %ozm
+  %n6: f32 = lds_load.f32 %ozp
+  %s12: f32 = add.f32 %n1, %n2
+  %s34: f32 = add.f32 %n3, %n4
+  %s56: f32 = add.f32 %n5, %n6
+  %s1234: f32 = add.f32 %s12, %s34
+  %s: f32 = add.f32 %s1234, %s56
+  %u: f32 = mul.f32 %s, 0.16666667:f32
+  %dp: ptr = call pool_ptr(%base, %k, %lin)
+  store.f32 %dp, %u
+  br done
+done:
+  ret
+}
+
+fn pools_same(%g: ptr, %c: ptr) -> bool {
+entry:
+  br l(0:i64, 0:i64)
+l(%b: i64, %n: i64):
+  %more: bool = lt.i64 %b, $NBRICK
+  br %more, one(%b, %n), fin(%n)
+one(%bb: i64, %nn: i64):
+  %to: i64 = mul.i64 %bb, 4:i64
+  %gt0: ptr = ptradd.ptr %g, $OFF_TAB
+  %ct0: ptr = ptradd.ptr %c, $OFF_TAB
+  %gtp: ptr = ptradd.ptr %gt0, %to
+  %ctp: ptr = ptradd.ptr %ct0, %to
+  %gs: i32 = load.i32 %gtp
+  %cs: i32 = load.i32 %ctp
+  %gnone: bool = lt.i32 %gs, 0:i32
+  %cnone: bool = lt.i32 %cs, 0:i32
+  %differ: bool = ne.bool %gnone, %cnone
+  br %differ, no, which
+which:
+  %nn2: i64 = add.i64 %nn, 1:i64
+  br %gnone, next(%nn2), cmp
+cmp:
+  %gp: ptr = call pool_ptr(%g, %gs, 0:i32)
+  %cp: ptr = call pool_ptr(%c, %cs, 0:i32)
+  %eq: bool = call mem_eq(%gp, %cp, 2048:i64)
+  br %eq, next(%nn), no
+next(%n2: i64):
+  %b2: i64 = add.i64 %bb, 1:i64
+  br l(%b2, %n2)
+fin(%none: i64):
+  %some: bool = gt.i64 %none, 0:i64
+  ret %some
+no:
+  ret 0:bool
+}
+
 fn gpu_run(%g: ptr, %heap: ptr) -> i64 {
 entry:
   %dh: ptr = call gpu_addr(%g, %heap)
@@ -378,7 +623,28 @@ sub(%s: i64, %acc: i64):
   %a2: i64 = or.i64 %a1, %i2
   %s2: i64 = add.i64 %s, 1:i64
   %more: bool = lt.i64 %s2, 3:i64
-  br %more, sub(%s2, %a2), go(%a2)
+  br %more, sub(%s2, %a2), smooth(%a2)
+smooth(%sa: i64):
+  %tbp: ptr = ptradd.ptr %dh, $OFF_TAB
+  %ft: i64 = call gpu_add_fill(%g, %tbp, 0xffffffff:i64, 256:i64)
+  %ntb: ptr = str "table\0"
+  %dt: i64 = call gpu_add_dispatch(%g, %ntb, 1:i64, 1:i64, 1:i64)
+  %ngt: ptr = str "gather\0"
+  %dg: i64 = call gpu_add_dispatch_indirect_reuse(%g, %ngt, %ag)
+  %sb: i64 = or.i64 %sa, %ft
+  %sc: i64 = or.i64 %sb, %dt
+  %sd: i64 = or.i64 %sc, %dg
+  %nrb: ptr = str "rb\0"
+  %colp: ptr = ptradd.ptr %pc, 8:i64
+  br sweep(0:i64, %sd)
+sweep(%w: i64, %wacc: i64):
+  %col: i64 = and.i64 %w, 1:i64
+  store.i64 %colp, %col
+  %dr: i64 = call gpu_add_dispatch_indirect_reuse(%g, %nrb, %ag)
+  %wacc2: i64 = or.i64 %wacc, %dr
+  %w2: i64 = add.i64 %w, 1:i64
+  %wmore: bool = lt.i64 %w2, 4:i64
+  br %wmore, sweep(%w2, %wacc2), go(%wacc2)
 go(%all: i64):
   %bad: bool = ne.i64 %all, 0:i64
   br %bad, fail, submit
@@ -408,7 +674,21 @@ sub(%s: i64):
   %rs: i64 = cpu_dispatch settle, %pc, %gx, 1:i64, 1:i64
   %s2: i64 = add.i64 %s, 1:i64
   %more: bool = lt.i64 %s2, 3:i64
-  br %more, sub(%s2), done
+  br %more, sub(%s2), smooth
+smooth:
+  %tb: ptr = ptradd.ptr %cpu, $OFF_TAB
+  call mem_set(%tb, 255:i64, 256:i64)
+  %rt: i64 = cpu_dispatch table, %pc, 1:i64, 1:i64, 1:i64
+  %rg: i64 = cpu_dispatch gather, %pc, %gx, 1:i64, 1:i64
+  %colp: ptr = ptradd.ptr %pc, 8:i64
+  br sweep(0:i64)
+sweep(%w: i64):
+  %col: i64 = and.i64 %w, 1:i64
+  store.i64 %colp, %col
+  %rr: i64 = cpu_dispatch rb, %pc, %gx, 1:i64, 1:i64
+  %w2: i64 = add.i64 %w, 1:i64
+  %wmore: bool = lt.i64 %w2, 4:i64
+  br %wmore, sweep(%w2), done
 done:
   ret
 }
@@ -452,7 +732,10 @@ field:
   %ca: ptr = ptradd.ptr %cpu, $OFF_ACT
   %asame: bool = call mem_eq(%ga, %ca, 256:i64)
   %fok: bool = and.bool %same, %asame
-  br %fok, refuse, e13
+  br %fok, pools, e13
+pools:
+  %psame: bool = call pools_same(%heap, %cpu)
+  br %psame, refuse, e15
 refuse:
   %dh: ptr = call gpu_addr(%g, %heap)
   %ag: ptr = ptradd.ptr %dh, $OFF_ARGS
@@ -484,4 +767,7 @@ e13:
   ret 13:i64
 e14:
   ret 14:i64
+e15:
+  call gpu_close(%g)
+  ret 15:i64
 }
