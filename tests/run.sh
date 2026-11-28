@@ -305,7 +305,7 @@ if [ -d /usr/include/vk_video ]; then
   python3 tools/vkstd_gen.py > "$T/vkstd_gen.c" && cc -std=c11 -O0 -Wall -Wextra -Werror -o "$T/vkstd_gen" "$T/vkstd_gen.c" && "$T/vkstd_gen" > "$T/vkvideo.rig" && cmp -s "$T/vkvideo.rig" std/vkvideo.rig \
     && ok vkstd:regen || bad vkstd:regen "std/vkvideo.rig differs from the headers in /usr/include/vk_video"
 else echo '{"test":"vkstd:regen","skipped":"no /usr/include/vk_video"}'; fi
-GPU_E2E="e2e_texture_heap e2e_calls e2e_vram stencil e2e_fpops e2e_math e2e_cfg e2e_i32 e2e_trans e2e_vec4 e2e_vec4ops e2e_i32x4 e2e_uns e2e_atomics e2e_atomicf e2e_shared e2e_tex e2e_kcpu e2e_async e2e_export e2e_cfg2 e2e_noinline e2e_nestloop e2e_subgroup e2e_bricks"
+GPU_E2E="e2e_texture_heap e2e_calls e2e_vram stencil e2e_fpops e2e_math e2e_cfg e2e_i32 e2e_trans e2e_vec4 e2e_vec4ops e2e_i32x4 e2e_uns e2e_atomics e2e_atomicf e2e_shared e2e_tex e2e_kcpu e2e_async e2e_export e2e_cfg2 e2e_noinline e2e_nestloop e2e_subgroup e2e_bricks e2e_half"
 GPU_VAL="dup_types tex_ops e2e_pcache e2e_signal e2e_listcost e2e_contract video"
 export RIGVK_PIPELINE_CACHE="$T/pcache_suite"
 export RIGVK_VRAM_WAIT_MS="${RIGVK_VRAM_WAIT_MS:-20000}"
@@ -324,6 +324,12 @@ if command -v spirv-dis >/dev/null; then
   done
   for b in SubgroupSize SubgroupLocalInvocationId SubgroupId; do echo "$sgd" | grep -q "BuiltIn $b" || sgm="$sgm [$b]"; done
   [ -z "$sgm" ] && ok spirv:e2e_subgroup:ops || bad spirv:e2e_subgroup:ops "missing$sgm"
+  hd=$(spirv-dis "$T/e2e_half.spv" 2>/dev/null); hm=""
+  for w in 'OpCapability StorageBuffer16BitAccess' '%half = OpTypeFloat 16' '%ushort = OpTypeInt 16 0' 'OpLoad %half .* Aligned 2' 'OpLoad %v4half .* Aligned 2' 'OpFConvert %float' 'OpFConvert %v4float' 'OpUConvert %ushort'; do
+    echo "$hd" | grep -qE "$w" || hm="$hm [$w]"
+  done
+  [ -z "$hm" ] && [ "$(echo "$hd" | grep -c 'FPRoundingMode RTE')" = 2 ] && [ "$(echo "$hd" | grep -c 'OpStore .* Aligned 2')" = 3 ] && ! spirv-dis "$T/e2e_uns.spv" 2>/dev/null | grep -q StorageBuffer16BitAccess \
+    && ok spirv:e2e_half:storage16 || bad spirv:e2e_half:storage16 "missing$hm"
 fi
 python3 - "$T/gpu_e2e" "$T/e2e.spv" <<'PY' && ok spirv:e2e:embedded || bad spirv:e2e:embedded "blob not in binary"
 import sys
@@ -367,6 +373,8 @@ if [ -n "$VI" ] && make -s build/rigvk >/dev/null 2>&1; then
     sw=""; [ "$k" = e2e_vram ] && sw=0
     RIGVK_GPU_SLOT_VRAM_MB=${sw:-${RIGVK_GPU_SLOT_VRAM_MB-}} timeout 60 "$T/gpu_$k" >"$T/$k.out" && [ ! -s "$T/$k.out" ] && ok "gpu:$k" || bad "gpu:$k" failed
   done
+  RIGVK_NO_STORAGE16=1 timeout 60 "$T/gpu_e2e_half" skip-ok; c1=$?; RIGVK_NO_STORAGE16=1 timeout 60 "$T/gpu_e2e_half"; c2=$?
+  [ "$c1" = 0 ] && [ "$c2" = 19 ] && ok gpu:e2e_half:no_storage16_reported || bad gpu:e2e_half:no_storage16_reported "$c1 $c2"
   lc=$(timeout 60 "$T/gpu_e2e_listcost"); c=$?
   m=$(echo "$lc" | sed -n 's/.*"mean_ns":\([0-9]*\).*/\1/p')
   lim=2000; echo "$VI" | grep -q 'deviceName.*RTX 3070' || lim=999999999
@@ -835,6 +843,10 @@ ops vec4ops 'c4 e3 79 21 c1 10 +\svinsertps +xmm0,xmm0,xmm1,0x10' 'c4 c3 79 04 c
   'c5 fb 11 07 +\svmovsd +QWORD PTR \[rdi\],xmm0' 'c4 e3 79 17 47 08 02 +\svextractps +DWORD PTR \[rdi\+0x8\],xmm0,0x2' \
   'c5 fb 10 47 04 +\svmovsd +xmm0,QWORD PTR \[rdi\+0x4\]' 'c4 e3 79 21 47 0c 20 +\svinsertps +xmm0,xmm0,DWORD PTR \[rdi\+0xc\],0x20'
 run u32ops 6 "$(python3 tools/vecref.py u32ops)"
+run half 7 "$(python3 tools/vecref.py half)"
+ops half 'c4 e2 79 13 c0 +\svcvtph2ps +xmm0,xmm0' 'c5 f9 c4 83 fe 0f 00 +\svpinsrw +xmm0,xmm0,WORD PTR \[rbx\+0xffe\],0x0' 'c4 c3 79 1d c7 00 +\svcvtps2ph +xmm15,xmm0,0x0' \
+  'c4 63 79 15 bb fe 0f +\svpextrw +WORD PTR \[rbx\+0xffe\],xmm15,0x0' 'c4 e2 79 13 83 f8 0f +\svcvtph2ps +xmm0,QWORD PTR \[rbx\+0xff8\]' \
+  'c4 e3 79 1d 83 f8 0f +\svcvtps2ph +QWORD PTR \[rbx\+0xff8\],xmm0,0x0' '66 c7 03 00 7c +\smov +WORD PTR \[rbx\],0x7c00'
 ops u32ops '41 0f 92 c2 +\ssetb +r10b' '41 0f 96 c1 +\ssetbe +r9b' '41 0f 97 c0 +\sseta +r8b' '40 0f 93 c7 +\ssetae +dil' '31 d2 +\sxor +edx,edx' \
   'f7 f5 +\sdiv +ebp' '48 f7 f5 +\sdiv +rbp' '76 01 +\sjbe ' '73 01 +\sjae ' '46 03 0c 97 +\sadd +r9d,DWORD PTR \[rdi\+r10\*4\]' \
   '46 33 0c 97 +\sxor +r9d,DWORD PTR \[rdi\+r10\*4\]' '42 39 14 97 +\scmp +DWORD PTR \[rdi\+r10\*4\],edx' '46 2b 0c 97 +\ssub +r9d,DWORD PTR \[rdi\+r10\*4\]'

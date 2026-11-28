@@ -28,7 +28,7 @@ enum {
   C_DEV_BASE = 64, C_HEAP_OFF = 72, C_READY = 80, C_MODE = 88, C_FORCE_COPY = 96, C_PC = 128, C_NAME = 256, PC_BYTES = 128
 };
 enum { CMD_DISPATCH = 1, CMD_QUIT = 2, CMD_SUBMIT, CMD_PREPARE, CMD_TEX_CREATE, CMD_TEX_DESTROY, CMD_TEX_EXPORT, CMD_TEX_INFO };
-enum { C_SUBGROUP = 848, STEP_INDIRECT = 11, STEP_INDIRECT_REUSE = 12, MAX_PUBLISHED = 16 };
+enum { C_SUBGROUP = 848, C_STORAGE16 = 856, STEP_INDIRECT = 11, STEP_INDIRECT_REUSE = 12, MAX_PUBLISHED = 16 };
 enum { C_GC_COUNT = 816, C_GC_ON = 824, C_GC_REC = 2048, GC_MAX = 256, GC_REC = 32, GC_COPY = 16, GC_PRINT = 8, PC_RING = 128 };
 enum { CMD_TIMELINE = 9, C_SIGNAL = 792, C_TL_FD = 800, C_TL_MODE = 808, TL_SYNC_FILE = 1, TL_CPU = 2 };
 enum { C_PCACHE = 776, C_PCACHE_BYTES = 784, PC_OFF = 0, PC_LOADED = 1, PC_EMPTY = 2, PC_REJECTED = 3, PC_MAX_FILE = 256 << 20 };
@@ -767,13 +767,18 @@ static void init_vulkan(void) {
   float prio = 1.0f;
   VkDeviceQueueCreateInfo qci = {.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, .queueFamilyIndex = qf, .queueCount = 1, .pQueuePriorities = &prio};
   VkPhysicalDeviceVulkan12Features f12 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, .bufferDeviceAddress = VK_TRUE};
-  VkPhysicalDeviceFeatures2 f2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &f12};
+  VkPhysicalDeviceVulkan11Features f11 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, .pNext = &f12};
+  VkPhysicalDeviceFeatures2 f2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &f11};
   f2.features.shaderInt64 = VK_TRUE;
   f2.features.shaderFloat64 = VK_TRUE;
   VkPhysicalDeviceShaderAtomicFloatFeaturesEXT atomic = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_FLOAT_FEATURES_EXT};
   int atomic_ext = has_ext(VK_EXT_SHADER_ATOMIC_FLOAT_EXTENSION_NAME);
-  VkPhysicalDeviceFeatures2 supported = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = atomic_ext ? &atomic : NULL};
+  VkPhysicalDeviceVulkan11Features q11 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, .pNext = atomic_ext ? &atomic : NULL};
+  VkPhysicalDeviceFeatures2 supported = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &q11};
   vkGetPhysicalDeviceFeatures2(pd, &supported);
+  const char *no16 = getenv("RIGVK_NO_STORAGE16");
+  f11.storageBuffer16BitAccess = q11.storageBuffer16BitAccess && !(no16 && *no16 && strcmp(no16, "0"));
+  *ctl(C_STORAGE16) = f11.storageBuffer16BitAccess ? 1 : 0;
   VkPhysicalDeviceLimits *lim = &props.limits;
   int texture_support = supported.features.shaderStorageImageReadWithoutFormat && supported.features.shaderStorageImageWriteWithoutFormat &&
     supported.features.shaderSampledImageArrayDynamicIndexing && supported.features.shaderStorageImageArrayDynamicIndexing &&

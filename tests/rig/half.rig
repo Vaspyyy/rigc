@@ -1,0 +1,181 @@
+fn hexout(%v: i64, %nd: i64, %end: i64) -> void {
+entry:
+  %buf: ptr = alloca 32:i64
+  br dig(0:i64)
+dig(%k: i64):
+  %r: i64 = sub.i64 %nd, %k
+  %r1: i64 = sub.i64 %r, 1:i64
+  %sh: i64 = shl.i64 %r1, 2:i64
+  %s: i64 = shr.i64 %v, %sh
+  %d: i64 = and.i64 %s, 15:i64
+  %big: bool = gt.i64 %d, 9:i64
+  %adj: i64 = select.i64 %big, 87:i64, 48:i64
+  %c: i64 = add.i64 %d, %adj
+  %p: ptr = ptradd.ptr %buf, %k
+  store8.i64 %p, %c
+  %k2: i64 = add.i64 %k, 1:i64
+  %more: bool = lt.i64 %k2, %nd
+  br %more, dig(%k2), fin
+fin:
+  %pe: ptr = ptradd.ptr %buf, %nd
+  store8.i64 %pe, %end
+  %n1: i64 = add.i64 %nd, 1:i64
+  %wr: i64 = syscall 1:i64, 1:i64, %buf, %n1
+  ret
+}
+
+data hin: i32 [ 0x0:i32, 0x80000000:i32, 0x3f800000:i32, 0xbf800000:i32, 0x477fe000:i32, 0x477fef00:i32, 0x477ff000:i32, 0xc77ff000:i32, 0x501502f9:i32, 0x7f800000:i32, 0xff800000:i32, 0x7fc00000:i32, 0x7f800001:i32, 0xffffe000:i32, 0x7fbfffff:i32, 0x33800000:i32, 0x33000000:i32, 0x33400000:i32, 0x33000100:i32, 0x33a00000:i32, 0x38800000:i32, 0x387fe000:i32, 0x3f801000:i32, 0x3f803000:i32, 0x3f801001:i32, 0x3f7ff000:i32, 0x1:i32, 0x800000:i32, 0x3dcccccd:i32, 0xc0490fd0:i32, 0x3ef02000:i32, 0xc211e000:i32, 0x3fe84000:i32, 0xbe380000:i32, 0x4004a000:i32, 0xba63c000:i32, 0x3817e000:i32, 0xbcaba000:i32, 0x381ee000:i32, 0xb7e1c000:i32, 0x4601e000:i32, 0xb79dc000:i32, 0x44620000:i32, 0xc1e9e000:i32, 0x4617a000:i32, 0xba1ea000:i32, 0xbf0b0018:i32, 0xbfd24e8e:i32, 0x900977a9:i32, 0x337ca83e:i32, 0xfffc3436:i32, 0x429e0df0:i32, 0x3ba8800d:i32, 0x3459822d:i32, 0x326bd4b1:i32, 0xb26b8161:i32, 0x35ea9e75:i32, 0xc182e99c:i32, 0x48f5b30b:i32, 0x3dc50525:i32, 0xa67152b9:i32, 0x3c416c75:i32, 0xc7ea3cce:i32, 0x390cea6e:i32, 0x431f1efc:i32, 0xa0261403:i32, 0xd7dce2f3:i32, 0xafd224f1:i32, 0xd8c56b56:i32, 0xb6d1b584:i32, 0x39ca82a0:i32, 0x8680d4d2:i32, 0x1db83d5e:i32, 0x25b15c8b:i32, 0x3f33d68e:i32, 0x40a143a2:i32, 0x7c390ab:i32, 0xbfa0afda:i32, 0x420d38a3:i32, 0x35d0f773:i32, 0x1daa3d94:i32, 0xb6b3294b:i32, 0xe2089566:i32, 0x675559bd:i32, 0x3917a101:i32, 0xc1964a64:i32, 0xb8b69a89:i32, 0x41c94680:i32, 0xb589c102:i32, 0xbbbfdeb7:i32, 0xa4f66797:i32, 0x44c05005:i32, 0x8dab51ea:i32, 0xa1ea1213:i32, 0xb554821f:i32, 0x40e73519:i32, 0xb3aadbe7:i32, 0xb52ea351:i32, 0x3e9c8a30:i32, 0x35ba4a13:i32, 0x461c5edb:i32, 0xc51a0809:i32, 0xe70073dc:i32, 0xbe076163:i32, 0xf4d0e2b3:i32, 0x39407623:i32, 0xc6450103:i32, 0xc65f05ac:i32, 0xba839d5d:i32, 0xc21bfd2e:i32, 0x41117fcd:i32, 0xc8961d2e:i32, 0x5c0125c:i32, 0x5fb2709a:i32, 0xc6d24d40:i32, 0x3697c9c5:i32, 0xc8586682:i32, 0xf2ba44b5:i32, 0x3d489abf:i32, 0xb78b7fea:i32, 0xb3134687:i32, 0xb9c93553:i32, 0x388574b6:i32, 0xb5eeb439:i32, 0x3a4e3275:i32, 0x385f19ec:i32, 0x3fac0108:i32, 0x14832344:i32, 0x62364d10:i32, 0xb39b1865:i32, 0xc72bb935:i32, 0xfe7b3013:i32, 0xb292c737:i32, 0x3c33c417:i32, 0xae5287f:i32, 0xc65ffaa0:i32, 0x3372bdd8:i32, 0xb7712a39:i32, 0xc725ac91:i32, 0x44fac336:i32, 0x33f31886:i32, 0x437c0a4e:i32, 0x9b37481c:i32, 0xc4a6bb9b:i32, 0x4578b864:i32, 0xc5b44a1e:i32, 0xc8763d87:i32, 0xae742e8:i32, 0xbbfa95e7:i32, 0x3c738d5a:i32, 0x46304cb7:i32, 0xc6f9f8b4:i32, 0x410fe55a:i32, 0xe37d6fd1:i32, 0xbaeec7ac:i32, 0x38fb7773:i32, 0xb32d88c8:i32, 0x32a4852e:i32, 0x3f7a8873:i32, 0xb92b00ae:i32 ]
+
+fn main() -> i64 {
+entry:
+  %t: ptr = data hin
+  %nb: i64 = sizeof hin
+  %n: i64 = shr.i64 %nb, 2:i64
+  %n4: i64 = shr.i64 %n, 2:i64
+  %buf: ptr = alloca 1024:i64
+  %buf2: ptr = alloca 1024:i64
+  br fill(0:i64)
+fill(%f: i64):
+  %fa: ptr = ptradd.ptr %buf, %f
+  store8.i64 %fa, 0xaa:i64
+  %fb: ptr = ptradd.ptr %buf2, %f
+  store8.i64 %fb, 0xaa:i64
+  %f2: i64 = add.i64 %f, 1:i64
+  %fm: bool = lt.i64 %f2, 1024:i64
+  br %fm, fill(%f2), s(0:i64)
+s(%i: i64):
+  %sm: bool = lt.i64 %i, %n
+  br %sm, sb(%i), v(0:i64)
+sb(%i1: i64):
+  %o4: i64 = shl.i64 %i1, 2:i64
+  %pv: ptr = ptradd.ptr %t, %o4
+  %x: f32 = load.f32 %pv
+  %o2: i64 = shl.i64 %i1, 1:i64
+  %q0: ptr = ptradd.ptr %buf, %o2
+  %q: ptr = ptradd.ptr %q0, 2:i64
+  store16.f32 %q, %x
+  %h: i64 = load16.i64 %q
+  %qn: ptr = ptradd.ptr %q, 2:i64
+  %nx: i64 = load16.i64 %qn
+  %okn: bool = eq.i64 %nx, 0xaaaa:i64
+  br %okn, sc(%i1, %q, %h), bad3
+sc(%i2: i64, %q2: ptr, %h2: i64):
+  %b: f32 = load16.f32 %q2
+  %bb: i32 = bitcast.i32 %b
+  %bz: i64 = zext.i64 %bb
+  call hexout(%h2, 4:i64, 32:i64)
+  call hexout(%bz, 8:i64, 10:i64)
+  %i3: i64 = add.i64 %i2, 1:i64
+  br s(%i3)
+bad3:
+  ret 3:i64
+v(%j: i64):
+  %vm: bool = lt.i64 %j, %n4
+  br %vm, vb(%j), cmp(0:i64)
+vb(%j1: i64):
+  %o8: i64 = shl.i64 %j1, 3:i64
+  %r0: ptr = ptradd.ptr %buf, %o8
+  %r: ptr = ptradd.ptr %r0, 2:i64
+  %v4: f32x4 = load16.f32x4 %r
+  %e0: f32 = extract.f32 %v4, 0:i64
+  %eb0: i32 = bitcast.i32 %e0
+  %ez0: i64 = zext.i64 %eb0
+  call hexout(%ez0, 8:i64, 32:i64)
+  %e1: f32 = extract.f32 %v4, 1:i64
+  %eb1: i32 = bitcast.i32 %e1
+  %ez1: i64 = zext.i64 %eb1
+  call hexout(%ez1, 8:i64, 32:i64)
+  %e2: f32 = extract.f32 %v4, 2:i64
+  %eb2: i32 = bitcast.i32 %e2
+  %ez2: i64 = zext.i64 %eb2
+  call hexout(%ez2, 8:i64, 32:i64)
+  %e3: f32 = extract.f32 %v4, 3:i64
+  %eb3: i32 = bitcast.i32 %e3
+  %ez3: i64 = zext.i64 %eb3
+  call hexout(%ez3, 8:i64, 10:i64)
+  %w0: ptr = ptradd.ptr %buf2, %o8
+  %w: ptr = ptradd.ptr %w0, 2:i64
+  store16.f32x4 %w, %v4
+  %wn: ptr = ptradd.ptr %w, 8:i64
+  %wx: i64 = load16.i64 %wn
+  %okw: bool = eq.i64 %wx, 0xaaaa:i64
+  %j2: i64 = add.i64 %j1, 1:i64
+  br %okw, v(%j2), bad4
+bad4:
+  ret 4:i64
+cmp(%k: i64):
+  %lim: i64 = shl.i64 %n4, 2:i64
+  %cm: bool = lt.i64 %k, %lim
+  br %cm, cb(%k), consts
+cb(%k1: i64):
+  %ko: i64 = shl.i64 %k1, 1:i64
+  %ka: ptr = ptradd.ptr %buf, %ko
+  %ka2: ptr = ptradd.ptr %ka, 2:i64
+  %kb: ptr = ptradd.ptr %buf2, %ko
+  %kb2: ptr = ptradd.ptr %kb, 2:i64
+  %ha: i64 = load16.i64 %ka2
+  %hb: i64 = load16.i64 %kb2
+  %same: bool = eq.i64 %ha, %hb
+  %k2: i64 = add.i64 %k1, 1:i64
+  br %same, cmp(%k2), bad5
+bad5:
+  ret 5:i64
+consts:
+  %c: ptr = alloca 64:i64
+  store16.f32 %c, 65520.0:f32
+  %ch0: i64 = load16.i64 %c
+  call hexout(%ch0, 4:i64, 10:i64)
+  store16.f32 %c, 65519.0:f32
+  %ch1: i64 = load16.i64 %c
+  call hexout(%ch1, 4:i64, 10:i64)
+  store16.f32 %c, 1.00048828125:f32
+  %ch2: i64 = load16.i64 %c
+  call hexout(%ch2, 4:i64, 10:i64)
+  store16.f32 %c, 1.00146484375:f32
+  %ch3: i64 = load16.i64 %c
+  call hexout(%ch3, 4:i64, 10:i64)
+  store16.f32 %c, 2.98023223876953125e-8:f32
+  %ch4: i64 = load16.i64 %c
+  call hexout(%ch4, 4:i64, 10:i64)
+  store16.f32 %c, -2.98023223876953125e-8:f32
+  %ch5: i64 = load16.i64 %c
+  call hexout(%ch5, 4:i64, 10:i64)
+  store16.f32 %c, 8.94069671630859375e-8:f32
+  %ch6: i64 = load16.i64 %c
+  call hexout(%ch6, 4:i64, 10:i64)
+  store16.f32 %c, -inf:f32
+  %ch7: i64 = load16.i64 %c
+  call hexout(%ch7, 4:i64, 10:i64)
+  store16.f32 %c, nan:f32
+  %ch8: i64 = load16.i64 %c
+  call hexout(%ch8, 4:i64, 10:i64)
+  store16.f32 %c, 1e-45:f32
+  %ch9: i64 = load16.i64 %c
+  call hexout(%ch9, 4:i64, 10:i64)
+  store16.f32 %c, 0.333333343267:f32
+  %ch10: i64 = load16.i64 %c
+  call hexout(%ch10, 4:i64, 10:i64)
+  %m: i64 = syscall 9:i64, 0:i64, 8192:i64, 3:i64, 0x22:i64, -1:i64, 0:i64
+  %mp: ptr = inttoptr.ptr %m
+  %mp2: ptr = ptradd.ptr %mp, 4096:i64
+  %pr: i64 = syscall 10:i64, %mp2, 4096:i64, 0:i64
+  %ge: ptr = ptradd.ptr %mp, 4094:i64
+  %t9: ptr = ptradd.ptr %t, 8:i64
+  %gx: f32 = load.f32 %t9
+  store16.f32 %ge, %gx
+  %gh: i64 = load16.i64 %ge
+  %gb: f32 = load16.f32 %ge
+  %gbb: i32 = bitcast.i32 %gb
+  %gbz: i64 = zext.i64 %gbb
+  call hexout(%gh, 4:i64, 32:i64)
+  call hexout(%gbz, 8:i64, 10:i64)
+  %g8: ptr = ptradd.ptr %mp, 4088:i64
+  %gv: f32x4 = load16.f32x4 %buf
+  store16.f32x4 %g8, %gv
+  %gw: f32x4 = load16.f32x4 %g8
+  %gl: f32 = extract.f32 %gw, 3:i64
+  %glb: i32 = bitcast.i32 %gl
+  %glz: i64 = zext.i64 %glb
+  call hexout(%glz, 8:i64, 10:i64)
+  ret 7:i64
+}

@@ -46,6 +46,7 @@ const GPU_CONTRACT: i64 = -7:i64
 const GPU_DRIVER_CRASH: i64 = -8:i64
 const GPU_COMPILE_LIMIT: i64 = -9:i64
 const GPU_SUBGROUP: i64 = 848:i64
+const GPU_STORAGE16: i64 = 856:i64
 const GPU_PCACHE: i64 = 776:i64
 const GPU_PCACHE_BYTES: i64 = 784:i64
 const GPU_PCACHE_OFF: i64 = 0:i64
@@ -617,6 +618,13 @@ snapshot:
 fn gpu_subgroup_size(%g: ptr) -> i64 {
 entry:
   %p: ptr = ptradd.ptr %g, $GPU_SUBGROUP
+  %v: i64 = load.i64 %p
+  ret %v
+}
+
+fn gpu_storage16(%g: ptr) -> i64 {
+entry:
+  %p: ptr = ptradd.ptr %g, $GPU_STORAGE16
   %v: i64 = load.i64 %p
   ret %v
 }

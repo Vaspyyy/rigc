@@ -788,6 +788,10 @@ static void op_init(void) {
   op_reg("store8", "i64", KW_STORE, 2, TI, TV);
   op_reg("store32", "i64", KW_STORE, 3, TI, TV);
   op_reg("store16", "i64", KW_STORE, 4, TI, TV);
+  op_reg("load16", "f32", KW_LOAD, 4, TF32, TF32);
+  op_reg("store16", "f32", KW_STORE, 4, TF32, TV);
+  op_reg("load16", "f32x4", KW_LOAD, 4, TV4, TV4);
+  op_reg("store16", "f32x4", KW_STORE, 4, TV4, TV);
   op_reg("atomic_add", "i64", KW_ATOM, A_ADD, TI, TI);
   op_reg("atomic_cas", "i64", KW_ATOM, A_CAS, TI, TI);
   op_reg("atomic_load", "i64", KW_ATOM, A_LOAD, TI, TI);
@@ -3243,6 +3247,20 @@ static u8 greg(u32 v) {
   if (X->fl & VF_CONST) movimm(r, X->bits); else rx(1, 0x8B, r, SL(X->off));
   return r;
 }
+static u32 f32_to_f16(u32 f) {
+  u32 s = (f >> 16) & 0x8000, e = (f >> 23) & 0xff, m = f & 0x7fffff;
+  if (e == 0xff) return s | 0x7c00 | (m ? 0x200 | (m >> 13) : 0);
+  i32 ee = (i32)e - 112;
+  if (ee >= 31) return s | 0x7c00;
+  if (ee <= 0) {
+    if (ee < -10) return s;
+    m |= 0x800000;
+    u32 sh = (u32)(14 - ee), r = m >> sh, rem = m & ((1u << sh) - 1), half = 1u << (sh - 1);
+    return s | (r + (rem > half || (rem == half && (r & 1))));
+  }
+  u32 r = ((u32)ee << 10) | (m >> 13), rem = m & 0x1fff;
+  return s | (r + (rem > 0x1000 || (rem == 0x1000 && (r & 1))));
+}
 static Rm mem_of(const Ins *x, u32 base, u32 idx) {
   u8 b = greg(base);
   i8 ix = idx != NONE ? (i8)greg(idx) : -1;
@@ -4138,7 +4156,13 @@ static void emit_ins(Ins *x, u32 next) {
     if (!isvec(x->t)) { u8 T = gdst(D); if (x->nx == 1) rx(0, 0x1B6, T, m); else if (x->nx == 2) rx(0, 0x1B7, T, m); else rx(x->nx != 4 && x->t != TI32, 0x8B, T, m); gdst_end(D, T); }
     else {
       u8 T = D->reg >= 0 ? (u8)D->reg : VTMP;
-      if (x->nx == 3) {
+      if (x->nx == 2 && x->t == TF32) {
+        vx(1, 1, 0, 0, T, 0xEF, T, RR(T));
+        vx(1, 1, 0, 0, T, 0xC4, T, m);
+        e8(0);
+        vx(1, 2, 0, 0, 0, 0x13, T, RR(T));
+      } else if (x->nx == 2) vx(1, 2, 0, 0, 0, 0x13, T, m);
+      else if (x->nx == 3) {
         vld(T, m, TF);
         m.disp += 8;
         vx(1, 3, 0, 0, T, 0x21, T, m);
@@ -4162,6 +4186,18 @@ static void emit_ins(Ins *x, u32 next) {
       m.disp += 8;
       vx(1, 3, 0, 0, 0, 0x17, r, m);
       e8(2);
+    } else if (x->nx == 2 && isvec(x->t)) {
+      if (S->fl & VF_CONST) { u32 h = f32_to_f16((u32)S->bits); e8(0x66); rx(0, 0xC7, 0, m); e8((u8)h); e8((u8)(h >> 8)); }
+      else {
+        u8 r = S->reg >= 0 ? (u8)S->reg : (vld(VTMP, SL(S->off), x->t), VTMP);
+        if (x->t == TV4) { vx(1, 3, 0, 0, 0, 0x1D, r, m); e8(0); }
+        else {
+          vx(1, 3, 0, 0, 0, 0x1D, r, RR(VTMP));
+          e8(0);
+          vx(1, 3, 0, 0, 0, 0x15, VTMP, m);
+          e8(0);
+        }
+      }
     } else if (x->nx) {
       if (S->fl & VF_CONST) {
         if (x->nx == 1) { rx(0, 0xC6, 0, m); e8((u8)S->bits); }
@@ -5438,6 +5474,18 @@ static u32 psb32(void) {
   if (!st_psb32) { st_psb32 = sid(); sop(SB_TYPES, 32, 4); spw(SB_TYPES, st_psb32); spw(SB_TYPES, 5349); spw(SB_TYPES, st_u32); }
   return st_psb32;
 }
+static u32 st_f16, st_u16, st_v4h, st_pf16, st_pu16, st_pv4h;
+static void s16init(void) {
+  if (st_f16) return;
+  spv_need(1024, 4433, 0);
+  st_f16 = sid(); sop(SB_TYPES, 22, 3); spw(SB_TYPES, st_f16); spw(SB_TYPES, 16);
+  st_u16 = sid(); sop(SB_TYPES, 21, 4); spw(SB_TYPES, st_u16); spw(SB_TYPES, 16); spw(SB_TYPES, 0);
+  st_v4h = sid(); sop(SB_TYPES, 23, 4); spw(SB_TYPES, st_v4h); spw(SB_TYPES, st_f16); spw(SB_TYPES, 4);
+  st_pf16 = sid(); sop(SB_TYPES, 32, 4); spw(SB_TYPES, st_pf16); spw(SB_TYPES, 5349); spw(SB_TYPES, st_f16);
+  st_pu16 = sid(); sop(SB_TYPES, 32, 4); spw(SB_TYPES, st_pu16); spw(SB_TYPES, 5349); spw(SB_TYPES, st_u16);
+  st_pv4h = sid(); sop(SB_TYPES, 32, 4); spw(SB_TYPES, st_pv4h); spw(SB_TYPES, 5349); spw(SB_TYPES, st_v4h);
+}
+INL int is16st(const Ins *x) { return (x->op == O_LOAD || x->op == O_STORE) && x->nx == 2 && (x->t != TI || x->op == O_STORE); }
 static u32 sty(u8 t) { return t == TB ? st_bool : t == TF ? st_f64 : t == TF32 ? st_f32 : t == TI32 ? st_u32 : t == TV4 ? st_v4 : t == TI4 ? st_uv4 : st_u64; }
 static u32 sundef(u8 t) {
   static u32 ids[32], gen[32];
@@ -5679,7 +5727,7 @@ static int kernel_ok(const Ins *x) {
   switch (x->op) {
   case O_BIN: case O_CMP: case O_FMA: return !is256(x->t);
   case O_CAST: return (x->sub < K_SPLATB && x->sub != K_SPLAT) || (x->sub == K_SPLAT && x->t == TV4) || ((x->sub == K_SPLATD || x->sub == K_CVTTPS || x->sub == K_CVTDQ || x->sub == K_BITCAST) && is128(x->t)) || ((x->sub == K_SQRT || isround(x->sub) || x->sub == K_ABS) && !is256(x->t)) || x->sub >= K_SITOFP32;
-  case O_LOAD: case O_STORE: return (!(x->fl & F_UNAL) || is128(x->t)) && !x->pf && ((!x->nx && (x->t == TI || x->t == TP || x->t == TF || x->t == TF32 || x->t == TI32 || is128(x->t))) || (x->nx == 4 && x->t == TI) || (x->nx == 3 && x->t == TV4) || (x->op == O_LOAD && x->nx && x->t == TI));
+  case O_LOAD: case O_STORE: return (!(x->fl & F_UNAL) || is128(x->t)) && !x->pf && ((!x->nx && (x->t == TI || x->t == TP || x->t == TF || x->t == TF32 || x->t == TI32 || is128(x->t))) || (x->nx == 4 && x->t == TI) || (x->nx == 3 && x->t == TV4) || (x->nx == 2 && (x->t == TF32 || x->t == TV4 || x->t == TI)) || (x->op == O_LOAD && x->nx && x->t == TI));
   case O_SEL: return !is256(x->t);
   case O_PTRADD: case O_BR: case O_BRC: case O_RET: case O_GID: case O_CALL: case O_VLANE: case O_LDS: case O_BARRIER: case O_TEX: case O_SG: return 1;
   case O_ATOM: return x->t == TI32 || (x->t == TF32 && x->sub == A_ADD);
@@ -6842,7 +6890,8 @@ static int emit_spirv_try(u32 gi) {
     Blk *B = &blks[rpo[k]];
     for (u32 i = B->first; i < B->last; i++) {
       Ins *x = &ins[i];
-      if ((x->op == O_LOAD || x->op == O_STORE) && x->nx == 3) sptr(st_psb, 5349, TF32);
+      if (is16st(x)) s16init();
+      else if ((x->op == O_LOAD || x->op == O_STORE) && x->nx == 3) sptr(st_psb, 5349, TF32);
       else if ((x->op == O_LOAD || x->op == O_STORE) && (x->nx == 4 || (x->op == O_LOAD && x->nx))) {
         if (!st_psb32) { st_psb32 = sid(); sop(SB_TYPES, 32, 4); spw(SB_TYPES, st_psb32); spw(SB_TYPES, 5349); spw(SB_TYPES, st_u32); }
       } else if ((x->op == O_LOAD || x->op == O_STORE) && x->t == TI32) {
@@ -7157,6 +7206,19 @@ static int emit_spirv_try(u32 gi) {
       case O_LOAD:
       case O_STORE: {
         u32 pid = sid();
+        if (is16st(x)) {
+          u32 vt = x->t == TI ? st_u16 : x->t == TV4 ? st_v4h : st_f16, h = sid();
+          sop(F0, 120, 4); spw(F0, x->t == TI ? st_pu16 : x->t == TV4 ? st_pv4h : st_pf16); spw(F0, pid); spw(F0, VOP(x->a));
+          if (x->op == O_LOAD) {
+            sop(F0, 61, 6); spw(F0, vt); spw(F0, h); spw(F0, pid); spw(F0, 2); spw(F0, 2);
+            sop(F0, 115, 4); spw(F0, sty(x->t)); spw(F0, d); spw(F0, h);
+          } else {
+            sop(F0, x->t == TI ? 113 : 115, 4); spw(F0, vt); spw(F0, h); spw(F0, VOP(x->b));
+            if (x->t != TI) { sop(SB_DEC, 71, 4); spw(SB_DEC, h); spw(SB_DEC, 39); spw(SB_DEC, 0); }
+            sop(F0, 62, 5); spw(F0, pid); spw(F0, h); spw(F0, 2); spw(F0, 2);
+          }
+          break;
+        }
         if (x->op == O_LOAD && (x->nx == 1 || x->nx == 2)) {
           u32 ab = sid(), lo = sid(), sh = sid(), t32 = sid(), t64 = sid(), sv = sid();
           sop(F0, 199, 5); spw(F0, st_u64); spw(F0, ab); spw(F0, VOP(x->a)); spw(F0, sconst(TI, ~3ull));

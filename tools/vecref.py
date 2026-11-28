@@ -1,5 +1,5 @@
 import math
-import struct
+import struct, os
 import sys
 import operator as o
 
@@ -478,5 +478,40 @@ def tex():
     out.append('%x' % sum(h << (16 * k) for k, h in enumerate(hs)))
     print('\n'.join(out))
 
+def half():
+    import re
+    from fractions import Fraction
+    src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'tests', 'rig', 'half.rig')).read()
+    vals = [int(x, 16) for x in re.findall(r'0x([0-9a-f]+):i32', re.search(r'data hin: i32 \[(.*?)\]', src).group(1))]
+    def rne(q):
+        n = q.numerator // q.denominator
+        r = q - n
+        return n + 1 if r > Fraction(1, 2) or (r == Fraction(1, 2) and n & 1) else n
+    def f2h(b):
+        sg = 0x8000 if b >> 31 else 0
+        e, m = (b >> 23) & 255, b & 0x7fffff
+        if e == 255: return sg | 0x7c00 | ((0x200 | (m >> 13)) if m else 0)
+        v = Fraction(m if e == 0 else m | 0x800000) * Fraction(2) ** ((1 if e == 0 else e) - 150)
+        if v < Fraction(2) ** -14: return sg | rne(v / Fraction(2) ** -24)
+        k = -14
+        while v >= Fraction(2) ** (k + 1): k += 1
+        n = rne(v / Fraction(2) ** (k - 10))
+        if n == 2048: k, n = k + 1, 1024
+        return sg | (0x7c00 if k + 15 >= 31 else ((k + 15) << 10) | (n - 1024))
+    def h2f(h):
+        sg = (h & 0x8000) << 16
+        e, m = (h >> 10) & 31, h & 1023
+        if e == 31: return sg | 0x7f800000 | ((m << 13) | (0x400000 if m else 0))
+        v = Fraction(m) * Fraction(2) ** -24 if e == 0 else Fraction(m | 1024) * Fraction(2) ** (e - 25)
+        return sg | struct.unpack('<I', struct.pack('<f', float(v)))[0]
+    out, hs = [], [f2h(b) for b in vals]
+    for h in hs: out.append('%04x %08x' % (h, h2f(h)))
+    for j in range(len(hs) // 4): out.append(' '.join('%08x' % h2f(hs[4 * j + k]) for k in range(4)))
+    for c in ('65520.0', '65519.0', '1.00048828125', '1.00146484375', '2.98023223876953125e-8', '-2.98023223876953125e-8', '8.94069671630859375e-8', '-inf', 'nan', '1e-45', '0.333333343267'):
+        out.append('%04x' % f2h(struct.unpack('<I', struct.pack('<f', float(c)))[0]))
+    out.append('%04x %08x' % (hs[2], h2f(hs[2])))
+    out.append('%08x' % h2f(hs[2]))
+    print('\n'.join(out))
 
-{'i32x4': i32x4, 'u32ops': u32ops, 'vec4ops': vec4ops, 'tex': tex, 'f32x4': f32x4, 'i32': i32, 'fpops': fpops, 'vecfp': vecfp, 'vecshift': vecshift, 'scalarfp': scalarfp}[sys.argv[1]]()
+
+{'half': half, 'i32x4': i32x4, 'u32ops': u32ops, 'vec4ops': vec4ops, 'tex': tex, 'f32x4': f32x4, 'i32': i32, 'fpops': fpops, 'vecfp': vecfp, 'vecshift': vecshift, 'scalarfp': scalarfp}[sys.argv[1]]()
