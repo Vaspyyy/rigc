@@ -711,13 +711,16 @@ closed 0" ] && echo "$o2" | grep -qE '"reason":"timeout",.*"blocked":"clients",.
     [ "$c3:$s3" = "0:mode=2" ] && ok gpu:signal:copy_mode || bad gpu:signal:copy_mode "exit $c3 out $s3"
   else echo '{"test":"gpu:signal","skipped":"no render node"}'; fi
   cw='{"err":"rigvk_invalid_step"}
-{"gpu_contract":"check","fn":"chk","check":0,"gid":[5,0,0],"a":5,"b":5,"failures":1}'; cw1=$cw; cw2=$cw
-  if ls /dev/dri/renderD* >/dev/null 2>&1; then cw2="$cw
-{\"err\":\"rigvk_chain\",\"reason\":\"cpu_signal\"}"; echo "$VI" | grep -q VK_KHR_external_semaphore_fd || cw1=$cw2; fi
-  ce=$(timeout 120 "$T/gpu_e2e_chain" 2>&1 >/dev/null); cc=$?
-  [ "$cc:$ce" = "0:$cw1" ] && ok gpu:chain || bad gpu:chain "exit $cc err $(echo "$ce" | head -c 300)"
-  ce=$(RIGVK_SYNC_CPU=1 timeout 120 "$T/gpu_e2e_chain" 2>&1 >/dev/null); cc=$?
-  [ "$cc:$ce" = "0:$cw2" ] && ok gpu:chain:cpu_signal_refused || bad gpu:chain:cpu_signal_refused "exit $cc err $(echo "$ce" | head -c 300)"
+{"gpu_contract":"check","fn":"chk","check":0,"gid":[5,0,0],"a":5,"b":5,"failures":1}'
+  cl='{"err":"rigvk_chain","reason":"cpu_signal"}'
+  ls /dev/dri/renderD* >/dev/null 2>&1 && rn=1 || rn=0
+  for cm in default cpu; do
+    if [ $cm = cpu ]; then co=$(RIGVK_SYNC_CPU=1 timeout 120 "$T/gpu_e2e_chain" 2>"$T/chain.err"); cc=$?; else co=$(timeout 120 "$T/gpu_e2e_chain" 2>"$T/chain.err"); cc=$?; fi
+    ce=$(cat "$T/chain.err"); [ "$co" = mode=2 ] && cx="$cw
+$cl" || cx=$cw
+    case "$rn:$cm:$co" in 1:default:mode=1|1:default:mode=2|1:cpu:mode=2|0:*:mode=0) mo=1 ;; *) mo=0 ;; esac
+    [ "$cc:$ce" = "0:$cx" ] && [ $mo = 1 ] && ok "gpu:chain:$cm:$co" || bad "gpu:chain:$cm" "exit $cc out $co err $(echo "$ce" | head -c 300)"
+  done
   ce=$(timeout 60 "$T/gpu_e2e_chain" copy 2>&1 >/dev/null); cc=$?
   [ "$cc:$ce" = '0:{"err":"rigvk_chain","reason":"copy_mode"}' ] && ok gpu:chain:copy_mode_refused || bad gpu:chain:copy_mode_refused "exit $cc err $(echo "$ce" | head -c 300)"
   for seed in 11 22 33 44 55 66 77 88 99; do

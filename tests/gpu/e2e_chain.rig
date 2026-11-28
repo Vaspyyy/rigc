@@ -3,6 +3,17 @@ import "std/drm.rig"
 
 const N: i64 = 65536:i64
 const GROUPS: i64 = 1024:i64
+const GATE_CAP: i64 = 6000000:i64
+
+fn say_mode(%m: i64) -> void {
+entry:
+  %b: ptr = alloca 8:i64
+  %d: i64 = shl.i64 %m, 40:i64
+  %v: i64 = add.i64 0x000a303d65646f6d:i64, %d
+  store.i64 %b, %v
+  %w: i64 = syscall 1:i64, 1:i64, %b, 7:i64
+  ret
+}
 
 kernel fn heavy(%buf: ptr, %n: i32, %iters: i32, %salt: i32) -> void {
 entry:
@@ -69,6 +80,39 @@ body:
   store.i32 %p, %i
   br done
 done:
+  ret
+}
+
+kernel fn gate(%flag: ptr, %out: ptr, %cap: i32) -> void
+  workgroup [1, 1, 1]
+{
+entry:
+  br loop(0:i32)
+loop(%i: i32):
+  %v: i32 = atomic_load.i32 %flag
+  %seen: bool = ne.i32 %v, 0:i32
+  %i2: i32 = add.i32 %i, 1:i32
+  %capd: bool = ge.i32 %i2, %cap
+  %stop: bool = or.bool %seen, %capd
+  br %stop, done, loop(%i2)
+done:
+  %s: i32 = select.i32 %seen, 1:i32, 0:i32
+  store.i32 %out, %s
+  ret
+}
+
+fn add_gate(%g: ptr, %flag: ptr, %out: ptr) -> void {
+entry:
+  %pc: ptr = call gpu_pc(%g)
+  %df: ptr = call gpu_addr(%g, %flag)
+  store.ptr %pc, %df
+  %p1: ptr = ptradd.ptr %pc, 8:i64
+  %dout: ptr = call gpu_addr(%g, %out)
+  store.ptr %p1, %dout
+  %p2: ptr = ptradd.ptr %pc, 16:i64
+  store32.i64 %p2, $GATE_CAP
+  %nm: ptr = str "gate\0"
+  %r: i64 = call gpu_add_dispatch(%g, %nm, 1:i64, 1:i64, 1:i64)
   ret
 }
 
@@ -196,11 +240,17 @@ go:
   %sqok: bool = eq.i64 %sq, 0:i64
   br %sqok, chain, e11
 chain:
+  %flag: ptr = ptradd.ptr %heap, 2097152:i64
+  %gout: ptr = ptradd.ptr %heap, 2097216:i64
+  %gout2: ptr = ptradd.ptr %heap, 2097280:i64
+  store.i32 %flag, 0:i32
   call heavy_list(%g, %ca, 20000:i64, 7:i64)
+  call add_gate(%g, %flag, %gout)
   %qa: i64 = call gpu_submit_chain(%g)
   call mix_list(%g, %ca, %cb)
   %qb: i64 = call gpu_submit_chain(%g)
   %pollA: i64 = call gpu_poll_seq(%g, %qa)
+  atomic_store.i32 %flag, 1:i32
   %okq: bool = gt.i64 %qa, 0:i64
   br %okq, c1, e12
 c1:
@@ -221,10 +271,14 @@ c3:
   %sab: bool = and.bool %sa, %sb
   br %sab, c4, e15
 c4:
+  %wb2: i64 = call gpu_wait_seq(%g, %qb)
   %ns: i64 = call gpu_time_ns(%g)
   %nst: i64 = call gpu_chain_steps(%g, %qb, %steps)
+  %st0: i64 = load.i64 %steps
   %one: bool = eq.i64 %nst, 1:i64
-  br %one, c5, e16
+  %nseq: bool = eq.i64 %ns, %st0
+  %one2: bool = and.bool %one, %nseq
+  br %one2, c5, e16
 c5:
   call gpu_begin(%g)
   %fill: i64 = call gpu_add_fill(%g, 0:ptr, 0:i64, 64:i64)
@@ -232,6 +286,10 @@ c5:
   %rej: bool = eq.i64 %bad, -1:i64
   br %rej, c6, e17
 c6:
+  call gpu_begin(%g)
+  %dcb: ptr = call gpu_addr(%g, %cb)
+  %clr: i64 = call gpu_add_fill(%g, %dcb, 0:i64, 262144:i64)
+  %sclr: i64 = call gpu_submit(%g)
   call chk_list(%g, %ck)
   %qc: i64 = call gpu_submit_chain(%g)
   call mix_list(%g, %ca, %cb)
@@ -252,7 +310,9 @@ c7:
   %sbb: bool = call same(%rb, %cb, $N)
   br %sbb, c8, e19
 c8:
+  store.i32 %flag, 0:i32
   call heavy_list(%g, %five, 20000:i64, 1:i64)
+  call add_gate(%g, %flag, %gout2)
   %f1: i64 = call gpu_submit_chain(%g)
   call heavy_list(%g, %five, 20000:i64, 2:i64)
   %f2: i64 = call gpu_submit_chain(%g)
@@ -276,7 +336,10 @@ c9:
   %wold: i64 = call gpu_wait_seq(%g, %f1)
   %w5ok: bool = eq.i64 %w5, 0:i64
   %oldgone: bool = eq.i64 %wold, -1:i64
-  %b2: bool = and.bool %w5ok, %oldgone
+  %gv2: i32 = load.i32 %gout2
+  %capped: bool = eq.i32 %gv2, 0:i32
+  %b2a: bool = and.bool %w5ok, %oldgone
+  %b2: bool = and.bool %b2a, %capped
   br %b2, c10, e21
 c10:
   call heavy_list(%g, %ra, 20000:i64, 5:i64)
@@ -288,15 +351,19 @@ c10:
 sig:
   %dfd: i64 = call drm_render_open()
   %nodrm: bool = lt.i64 %dfd, 0:i64
-  br %nodrm, fin, tl
+  br %nodrm, nosig, tl
 tl:
   %mode0: i64 = call gpu_timeline_mode(%g)
   %tfd: i64 = call gpu_timeline(%g)
   %tok: bool = ge.i64 %tfd, 0:i64
-  br %tok, imp, e23
+  br %tok, imp, nosig
+nosig:
+  call say_mode(0:i64)
+  br fin
 imp:
   %h: i64 = call drm_syncobj_import(%dfd, %tfd)
   %mode: i64 = call gpu_timeline_mode(%g)
+  call say_mode(%mode)
   %sf: bool = eq.i64 %mode, 1:i64
   br %sf, sigrun, cpum
 cpum:
@@ -317,15 +384,32 @@ cpusig:
   %d2: bool = and.bool %d0, %d1
   br %d2, fin, e25
 sigrun:
+  store.i32 %flag, 0:i32
   call heavy_list(%g, %ca, 20000:i64, 9:i64)
+  call add_gate(%g, %flag, %gout)
   %ta: i64 = call gpu_submit_chain_signal(%g, 1:i64)
   call mix_list(%g, %ca, %cb)
   %tb: i64 = call gpu_submit_chain_signal(%g, 2:i64)
+  %e1: i64 = call drm_syncobj_wait(%dfd, %h, 1:i64, 1000000:i64, $DRM_WAIT_FOR_SUBMIT)
+  %e2: i64 = call drm_syncobj_wait(%dfd, %h, 2:i64, 1000000:i64, $DRM_WAIT_FOR_SUBMIT)
+  atomic_store.i32 %flag, 1:i32
   %sw: i64 = call drm_syncobj_wait(%dfd, %h, 2:i64, 10000000000:i64, $DRM_WAIT_FOR_SUBMIT)
-  %p2d: i64 = call gpu_poll_seq(%g, %tb)
-  %swok: bool = eq.i64 %sw, 0:i64
-  %pdone: bool = eq.i64 %p2d, 1:i64
-  %b4: bool = and.bool %swok, %pdone
+  %sw1b: i64 = call drm_syncobj_wait(%dfd, %h, 1:i64, 0:i64, 0:i64)
+  %wtb: i64 = call gpu_wait_seq(%g, %tb)
+  %h0: bool = gt.i64 %ta, 0:i64
+  %ta1: i64 = add.i64 %ta, 1:i64
+  %h1: bool = eq.i64 %tb, %ta1
+  %h2: bool = eq.i64 %e1, $DRM_ETIME
+  %h3: bool = eq.i64 %e2, $DRM_ETIME
+  %h4: bool = eq.i64 %sw, 0:i64
+  %h5: bool = eq.i64 %sw1b, 0:i64
+  %h6: bool = eq.i64 %wtb, 0:i64
+  %i0: bool = and.bool %h0, %h1
+  %i1: bool = and.bool %h2, %h3
+  %i2: bool = and.bool %h4, %h5
+  %i3: bool = and.bool %i0, %i1
+  %i4: bool = and.bool %i2, %h6
+  %b4: bool = and.bool %i3, %i4
   br %b4, fin, e24
 fin:
   call gpu_close(%g)

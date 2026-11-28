@@ -386,6 +386,7 @@ entry:
 
 fn gpu_submit_chain_signal(%g: ptr, %point: i64) -> i64 {
 entry:
+  %drain: i64 = call gpu_wait(%g)
   %sp: ptr = ptradd.ptr %g, $GPU_SIGNAL
   store.i64 %sp, %point
   %r: i64 = call gpu_request(%g, $GPU_CMD_CHAIN)

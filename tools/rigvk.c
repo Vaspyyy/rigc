@@ -2237,7 +2237,7 @@ static int submit_plain(Step *steps, uint64_t count) {
   VK(vkBeginCommandBuffer(cmd, &bi));
   if (queries) {
     vkCmdResetQueryPool(cmd, queries, 0, count+1);
-    vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, queries, 0);
+    vkCmdWriteTimestamp(cmd, chain_mode ? VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, queries, 0);
   }
   if (descriptors) {
     for (int i = 0; i < 2; ++i) start_texture(&dummy[i]);
@@ -2367,7 +2367,12 @@ static int chain_oldest(void) {
 }
 
 static void chain_collect(void) {
-  for (int k; (k = chain_oldest()) >= 0 && vkGetFenceStatus(dev, cslot[k].fence) == VK_SUCCESS;) chain_finish(k);
+  for (int k; (k = chain_oldest()) >= 0;) {
+    VkResult fr = vkGetFenceStatus(dev, cslot[k].fence);
+    if (fr == VK_NOT_READY) break;
+    VK(fr);
+    chain_finish(k);
+  }
 }
 
 static void chain_drain(void) {
@@ -2415,7 +2420,7 @@ static int64_t chain_poll(uint64_t seq) {
 }
 
 static int64_t chain_wait(uint64_t seq) {
-  if (!seq || seq > chain_last) return -1;
+  if (!seq || seq > chain_last || seq + NCHAIN <= chain_last) return -1;
   while (chain_done < seq) chain_finish(chain_oldest());
   ChainRes *r = &cres[seq % NCHAIN];
   if (r->seq != seq) return -1;
@@ -2428,7 +2433,7 @@ static int64_t chain_wait(uint64_t seq) {
 static int64_t chain_steps(uint64_t seq, uint64_t off) {
   chain_collect();
   ChainRes *r = &cres[seq % NCHAIN];
-  if (!seq || seq > chain_done || r->seq != seq || off % 8 || off > heap_size || r->count * 8 > heap_size - off) return -1;
+  if (!seq || seq > chain_done || seq + NCHAIN <= chain_last || r->seq != seq || off % 8 || off > heap_size || r->count * 8 > heap_size - off) return -1;
   memcpy(shm + heap_off + off, r->step_ns, r->count * 8);
   return (int64_t)r->count;
 }
