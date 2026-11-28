@@ -2357,6 +2357,7 @@ static void parse_body(void) {
         Opnd a = operand();
         nocomma(a);
         need(a, TI);
+        if ((w->vals[a.id].fl & VF_CONST) && w->vals[a.id].bits >> 16) fail("bad_literal", a.s, a.e, "MXCSR value with bits 16-63 clear");
         Ins x = mk(O_MXCSR, TV);
         x.sub = 1;
         x.a = a.id;

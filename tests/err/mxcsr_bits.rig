@@ -1,0 +1,5 @@
+fn main() -> i64 {
+entry:
+  mxcsr_set 0x10001f80:i64
+  ret 0:i64
+}

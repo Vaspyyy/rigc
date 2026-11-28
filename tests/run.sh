@@ -266,6 +266,7 @@ err mxcsr_kernel not_in_kernel
 err mxcsr_get_kernel not_in_kernel
 err mxcsr_type type_mismatch
 err mxcsr_pure effect_violation
+err mxcsr_bits bad_literal
 
 GPU_E2E="e2e_texture_heap e2e_calls e2e_vram stencil e2e_fpops e2e_math e2e_cfg e2e_i32 e2e_trans e2e_vec4 e2e_vec4ops e2e_i32x4 e2e_uns e2e_atomics e2e_atomicf e2e_shared e2e_tex e2e_kcpu e2e_async e2e_export e2e_cfg2 e2e_noinline e2e_nestloop"
 GPU_VAL="dup_types tex_ops e2e_pcache e2e_signal e2e_listcost e2e_contract"
