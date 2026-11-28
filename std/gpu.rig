@@ -31,6 +31,23 @@ const GPU_ATOMIC_ADD: i64 = 568:i64
 const GPU_LIMIT: i64 = 576:i64
 const GPU_TEXTURES: i64 = 584:i64
 const GPU_PENDING: i64 = 592:i64
+const GPU_EXPORTS: i64 = 720:i64
+const GPU_EXPORT_SKIP: i64 = 728:i64
+const GPU_EXPORT_MODS: i64 = 1024:i64
+const GPU_EXPORT_MAX_MODS: i64 = 64:i64
+const GPU_EXPORT_INFO: i64 = 1600:i64
+const GPU_EXPORT_INFO_BYTES: i64 = 72:i64
+const GPU_CMD_TEX_EXPORT: i64 = 7:i64
+const GPU_CMD_TEX_INFO: i64 = 8:i64
+const GPU_FD_EPERM: i64 = -5:i64
+const GPU_FD_FAILED: i64 = -6:i64
+const DRM_FOURCC_AB24: i64 = 0x34324241:i64
+const DRM_FOURCC_XB24: i64 = 0x34324258:i64
+const DRM_FOURCC_AB30: i64 = 0x30334241:i64
+const DRM_FOURCC_XB30: i64 = 0x30334258:i64
+const DRM_FOURCC_AB4H: i64 = 0x48344241:i64
+const DRM_FOURCC_XB4H: i64 = 0x48344258:i64
+const DRM_MOD_LINEAR: i64 = 0:i64
 const GPU_ARGV: i64 = 600:i64
 const GPU_ARGV1: i64 = add.i64 $GPU_ARGV, 8:i64
 const GPU_TS_SEC: i64 = 704:i64
@@ -680,4 +697,79 @@ entry:
   %p: ptr = ptradd.ptr %g, $GPU_TEXTURES
   %v: i64 = load.i64 %p
   ret %v
+}
+
+fn gpu_tex_exports(%g: ptr) -> i64 {
+entry:
+  %p: ptr = ptradd.ptr %g, $GPU_EXPORTS
+  %v: i64 = load.i64 %p
+  ret %v
+}
+
+fn gpu_export_skip(%g: ptr, %mask: i64) -> void {
+entry:
+  %drain: i64 = call gpu_wait(%g)
+  %p: ptr = ptradd.ptr %g, $GPU_EXPORT_SKIP
+  store.i64 %p, %mask
+  ret
+}
+
+fn gpu_tex_export(%g: ptr, %id: i64, %w: i64, %h: i64, %fourcc: i64, %mods: ptr) -> i64 {
+entry:
+  %drain: i64 = call gpu_wait(%g)
+  %n: i64 = load.i64 %mods
+  %neg: bool = lt.i64 %n, 1:i64
+  %big: bool = gt.i64 %n, $GPU_EXPORT_MAX_MODS
+  %bad: bool = or.bool %neg, %big
+  br %bad, fail, copy
+fail:
+  ret -1:i64
+copy:
+  %dst: ptr = ptradd.ptr %g, $GPU_EXPORT_MODS
+  %n1: i64 = add.i64 %n, 1:i64
+  %bytes: i64 = mul.i64 %n1, 8:i64
+  call mem_copy(%dst, %mods, %bytes)
+  %p0: ptr = ptradd.ptr %g, $GPU_TEX_ID
+  store.i64 %p0, %id
+  %p1: ptr = ptradd.ptr %g, $GPU_TEX_W
+  store.i64 %p1, %w
+  %p2: ptr = ptradd.ptr %g, $GPU_TEX_H
+  store.i64 %p2, %h
+  %p3: ptr = ptradd.ptr %g, $GPU_TEX_D
+  store.i64 %p3, %fourcc
+  %status: i64 = call gpu_request(%g, $GPU_CMD_TEX_EXPORT)
+  ret %status
+}
+
+fn gpu_tex_export_info(%g: ptr, %id: i64, %out: ptr) -> i64 {
+entry:
+  %p0: ptr = ptradd.ptr %g, $GPU_TEX_ID
+  store.i64 %p0, %id
+  %st: i64 = call gpu_request(%g, $GPU_CMD_TEX_INFO)
+  %bad: bool = ne.i64 %st, 0:i64
+  br %bad, fail(%st), got
+fail(%e: i64):
+  ret %e
+got:
+  %src: ptr = ptradd.ptr %g, $GPU_EXPORT_INFO
+  call mem_copy(%out, %src, $GPU_EXPORT_INFO_BYTES)
+  %hfd: i64 = load.i64 %out
+  %pidp: ptr = ptradd.ptr %g, $GPU_PID
+  %pid: i64 = load.i64 %pidp
+  %pfd: i64 = syscall 434:i64, %pid, 0:i64
+  %pbad: bool = lt.i64 %pfd, 0:i64
+  br %pbad, xfail(%pfd), take
+take:
+  %fd: i64 = syscall 438:i64, %pfd, %hfd, 0:i64
+  %c: i64 = syscall 3:i64, %pfd
+  %fbad: bool = lt.i64 %fd, 0:i64
+  br %fbad, xfail(%fd), ok
+xfail(%err: i64):
+  %eperm: bool = eq.i64 %err, -1:i64
+  %code: i64 = select.i64 %eperm, $GPU_FD_EPERM, $GPU_FD_FAILED
+  store.i64 %out, -1:i64
+  ret %code
+ok:
+  store.i64 %out, %fd
+  ret %fd
 }

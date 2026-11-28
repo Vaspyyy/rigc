@@ -1,0 +1,244 @@
+import "std/time.rig"
+
+const DRM_IOCTL_SYNCOBJ_CREATE: i64 = 0xc00864bf:i64
+const DRM_IOCTL_SYNCOBJ_DESTROY: i64 = 0xc00864c0:i64
+const DRM_IOCTL_SYNCOBJ_HANDLE_TO_FD: i64 = 0xc01864c1:i64
+const DRM_IOCTL_SYNCOBJ_FD_TO_HANDLE: i64 = 0xc01864c2:i64
+const DRM_IOCTL_SYNCOBJ_TIMELINE_WAIT: i64 = 0xc03064ca:i64
+const DRM_IOCTL_SYNCOBJ_QUERY: i64 = 0xc01864cb:i64
+const DRM_IOCTL_SYNCOBJ_TIMELINE_SIGNAL: i64 = 0xc01864cd:i64
+const DRM_IOCTL_SYNCOBJ_EVENTFD: i64 = 0xc01864cf:i64
+const DRM_WAIT_ALL: i64 = 1:i64
+const DRM_WAIT_FOR_SUBMIT: i64 = 2:i64
+const DRM_WAIT_AVAILABLE: i64 = 4:i64
+const DRM_ETIME: i64 = -62:i64
+
+fn drm_render_open() -> i64 {
+entry:
+  %path: ptr = alloca 32:i64
+  %s: ptr = str "/dev/dri/renderD128\0"
+  call drm_copy(%path, %s, 20:i64)
+  br try(128:i64)
+try(%m: i64):
+  %more: bool = lt.i64 %m, 136:i64
+  br %more, one(%m), none
+one(%n: i64):
+  %d2: i64 = rem.i64 %n, 10:i64
+  %t: i64 = div.i64 %n, 10:i64
+  %d1: i64 = rem.i64 %t, 10:i64
+  %d0: i64 = div.i64 %n, 100:i64
+  %p0: ptr = ptradd.ptr %path, 16:i64
+  %c0: i64 = add.i64 %d0, 48:i64
+  store8.i64 %p0, %c0
+  %p1: ptr = ptradd.ptr %path, 17:i64
+  %c1: i64 = add.i64 %d1, 48:i64
+  store8.i64 %p1, %c1
+  %p2: ptr = ptradd.ptr %path, 18:i64
+  %c2: i64 = add.i64 %d2, 48:i64
+  store8.i64 %p2, %c2
+  %fd: i64 = syscall 257:i64, -100:i64, %path, 0x80002:i64, 0:i64
+  %ok: bool = ge.i64 %fd, 0:i64
+  %n2: i64 = add.i64 %n, 1:i64
+  br %ok, got(%fd), try(%n2)
+got(%f: i64):
+  ret %f
+none:
+  ret -2:i64
+}
+
+fn drm_copy(%d: ptr, %s: ptr, %n: i64) -> void
+  effects [leaf]
+{
+entry:
+  br l(0:i64)
+l(%i: i64):
+  %more: bool = lt.i64 %i, %n
+  br %more, c(%i), done
+c(%j: i64):
+  %sp: ptr = ptradd.ptr %s, %j
+  %dp: ptr = ptradd.ptr %d, %j
+  %b: i64 = load8.i64 %sp
+  store8.i64 %dp, %b
+  %j2: i64 = add.i64 %j, 1:i64
+  br l(%j2)
+done:
+  ret
+}
+
+fn drm_syncobj_create(%fd: i64, %signaled: i64) -> i64 {
+entry:
+  %a: ptr = alloca 8:i64
+  store32.i64 %a, 0:i64
+  %fp: ptr = ptradd.ptr %a, 4:i64
+  %fl: i64 = and.i64 %signaled, 1:i64
+  store32.i64 %fp, %fl
+  %r: i64 = syscall 16:i64, %fd, $DRM_IOCTL_SYNCOBJ_CREATE, %a
+  %bad: bool = lt.i64 %r, 0:i64
+  br %bad, fail(%r), ok
+fail(%e: i64):
+  ret %e
+ok:
+  %h: i64 = load32.i64 %a
+  ret %h
+}
+
+fn drm_syncobj_destroy(%fd: i64, %h: i64) -> i64 {
+entry:
+  %a: ptr = alloca 8:i64
+  store32.i64 %a, %h
+  %pp: ptr = ptradd.ptr %a, 4:i64
+  store32.i64 %pp, 0:i64
+  %r: i64 = syscall 16:i64, %fd, $DRM_IOCTL_SYNCOBJ_DESTROY, %a
+  ret %r
+}
+
+fn drm_syncobj_export(%fd: i64, %h: i64) -> i64 {
+entry:
+  %a: ptr = alloca 24:i64
+  store32.i64 %a, %h
+  %fp: ptr = ptradd.ptr %a, 4:i64
+  store32.i64 %fp, 0:i64
+  %dp: ptr = ptradd.ptr %a, 8:i64
+  store32.i64 %dp, 0xffffffff:i64
+  %padp: ptr = ptradd.ptr %a, 12:i64
+  store32.i64 %padp, 0:i64
+  %pp: ptr = ptradd.ptr %a, 16:i64
+  store.i64 %pp, 0:i64
+  %r: i64 = syscall 16:i64, %fd, $DRM_IOCTL_SYNCOBJ_HANDLE_TO_FD, %a
+  %bad: bool = lt.i64 %r, 0:i64
+  br %bad, fail(%r), ok
+fail(%e: i64):
+  ret %e
+ok:
+  %out: i64 = load32.i64 %dp
+  ret %out
+}
+
+fn drm_syncobj_import(%fd: i64, %sfd: i64) -> i64 {
+entry:
+  %a: ptr = alloca 24:i64
+  store32.i64 %a, 0:i64
+  %fp: ptr = ptradd.ptr %a, 4:i64
+  store32.i64 %fp, 0:i64
+  %dp: ptr = ptradd.ptr %a, 8:i64
+  store32.i64 %dp, %sfd
+  %padp: ptr = ptradd.ptr %a, 12:i64
+  store32.i64 %padp, 0:i64
+  %pp: ptr = ptradd.ptr %a, 16:i64
+  store.i64 %pp, 0:i64
+  %r: i64 = syscall 16:i64, %fd, $DRM_IOCTL_SYNCOBJ_FD_TO_HANDLE, %a
+  %bad: bool = lt.i64 %r, 0:i64
+  br %bad, fail(%r), ok
+fail(%e: i64):
+  ret %e
+ok:
+  %h: i64 = load32.i64 %a
+  ret %h
+}
+
+fn drm_syncobj_array(%fd: i64, %cmd: i64, %h: i64, %point: ptr) -> i64 {
+entry:
+  %hs: ptr = alloca 8:i64
+  store32.i64 %hs, %h
+  %a: ptr = alloca 24:i64
+  %hi: i64 = ptrtoint.i64 %hs
+  store.i64 %a, %hi
+  %pp: ptr = ptradd.ptr %a, 8:i64
+  %pi: i64 = ptrtoint.i64 %point
+  store.i64 %pp, %pi
+  %cp: ptr = ptradd.ptr %a, 16:i64
+  store32.i64 %cp, 1:i64
+  %fp: ptr = ptradd.ptr %a, 20:i64
+  store32.i64 %fp, 0:i64
+  %r: i64 = syscall 16:i64, %fd, %cmd, %a
+  ret %r
+}
+
+fn drm_syncobj_signal(%fd: i64, %h: i64, %point: i64) -> i64 {
+entry:
+  %p: ptr = alloca 8:i64
+  store.i64 %p, %point
+  %r: i64 = call drm_syncobj_array(%fd, $DRM_IOCTL_SYNCOBJ_TIMELINE_SIGNAL, %h, %p)
+  ret %r
+}
+
+fn drm_syncobj_query(%fd: i64, %h: i64) -> i64 {
+entry:
+  %p: ptr = alloca 8:i64
+  store.i64 %p, 0:i64
+  %r: i64 = call drm_syncobj_array(%fd, $DRM_IOCTL_SYNCOBJ_QUERY, %h, %p)
+  %bad: bool = lt.i64 %r, 0:i64
+  br %bad, fail(%r), ok
+fail(%e: i64):
+  ret %e
+ok:
+  %v: i64 = load.i64 %p
+  ret %v
+}
+
+fn drm_syncobj_wait(%fd: i64, %h: i64, %point: i64, %timeout_ns: i64, %flags: i64) -> i64 {
+entry:
+  %hs: ptr = alloca 8:i64
+  store32.i64 %hs, %h
+  %ps: ptr = alloca 8:i64
+  store.i64 %ps, %point
+  %now: i64 = call time_now_ns()
+  %neg: bool = lt.i64 %timeout_ns, 0:i64
+  %lim: i64 = sub.i64 9223372036854775807:i64, %now
+  %big: bool = ge.i64 %timeout_ns, %lim
+  %inf: bool = or.bool %neg, %big
+  %sum: i64 = add.i64 %now, %timeout_ns
+  %abs: i64 = select.i64 %inf, 9223372036854775807:i64, %sum
+  %a: ptr = alloca 48:i64
+  %hi: i64 = ptrtoint.i64 %hs
+  store.i64 %a, %hi
+  %a8: ptr = ptradd.ptr %a, 8:i64
+  %pi: i64 = ptrtoint.i64 %ps
+  store.i64 %a8, %pi
+  %a16: ptr = ptradd.ptr %a, 16:i64
+  store.i64 %a16, %abs
+  %a24: ptr = ptradd.ptr %a, 24:i64
+  store32.i64 %a24, 1:i64
+  %a28: ptr = ptradd.ptr %a, 28:i64
+  store32.i64 %a28, %flags
+  %a32: ptr = ptradd.ptr %a, 32:i64
+  store.i64 %a32, 0:i64
+  %a40: ptr = ptradd.ptr %a, 40:i64
+  store.i64 %a40, 0:i64
+  %r: i64 = syscall 16:i64, %fd, $DRM_IOCTL_SYNCOBJ_TIMELINE_WAIT, %a
+  ret %r
+}
+
+fn drm_syncobj_eventfd(%fd: i64, %h: i64, %point: i64, %efd: i64, %flags: i64) -> i64 {
+entry:
+  %a: ptr = alloca 24:i64
+  store32.i64 %a, %h
+  %fp: ptr = ptradd.ptr %a, 4:i64
+  store32.i64 %fp, %flags
+  %pp: ptr = ptradd.ptr %a, 8:i64
+  store.i64 %pp, %point
+  %ep: ptr = ptradd.ptr %a, 16:i64
+  store.i64 %ep, %efd
+  %r: i64 = syscall 16:i64, %fd, $DRM_IOCTL_SYNCOBJ_EVENTFD, %a
+  ret %r
+}
+
+fn drm_eventfd_new() -> i64 {
+entry:
+  %r: i64 = syscall 290:i64, 0:i64, 0x80800:i64
+  ret %r
+}
+
+fn drm_eventfd_take(%efd: i64) -> i64 {
+entry:
+  %b: ptr = alloca 8:i64
+  store.i64 %b, 0:i64
+  %r: i64 = syscall 0:i64, %efd, %b, 8:i64
+  %bad: bool = lt.i64 %r, 0:i64
+  br %bad, fail(%r), ok
+fail(%e: i64):
+  ret %e
+ok:
+  %v: i64 = load.i64 %b
+  ret %v
+}

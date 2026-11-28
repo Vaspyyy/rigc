@@ -68,7 +68,7 @@ fn tex_texel_bytes(%fmt: i64) -> i64
 {
 entry:
   %sh: i64 = mul.i64 %fmt, 8:i64
-  %t: i64 = shr.i64 1127068205581314:i64, %sh
+  %t: i64 = shr.i64 289357444357293058:i64, %sh
   %b: i64 = and.i64 %t, 255:i64
   ret %b
 }
@@ -206,10 +206,31 @@ f32r:
   br done(%vx)
 other2:
   %is4: bool = eq.i64 %fmt, 4:i64
-  br %is4, f32rgba, u8s
+  br %is4, f32rgba, other3
 f32rgba:
   %q: f32x4 = loadu.f32x4 %p
   br done(%q)
+other3:
+  %is7: bool = eq.i64 %fmt, 7:i64
+  br %is7, a2b10, u8s
+a2b10:
+  %w: i64 = load32.i64 %p
+  %wr: i64 = and.i64 %w, 1023:i64
+  %w10: i64 = shr.i64 %w, 10:i64
+  %wg: i64 = and.i64 %w10, 1023:i64
+  %w20: i64 = shr.i64 %w, 20:i64
+  %wb: i64 = and.i64 %w20, 1023:i64
+  %wa: i64 = shr.i64 %w, 30:i64
+  %fr: f32 = sitofp.f32 %wr
+  %fg: f32 = sitofp.f32 %wg
+  %fb: f32 = sitofp.f32 %wb
+  %fa: f32 = sitofp.f32 %wa
+  %nr: f32 = div.f32 %fr, 1023.0:f32
+  %ng: f32 = div.f32 %fg, 1023.0:f32
+  %nb: f32 = div.f32 %fb, 1023.0:f32
+  %na: f32 = div.f32 %fa, 3.0:f32
+  %t4: f32x4 = vec4.f32x4 %nr, %ng, %nb, %na
+  br done(%t4)
 u8s:
   %b0: i64 = load8.i64 %p
   %u0: f32 = call tex_unorm(%b0)
@@ -484,6 +505,18 @@ entry:
   ret %i
 }
 
+fn tex_unenc(%v: f32, %scale: f32) -> i64
+  effects [pure, leaf]
+{
+entry:
+  %a: f32 = max.f32 %v, 0.0:f32
+  %b: f32 = min.f32 %a, 1.0:f32
+  %s: f32 = mul.f32 %b, %scale
+  %r: f32 = round.f32 %s
+  %i: i64 = fptosi.i64 %r
+  ret %i
+}
+
 fn tex_store(%id: i64, %x: i32, %y: i32, %z: i32, %v: f32x4) -> void {
 entry:
   %e: ptr = call tex_entry(%id)
@@ -547,9 +580,25 @@ f32r:
   br end
 other2:
   %is4: bool = eq.i64 %fmt, 4:i64
-  br %is4, f32rgba, u8s
+  br %is4, f32rgba, other3
 f32rgba:
   storeu.f32x4 %p, %v
+  br end
+other3:
+  %is7: bool = eq.i64 %fmt, 7:i64
+  br %is7, a2b10, u8s
+a2b10:
+  %er: i64 = call tex_unenc(%c0, 1023.0:f32)
+  %eg: i64 = call tex_unenc(%c1, 1023.0:f32)
+  %eb: i64 = call tex_unenc(%c2, 1023.0:f32)
+  %ea: i64 = call tex_unenc(%c3, 3.0:f32)
+  %sg: i64 = shl.i64 %eg, 10:i64
+  %sb: i64 = shl.i64 %eb, 20:i64
+  %sa: i64 = shl.i64 %ea, 30:i64
+  %o1: i64 = or.i64 %er, %sg
+  %o2: i64 = or.i64 %o1, %sb
+  %o3: i64 = or.i64 %o2, %sa
+  store32.i64 %p, %o3
   br end
 u8s:
   %b0: i64 = call tex_u8enc(%c0)

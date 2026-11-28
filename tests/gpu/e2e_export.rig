@@ -1,0 +1,569 @@
+import "std/gpu.rig"
+import "std/kcpu.rig"
+import "std/tex.rig"
+import "std/fmt.rig"
+
+kernel fn pat(%slot: i32, %w: i64, %h: i64, %s: f32) -> void
+  workgroup [8, 8, 1]
+{
+entry:
+  %x: i64 = global_id 0:i64
+  %y: i64 = global_id 1:i64
+  %inx: bool = lt.i64 %x, %w
+  %iny: bool = lt.i64 %y, %h
+  %in: bool = and.bool %inx, %iny
+  br %in, body, done
+body:
+  %xf: f32 = sitofp.f32 %x
+  %yf: f32 = sitofp.f32 %y
+  %q: f32 = mul.f32 %s, 0.25:f32
+  %r: f32 = fma.f32 %xf, %s, %q
+  %g: f32 = fma.f32 %yf, %s, %q
+  %b: f32 = fma.f32 40.0:f32, %s, %q
+  %v: f32x4 = vec4.f32x4 %r, %g, %b, 1.0:f32
+  %xi: i32 = trunc.i32 %x
+  %yi: i32 = trunc.i32 %y
+  imgstore2d.f32x4 %slot, %xi, %yi, %v
+  br done
+done:
+  ret
+}
+
+fn fdcount(%path: ptr) -> i64 {
+entry:
+  %it: ptr = call dir_open(%path)
+  %none: bool = eq.ptr %it, 0:ptr
+  br %none, fail, loop(0:i64)
+fail:
+  ret -1:i64
+loop(%n: i64):
+  %e: ptr = call dir_next(%it)
+  %end: bool = eq.ptr %e, 0:ptr
+  %n2: i64 = add.i64 %n, 1:i64
+  br %end, done(%n), loop(%n2)
+done(%c: i64):
+  %cl: i64 = call dir_close(%it)
+  ret %c
+}
+
+fn run_checker(%checker: ptr, %manifest: ptr, %fd: i64, %envp: ptr) -> i64 {
+entry:
+  %argv: ptr = alloca 24:i64
+  store.ptr %argv, %checker
+  %a1: ptr = ptradd.ptr %argv, 8:i64
+  store.ptr %a1, %manifest
+  %a2: ptr = ptradd.ptr %argv, 16:i64
+  store.ptr %a2, 0:ptr
+  %pid: i64 = syscall 57:i64
+  %child: bool = eq.i64 %pid, 0:i64
+  br %child, kid, parent
+kid:
+  %f: i64 = syscall 72:i64, %fd, 2:i64, 0:i64
+  %e: i64 = syscall 59:i64, %checker, %argv, %envp
+  %x: i64 = syscall 60:i64, 127:i64
+  ret -1:i64
+parent:
+  %st: ptr = alloca 8:i64
+  store.i64 %st, 0:i64
+  %w: i64 = syscall 61:i64, %pid, %st, 0:i64, 0:i64
+  %s: i64 = load32.i64 %st
+  %s8: i64 = shr.i64 %s, 8:i64
+  %code: i64 = and.i64 %s8, 255:i64
+  %sig: i64 = and.i64 %s, 127:i64
+  %killed: bool = ne.i64 %sig, 0:i64
+  %r: i64 = select.i64 %killed, 200:i64, %code
+  ret %r
+}
+
+fn write_file(%path: ptr, %p: ptr, %n: i64) -> i64 {
+entry:
+  %fd: i64 = call io_open(%path, 0x241:i64, 420:i64)
+  %bad: bool = lt.i64 %fd, 0:i64
+  br %bad, fail(%fd), ok
+fail(%e: i64):
+  ret %e
+ok:
+  %w: i64 = call io_write_all(%fd, %p, %n)
+  %c: i64 = call io_close(%fd)
+  ret %w
+}
+
+fn one(%g: ptr, %k: i64, %desc: ptr, %mods: ptr, %ctx: ptr) -> i64 {
+entry:
+  %fourcc: i64 = load.i64 %desc
+  %dp1: ptr = ptradd.ptr %desc, 8:i64
+  %fmt: i64 = load.i64 %dp1
+  %dp2: ptr = ptradd.ptr %desc, 16:i64
+  %vkfmt: i64 = load.i64 %dp2
+  %dp3: ptr = ptradd.ptr %desc, 24:i64
+  %bpp: i64 = load.i64 %dp3
+  %dp4: ptr = ptradd.ptr %desc, 32:i64
+  %scale: f32 = load.f32 %dp4
+  %dir: ptr = load.ptr %ctx
+  %ckp: ptr = ptradd.ptr %ctx, 8:i64
+  %checker: ptr = load.ptr %ckp
+  %evp: ptr = ptradd.ptr %ctx, 16:i64
+  %envp: ptr = load.ptr %evp
+  %w: i64 = add.i64 %k, 93:i64
+  %h: i64 = add.i64 %k, 37:i64
+  %slot: i64 = and.i64 %k, 7:i64
+  %id: i64 = add.i64 %slot, 128:i64
+  %ex: i64 = call gpu_tex_export(%g, %id, %w, %h, %fourcc, %mods)
+  %exok: bool = eq.i64 %ex, 0:i64
+  br %exok, draw, fail(1:i64)
+draw:
+  %pc: ptr = call gpu_pc(%g)
+  %s32: i32 = trunc.i32 %slot
+  store.i32 %pc, %s32
+  %pc1: ptr = ptradd.ptr %pc, 8:i64
+  store.i64 %pc1, %w
+  %pc2: ptr = ptradd.ptr %pc, 16:i64
+  store.i64 %pc2, %h
+  %pc3: ptr = ptradd.ptr %pc, 24:i64
+  store.f32 %pc3, %scale
+  %w7: i64 = add.i64 %w, 7:i64
+  %gx: i64 = div.i64 %w7, 8:i64
+  %h7: i64 = add.i64 %h, 7:i64
+  %gy: i64 = div.i64 %h7, 8:i64
+  %heap: ptr = call gpu_heap(%g)
+  %dl: ptr = ptradd.ptr %heap, 65536:i64
+  %ddl: ptr = call gpu_addr(%g, %dl)
+  %ddli: i64 = ptrtoint.i64 %ddl
+  call gpu_begin(%g)
+  %name: ptr = str "pat\0"
+  %a1: i64 = call gpu_add_dispatch(%g, %name, %gx, %gy, 1:i64)
+  %a2: i64 = call gpu_add_tex_download(%g, %id, 0:i64, %ddl)
+  %sub: i64 = call gpu_submit(%g)
+  %subok: bool = eq.i64 %sub, 0:i64
+  br %subok, cpu, fail(2:i64)
+cpu:
+  %bytes0: i64 = mul.i64 %w, %h
+  %bytes: i64 = mul.i64 %bytes0, %bpp
+  %cbuf: ptr = ptradd.ptr %heap, 524288:i64
+  %opt: i64 = call tex_options(%fmt, 1:i64, 0:i64, 0:i64)
+  call tex_cpu_bind(%id, %w, %h, 1:i64, %opt)
+  call tex_cpu_mip(%id, 0:i64, %cbuf)
+  %cpc: ptr = alloca 128:i64
+  store.i32 %cpc, %s32
+  %c1: ptr = ptradd.ptr %cpc, 8:i64
+  store.i64 %c1, %w
+  %c2: ptr = ptradd.ptr %cpc, 16:i64
+  store.i64 %c2, %h
+  %c3: ptr = ptradd.ptr %cpc, 24:i64
+  store.f32 %c3, %scale
+  %cr: i64 = cpu_dispatch pat, %cpc, %gx, %gy, 1:i64
+  %same: bool = call mem_eq(%cbuf, %dl, %bytes)
+  br %same, dec, fail(3:i64)
+dec:
+  %is10: bool = eq.i64 %fmt, 7:i64
+  br %is10, dec10, info
+dec10:
+  %d10: bool = call chk10(%s32, %w, %h)
+  br %d10, info, fail(7:i64)
+info:
+  %inf: ptr = alloca 72:i64
+  %fd: i64 = call gpu_tex_export_info(%g, %id, %inf)
+  %fdok: bool = ge.i64 %fd, 0:i64
+  br %fdok, chk, fail(4:i64)
+chk:
+  %ip: ptr = ptradd.ptr %inf, 8:i64
+  %ifc: i64 = load.i64 %ip
+  %iwp: ptr = ptradd.ptr %inf, 40:i64
+  %iw: i64 = load.i64 %iwp
+  %ihp: ptr = ptradd.ptr %inf, 48:i64
+  %ih: i64 = load.i64 %ihp
+  %imp: ptr = ptradd.ptr %inf, 16:i64
+  %imod: i64 = load.i64 %imp
+  %isp: ptr = ptradd.ptr %inf, 24:i64
+  %istr: i64 = load.i64 %isp
+  %iop: ptr = ptradd.ptr %inf, 32:i64
+  %ioff: i64 = load.i64 %iop
+  %e1: bool = eq.i64 %ifc, %fourcc
+  %e2: bool = eq.i64 %iw, %w
+  %e3: bool = eq.i64 %ih, %h
+  %n: i64 = load.i64 %mods
+  br inlist(0:i64, 0:bool)
+inlist(%j: i64, %found: bool):
+  %jm: bool = lt.i64 %j, %n
+  br %jm, look(%j, %found), judged(%found)
+look(%j1: i64, %f1: bool):
+  %j8: i64 = mul.i64 %j1, 8:i64
+  %mp: ptr = ptradd.ptr %mods, %j8
+  %mp1: ptr = ptradd.ptr %mp, 8:i64
+  %mv: i64 = load.i64 %mp1
+  %hit: bool = eq.i64 %mv, %imod
+  %f2: bool = or.bool %f1, %hit
+  %j2: i64 = add.i64 %j1, 1:i64
+  br inlist(%j2, %f2)
+judged(%fnd: bool):
+  %e12: bool = and.bool %e1, %e2
+  %e123: bool = and.bool %e12, %e3
+  %all: bool = and.bool %e123, %fnd
+  br %all, files, cfail(%fd, 5:i64)
+files:
+  %ckn: bool = eq.ptr %checker, 0:ptr
+  br %ckn, nocheck(%fd), dofiles
+dofiles:
+  %bin: ptr = alloca 512:i64
+  %bn: ptr = alloca 32:i64
+  %bw: ptr = call w_new(-1:i64, 64:i64)
+  %bwb: ptr = ptradd.ptr %bw, 64:i64
+  %s1: ptr = str "exp_\0"
+  call w_cstr(%bw, %s1)
+  call w_i64(%bw, %k)
+  %s2: ptr = str ".bin\0"
+  call w_cstr(%bw, %s2)
+  call w_char(%bw, 0:i64)
+  %bl: i64 = call path_join(%bin, %dir, %bwb)
+  %wr: i64 = call write_file(%bin, %dl, %bytes)
+  %man: ptr = alloca 512:i64
+  %mw0: ptr = call w_new(-1:i64, 64:i64)
+  %mwb: ptr = ptradd.ptr %mw0, 64:i64
+  %s3: ptr = str "exp_\0"
+  call w_cstr(%mw0, %s3)
+  call w_i64(%mw0, %k)
+  %s4: ptr = str ".txt\0"
+  call w_cstr(%mw0, %s4)
+  call w_char(%mw0, 0:i64)
+  %ml: i64 = call path_join(%man, %dir, %mwb)
+  %mfd: i64 = call io_open(%man, 0x241:i64, 420:i64)
+  %mw: ptr = call w_new(%mfd, 4096:i64)
+  call w_i64(%mw, %fd)
+  call w_char(%mw, 32:i64)
+  call w_i64(%mw, %vkfmt)
+  call w_char(%mw, 32:i64)
+  call w_i64(%mw, %bpp)
+  call w_char(%mw, 32:i64)
+  call w_i64(%mw, %w)
+  call w_char(%mw, 32:i64)
+  call w_i64(%mw, %h)
+  call w_char(%mw, 32:i64)
+  call w_u64_hex(%mw, %imod)
+  call w_char(%mw, 32:i64)
+  call w_i64(%mw, %istr)
+  call w_char(%mw, 32:i64)
+  call w_i64(%mw, %ioff)
+  call w_char(%mw, 32:i64)
+  call w_cstr(%mw, %bin)
+  call w_char(%mw, 10:i64)
+  %fl: i64 = call w_flush(%mw)
+  %mc: i64 = call io_close(%mfd)
+  %rc: i64 = call run_checker(%checker, %man, %fd, %envp)
+  %rcok: bool = eq.i64 %rc, 0:i64
+  br %rcok, nocheck(%fd), cfail(%fd, 6:i64)
+nocheck(%fd2: i64):
+  %cl: i64 = syscall 3:i64, %fd2
+  ret 0:i64
+cfail(%fd3: i64, %code: i64):
+  %cl2: i64 = syscall 3:i64, %fd3
+  ret %code
+fail(%c: i64):
+  ret %c
+}
+
+fn lane_eq(%v: f32x4, %x: f32, %y: f32, %z: f32, %a: f32) -> bool {
+entry:
+  %v0: f32 = extract.f32 %v, 0:i64
+  %v1: f32 = extract.f32 %v, 1:i64
+  %v2: f32 = extract.f32 %v, 2:i64
+  %v3: f32 = extract.f32 %v, 3:i64
+  %e0: bool = eq.f32 %v0, %x
+  %e1: bool = eq.f32 %v1, %y
+  %e2: bool = eq.f32 %v2, %z
+  %e3: bool = eq.f32 %v3, %a
+  %e01: bool = and.bool %e0, %e1
+  %e23: bool = and.bool %e2, %e3
+  %e: bool = and.bool %e01, %e23
+  ret %e
+}
+
+fn chk10(%slot: i32, %w: i64, %h: i64) -> bool {
+entry:
+  %b: f32 = div.f32 40.0:f32, 1023.0:f32
+  br row(0:i64)
+row(%y: i64):
+  %ym: bool = lt.i64 %y, %h
+  br %ym, col(%y, 0:i64), yes
+col(%y1: i64, %x: i64):
+  %xm: bool = lt.i64 %x, %w
+  %y2: i64 = add.i64 %y1, 1:i64
+  br %xm, px(%y1, %x), row(%y2)
+px(%y3: i64, %x1: i64):
+  %xi: i32 = trunc.i32 %x1
+  %yi: i32 = trunc.i32 %y3
+  %v: f32x4 = imgload2d.f32x4 %slot, %xi, %yi
+  %xf: f32 = sitofp.f32 %x1
+  %yf: f32 = sitofp.f32 %y3
+  %r: f32 = div.f32 %xf, 1023.0:f32
+  %g: f32 = div.f32 %yf, 1023.0:f32
+  %ok: bool = call lane_eq(%v, %r, %g, %b, 1.0:f32)
+  %x2: i64 = add.i64 %x1, 1:i64
+  br %ok, col(%y3, %x2), no
+yes:
+  ret 1:bool
+no:
+  ret 0:bool
+}
+
+fn frames(%g: ptr) -> i64 {
+entry:
+  %name: ptr = str "pat\0"
+  br f(0:i64)
+f(%i: i64):
+  %more: bool = lt.i64 %i, 6:i64
+  br %more, go(%i), done
+go(%j: i64):
+  %ring: i64 = rem.i64 %j, 3:i64
+  %slot: i64 = add.i64 %ring, 12:i64
+  %bit: i64 = shl.i64 1:i64, %slot
+  %skip: i64 = xor.i64 0xffffffff:i64, %bit
+  call gpu_export_skip(%g, %skip)
+  %pc: ptr = call gpu_pc(%g)
+  %s32: i32 = trunc.i32 %slot
+  store.i32 %pc, %s32
+  %pc1: ptr = ptradd.ptr %pc, 8:i64
+  store.i64 %pc1, 16:i64
+  %pc2: ptr = ptradd.ptr %pc, 16:i64
+  store.i64 %pc2, 16:i64
+  %pc3: ptr = ptradd.ptr %pc, 24:i64
+  store.f32 %pc3, 0.0009765625:f32
+  call gpu_begin(%g)
+  %a: i64 = call gpu_add_dispatch(%g, %name, 2:i64, 2:i64, 1:i64)
+  %s: i64 = call gpu_submit(%g)
+  %ok: bool = eq.i64 %s, 0:i64
+  %j2: i64 = add.i64 %j, 1:i64
+  br %ok, f(%j2), bad(%s)
+bad(%e: i64):
+  call gpu_export_skip(%g, 0:i64)
+  ret %e
+done:
+  call gpu_export_skip(%g, 0:i64)
+  ret 0:i64
+}
+
+fn desc(%p: ptr, %fourcc: i64, %fmt: i64, %vk: i64, %bpp: i64, %scale: f32) -> ptr {
+entry:
+  %p4: ptr = ptradd.ptr %p, 32:i64
+  store.f32 %p4, %scale
+  store.i64 %p, %fourcc
+  %p1: ptr = ptradd.ptr %p, 8:i64
+  store.i64 %p1, %fmt
+  %p2: ptr = ptradd.ptr %p, 16:i64
+  store.i64 %p2, %vk
+  %p3: ptr = ptradd.ptr %p, 24:i64
+  store.i64 %p3, %bpp
+  ret %p
+}
+
+fn mods1(%p: ptr, %m: i64) -> ptr {
+entry:
+  store.i64 %p, 1:i64
+  %q: ptr = ptradd.ptr %p, 8:i64
+  store.i64 %q, %m
+  ret %p
+}
+
+fn modsk(%p: ptr) -> ptr {
+entry:
+  store.i64 %p, 7:i64
+  br l(0:i64)
+l(%i: i64):
+  %more: bool = lt.i64 %i, 6:i64
+  br %more, s(%i), last
+s(%j: i64):
+  %o: i64 = mul.i64 %j, 8:i64
+  %q0: ptr = ptradd.ptr %p, %o
+  %q: ptr = ptradd.ptr %q0, 8:i64
+  %v: i64 = add.i64 0x0300000000606010:i64, %j
+  store.i64 %q, %v
+  %j2: i64 = add.i64 %j, 1:i64
+  br l(%j2)
+last:
+  %ql: ptr = ptradd.ptr %p, 56:i64
+  store.i64 %ql, 0:i64
+  ret %p
+}
+
+fn pidpath(%dst: ptr, %pid: i64) -> void {
+entry:
+  %w: ptr = call w_new(-1:i64, 64:i64)
+  %wb: ptr = ptradd.ptr %w, 64:i64
+  %s5: ptr = str "/proc/\0"
+  call w_cstr(%w, %s5)
+  call w_i64(%w, %pid)
+  %s6: ptr = str "/fd\0"
+  call w_cstr(%w, %s6)
+  call w_char(%w, 0:i64)
+  call mem_copy(%dst, %wb, 64:i64)
+  ret
+}
+
+fn main(%argc: i64, %argv: ptr, %envp: ptr) -> i64 {
+entry:
+  %helper: ptr = str "build/rigvk\0"
+  %g: ptr = call gpu_open(%helper, 1048576:i64, 0:i64)
+  %null: bool = eq.ptr %g, 0:ptr
+  br %null, e10, opened
+opened:
+  %ex: i64 = call gpu_tex_exports(%g)
+  %noex: bool = eq.i64 %ex, 0:i64
+  br %noex, skip, setup
+skip:
+  call gpu_close(%g)
+  ret 0:i64
+setup:
+  %mod: ptr = spirv_module
+  %lr: i64 = call gpu_load(%g, %mod)
+  %ti: i64 = call tex_cpu_init()
+  %ctx: ptr = alloca 24:i64
+  %has: bool = ge.i64 %argc, 3:i64
+  %a1p: ptr = ptradd.ptr %argv, 8:i64
+  %a2p: ptr = ptradd.ptr %argv, 16:i64
+  br %has, args, noargs
+args:
+  %ck: ptr = load.ptr %a1p
+  %dr: ptr = load.ptr %a2p
+  store.ptr %ctx, %dr
+  %c8: ptr = ptradd.ptr %ctx, 8:i64
+  store.ptr %c8, %ck
+  br ready
+noargs:
+  %tmp: ptr = str "/tmp\0"
+  store.ptr %ctx, %tmp
+  %c8b: ptr = ptradd.ptr %ctx, 8:i64
+  store.ptr %c8b, 0:ptr
+  br ready
+ready:
+  %c16: ptr = ptradd.ptr %ctx, 16:i64
+  store.ptr %c16, %envp
+  %ml: ptr = alloca 72:i64
+  %mk: ptr = alloca 72:i64
+  %lin: ptr = call mods1(%ml, 0:i64)
+  %blk: ptr = call modsk(%mk)
+  %dsc: ptr = alloca 40:i64
+  %s10: f32 = div.f32 1.0:f32, 1023.0:f32
+  %s8: f32 = div.f32 1.0:f32, 255.0:f32
+  %d30: ptr = call desc(%dsc, $DRM_FOURCC_XB30, 7:i64, 64:i64, 4:i64, %s10)
+  %r0: i64 = call one(%g, 0:i64, %d30, %lin, %ctx)
+  %r1: i64 = call one(%g, 1:i64, %d30, %blk, %ctx)
+  %da24: ptr = call desc(%dsc, $DRM_FOURCC_AB24, 6:i64, 37:i64, 4:i64, %s8)
+  %r2: i64 = call one(%g, 2:i64, %da24, %lin, %ctx)
+  %dx24: ptr = call desc(%dsc, $DRM_FOURCC_XB24, 6:i64, 37:i64, 4:i64, %s8)
+  %r3: i64 = call one(%g, 3:i64, %dx24, %blk, %ctx)
+  %da4h: ptr = call desc(%dsc, $DRM_FOURCC_AB4H, 2:i64, 97:i64, 8:i64, 0.0009765625:f32)
+  %r4: i64 = call one(%g, 4:i64, %da4h, %lin, %ctx)
+  %dx4h: ptr = call desc(%dsc, $DRM_FOURCC_XB4H, 2:i64, 97:i64, 8:i64, 0.0009765625:f32)
+  %r5: i64 = call one(%g, 5:i64, %dx4h, %blk, %ctx)
+  %o1: i64 = or.i64 %r0, %r1
+  %o2: i64 = or.i64 %o1, %r2
+  %o3: i64 = or.i64 %o2, %r3
+  %o4: i64 = or.i64 %o3, %r4
+  %o5: i64 = or.i64 %o4, %r5
+  %fok: bool = eq.i64 %o5, 0:i64
+  br %fok, sel, fmtfail(%o5)
+fmtfail(%fc: i64):
+  call gpu_close(%g)
+  %fcc: i64 = add.i64 %fc, 20:i64
+  ret %fcc
+sel:
+  %bogus: ptr = alloca 24:i64
+  %bg: ptr = call mods1(%bogus, 0x123:i64)
+  %s1: i64 = call gpu_tex_export(%g, 135:i64, 16:i64, 16:i64, $DRM_FOURCC_XB30, %bg)
+  %two: ptr = alloca 24:i64
+  store.i64 %two, 2:i64
+  %t1: ptr = ptradd.ptr %two, 8:i64
+  store.i64 %t1, 0x123:i64
+  %t2: ptr = ptradd.ptr %two, 16:i64
+  store.i64 %t2, 0:i64
+  %s2: i64 = call gpu_tex_export(%g, 135:i64, 16:i64, 16:i64, $DRM_FOURCC_XB30, %two)
+  %inf: ptr = alloca 72:i64
+  %fd2: i64 = call gpu_tex_export_info(%g, 135:i64, %inf)
+  %m2p: ptr = ptradd.ptr %inf, 16:i64
+  %m2: i64 = load.i64 %m2p
+  %cfd: i64 = syscall 3:i64, %fd2
+  %s3: i64 = call gpu_tex_export(%g, 135:i64, 16:i64, 16:i64, 0x20203852:i64, %lin)
+  %s4: i64 = call gpu_tex_export(%g, 5:i64, 16:i64, 16:i64, $DRM_FOURCC_XB30, %lin)
+  %s5: i64 = call gpu_tex_export_info(%g, 136:i64, %inf)
+  %b1: bool = eq.i64 %s1, -1:i64
+  %b2: bool = eq.i64 %s2, 0:i64
+  %b3: bool = eq.i64 %m2, 0:i64
+  %b4: bool = eq.i64 %s3, -1:i64
+  %b5: bool = eq.i64 %s4, -1:i64
+  %b6: bool = eq.i64 %s5, -1:i64
+  %b12: bool = and.bool %b1, %b2
+  %b34: bool = and.bool %b3, %b4
+  %b56: bool = and.bool %b5, %b6
+  %b1234: bool = and.bool %b12, %b34
+  %ball: bool = and.bool %b1234, %b56
+  br %ball, clean, e30
+clean:
+  br wipe(128:i64)
+wipe(%id: i64):
+  %dd: i64 = call gpu_tex_destroy(%g, %id)
+  %id2: i64 = add.i64 %id, 1:i64
+  %wm: bool = lt.i64 %id2, 136:i64
+  br %wm, wipe(%id2), base
+base:
+  %b0: i64 = call gpu_tex_bytes(%g)
+  %self: ptr = str "/proc/self/fd\0"
+  %sf0: i64 = call fdcount(%self)
+  %hp: ptr = alloca 64:i64
+  %pidp: ptr = ptradd.ptr %g, $GPU_PID
+  %hpid: i64 = load.i64 %pidp
+  call pidpath(%hp, %hpid)
+  %hf0: i64 = call fdcount(%hp)
+  br resize(0:i64)
+resize(%i: i64):
+  %more: bool = lt.i64 %i, 200:i64
+  br %more, rs(%i), after
+rs(%j: i64):
+  %ring: i64 = rem.i64 %j, 3:i64
+  %rid: i64 = add.i64 %ring, 140:i64
+  %wj: i64 = rem.i64 %j, 37:i64
+  %rw: i64 = add.i64 %wj, 64:i64
+  %hj: i64 = rem.i64 %j, 23:i64
+  %rh: i64 = add.i64 %hj, 48:i64
+  %re: i64 = call gpu_tex_export(%g, %rid, %rw, %rh, $DRM_FOURCC_XB30, %blk)
+  %rinf: ptr = alloca 72:i64
+  %rfd: i64 = call gpu_tex_export_info(%g, %rid, %rinf)
+  %rc: i64 = syscall 3:i64, %rfd
+  %reok: bool = eq.i64 %re, 0:i64
+  %rfok: bool = ge.i64 %rfd, 0:i64
+  %rok: bool = and.bool %reok, %rfok
+  %j2: i64 = add.i64 %j, 1:i64
+  br %rok, resize(%j2), e40
+after:
+  %fr: i64 = call frames(%g)
+  %frok: bool = eq.i64 %fr, 0:i64
+  br %frok, after2, e42
+after2:
+  %d0: i64 = call gpu_tex_destroy(%g, 140:i64)
+  %d1: i64 = call gpu_tex_destroy(%g, 141:i64)
+  %d2: i64 = call gpu_tex_destroy(%g, 142:i64)
+  %b9: i64 = call gpu_tex_bytes(%g)
+  %sf9: i64 = call fdcount(%self)
+  %hf9: i64 = call fdcount(%hp)
+  %q1: bool = eq.i64 %b9, %b0
+  %q2: bool = eq.i64 %sf9, %sf0
+  %q3: bool = eq.i64 %hf9, %hf0
+  %q12: bool = and.bool %q1, %q2
+  %qa: bool = and.bool %q12, %q3
+  br %qa, fin, e41
+fin:
+  call gpu_close(%g)
+  ret 0:i64
+e10:
+  ret 10:i64
+e30:
+  call gpu_close(%g)
+  ret 30:i64
+e40:
+  call gpu_close(%g)
+  ret 40:i64
+e42:
+  call gpu_close(%g)
+  ret 42:i64
+e41:
+  call gpu_close(%g)
+  ret 41:i64
+}

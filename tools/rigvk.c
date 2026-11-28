@@ -16,7 +16,8 @@ enum {
   C_REQ = 0, C_DONE = 8, C_CMD = 16, C_STATUS = 24, C_SPV_OFF = 32, C_GX = 40, C_GY = 48, C_GZ = 56,
   C_DEV_BASE = 64, C_HEAP_OFF = 72, C_READY = 80, C_MODE = 88, C_FORCE_COPY = 96, C_PC = 128, C_NAME = 256, PC_BYTES = 128
 };
-enum { CMD_DISPATCH = 1, CMD_QUIT = 2, CMD_SUBMIT, CMD_PREPARE, CMD_TEX_CREATE, CMD_TEX_DESTROY };
+enum { CMD_DISPATCH = 1, CMD_QUIT = 2, CMD_SUBMIT, CMD_PREPARE, CMD_TEX_CREATE, CMD_TEX_DESTROY, CMD_TEX_EXPORT, CMD_TEX_INFO };
+enum { C_EXPORTS = 720, C_EXPORT_SKIP = 728, C_EXPORT_MODS = 1024, C_EXPORT_INFO = 1600, MAX_EXPORT_MODS = 64 };
 
 enum { C_VRAM_SIZE = 104, C_VRAM = 112, C_COUNT = 120, C_PARENT = 536, C_NS = 544, C_FAULT = 552,
        LIST_OFF = 1052672, STEP_SIZE = 512, MAX_STEPS = 2048, C_TEX_BYTES = 560, C_ATOMIC_ADD = 568, C_TEXTURES = 584, C_TEX_ARGS = 736 };
@@ -96,9 +97,9 @@ static int has_ext(const char *name) {
 enum { TEX3_COUNT = 128, TEX2_COUNT = 32, TEX_COUNT = TEX3_COUNT + TEX2_COUNT };
 static const VkFormat formats[] = {
   VK_FORMAT_R16_SFLOAT, VK_FORMAT_R16G16_SFLOAT, VK_FORMAT_R16G16B16A16_SFLOAT,
-  VK_FORMAT_R32_SFLOAT, VK_FORMAT_R32G32B32A32_SFLOAT, VK_FORMAT_R8_UNORM, VK_FORMAT_R8G8B8A8_UNORM
+  VK_FORMAT_R32_SFLOAT, VK_FORMAT_R32G32B32A32_SFLOAT, VK_FORMAT_R8_UNORM, VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_A2B10G10R10_UNORM_PACK32
 };
-static const uint32_t texel_bytes[] = {2, 4, 8, 4, 16, 1, 4};
+static const uint32_t texel_bytes[] = {2, 4, 8, 4, 16, 1, 4, 4};
 typedef struct {
   VkImage image;
   VkImageView sampled, storage;
@@ -106,8 +107,13 @@ typedef struct {
   VkExtent3D extent;
   VkDeviceSize bytes;
   uint32_t format, levels, sampler;
-  int initialized;
+  int initialized, export_fd, foreign;
+  uint64_t fourcc, modifier, stride, offset, plane_size;
 } Texture;
+static int export_support;
+static uint32_t qfam;
+static PFN_vkGetMemoryFdKHR get_memory_fd;
+static PFN_vkGetImageDrmFormatModifierPropertiesEXT get_image_modifier;
 static Texture textures[TEX_COUNT], dummy[2];
 static VkSampler samplers[4];
 static VkDescriptorSetLayout set_layout;
@@ -116,6 +122,7 @@ static VkDescriptorSet descriptors;
 static int memory_budget;
 
 static void free_texture(Texture *t) {
+  if (t->export_fd > 0) close(t->export_fd);
   vkDestroyImageView(dev, t->sampled, NULL);
   vkDestroyImageView(dev, t->storage, NULL);
   vkDestroyImage(dev, t->image, NULL);
@@ -172,6 +179,98 @@ static VkResult make_texture(Texture *t, int is2d, uint64_t w, uint64_t h, uint6
   return vkCreateImageView(dev, &vi, NULL, &t->storage);
 }
 
+static int fourcc_format(uint64_t fourcc) {
+  switch (fourcc) {
+  case 0x34324241: case 0x34324258: return 6;
+  case 0x30334241: case 0x30334258: return 7;
+  case 0x48344241: case 0x48344258: return 2;
+  default: return -1;
+  }
+}
+
+static VkResult make_export(Texture *t, uint64_t w, uint64_t h, uint64_t fourcc, const volatile uint64_t *mods, uint64_t nmods) {
+  int fmt = fourcc_format(fourcc);
+  if (!export_support || fmt < 0 || !w || !h || !nmods || nmods > MAX_EXPORT_MODS) return VK_ERROR_FORMAT_NOT_SUPPORTED;
+  VkFormat vf = formats[fmt];
+  VkImageUsageFlags usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+  VkFormatFeatureFlags need = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT | VK_FORMAT_FEATURE_TRANSFER_SRC_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
+  VkDrmFormatModifierPropertiesEXT mp[MAX_EXPORT_MODS * 2];
+  VkDrmFormatModifierPropertiesListEXT ml = {.sType = VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_EXT};
+  VkFormatProperties2 fp = {.sType = VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_2, .pNext = &ml};
+  vkGetPhysicalDeviceFormatProperties2(pd, vf, &fp);
+  if (ml.drmFormatModifierCount > MAX_EXPORT_MODS * 2) ml.drmFormatModifierCount = MAX_EXPORT_MODS * 2;
+  ml.pDrmFormatModifierProperties = mp;
+  vkGetPhysicalDeviceFormatProperties2(pd, vf, &fp);
+  uint64_t cand[MAX_EXPORT_MODS];
+  uint32_t nc = 0;
+  for (uint64_t i = 0; i < nmods; ++i)
+    for (uint32_t k = 0; k < ml.drmFormatModifierCount; ++k) {
+      if (mp[k].drmFormatModifier != mods[i] || mp[k].drmFormatModifierPlaneCount != 1 || (mp[k].drmFormatModifierTilingFeatures & need) != need) continue;
+      VkPhysicalDeviceImageDrmFormatModifierInfoEXT mi = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_DRM_FORMAT_MODIFIER_INFO_EXT,
+        .drmFormatModifier = mods[i], .sharingMode = VK_SHARING_MODE_EXCLUSIVE};
+      VkPhysicalDeviceExternalImageFormatInfo ei = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO, .pNext = &mi,
+        .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT};
+      VkPhysicalDeviceImageFormatInfo2 ii = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2, .pNext = &ei, .format = vf,
+        .type = VK_IMAGE_TYPE_2D, .tiling = VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT, .usage = usage};
+      VkExternalImageFormatProperties ep = {.sType = VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES};
+      VkImageFormatProperties2 ip = {.sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2, .pNext = &ep};
+      if (vkGetPhysicalDeviceImageFormatProperties2(pd, &ii, &ip) != VK_SUCCESS) continue;
+      if (!(ep.externalMemoryProperties.externalMemoryFeatures & VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT)) continue;
+      if (w > ip.imageFormatProperties.maxExtent.width || h > ip.imageFormatProperties.maxExtent.height) continue;
+      int dup = 0;
+      for (uint32_t q = 0; q < nc; ++q) dup |= cand[q] == mods[i];
+      if (!dup) cand[nc++] = mods[i];
+    }
+  if (!nc) return VK_ERROR_FORMAT_NOT_SUPPORTED;
+  VkImageDrmFormatModifierListCreateInfoEXT ml2 = {.sType = VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_LIST_CREATE_INFO_EXT, .drmFormatModifierCount = nc, .pDrmFormatModifiers = cand};
+  VkExternalMemoryImageCreateInfo emi = {.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO, .pNext = &ml2, .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT};
+  VkImageCreateInfo im = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .pNext = &emi, .imageType = VK_IMAGE_TYPE_2D, .format = vf,
+    .extent = {w, h, 1}, .mipLevels = 1, .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT, .usage = usage};
+  *t = (Texture){.extent = im.extent, .format = (uint32_t)fmt, .levels = 1, .fourcc = fourcc};
+  VkResult r = vkCreateImage(dev, &im, NULL, &t->image);
+  if (r != VK_SUCCESS) return r;
+  VkMemoryRequirements req;
+  vkGetImageMemoryRequirements(dev, t->image, &req);
+  uint32_t mt = find_mem(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+  if (mt == UINT32_MAX || !fits_budget(mt, req.size)) return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+  VkMemoryDedicatedAllocateInfo ded = {.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO, .image = t->image};
+  VkExportMemoryAllocateInfo ex = {.sType = VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO, .pNext = &ded, .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT};
+  VkMemoryAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .pNext = &ex, .allocationSize = req.size, .memoryTypeIndex = mt};
+  r = vkAllocateMemory(dev, &ai, NULL, &t->memory);
+  if (r != VK_SUCCESS) return r;
+  t->bytes = req.size;
+  r = vkBindImageMemory(dev, t->image, t->memory, 0);
+  if (r != VK_SUCCESS) return r;
+  VkImageViewCreateInfo vi = {.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = t->image, .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = vf,
+    .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+  r = vkCreateImageView(dev, &vi, NULL, &t->sampled);
+  if (r != VK_SUCCESS) return r;
+  r = vkCreateImageView(dev, &vi, NULL, &t->storage);
+  if (r != VK_SUCCESS) return r;
+  VkImageDrmFormatModifierPropertiesEXT ip = {.sType = VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_PROPERTIES_EXT};
+  r = get_image_modifier(dev, t->image, &ip);
+  if (r != VK_SUCCESS) return r;
+  t->modifier = ip.drmFormatModifier;
+  VkImageSubresource sub = {VK_IMAGE_ASPECT_MEMORY_PLANE_0_BIT_EXT, 0, 0};
+  VkSubresourceLayout lay;
+  vkGetImageSubresourceLayout(dev, t->image, &sub, &lay);
+  t->stride = lay.rowPitch;
+  t->offset = lay.offset;
+  t->plane_size = lay.size;
+  VkMemoryGetFdInfoKHR gi = {.sType = VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR, .memory = t->memory, .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT};
+  int fd = -1;
+  r = get_memory_fd(dev, &gi, &fd);
+  if (r != VK_SUCCESS) return r;
+  t->export_fd = fd;
+  return VK_SUCCESS;
+}
+
+static void export_info(uint64_t id, const Texture *t) {
+  volatile uint64_t *o = ctl(C_EXPORT_INFO);
+  o[0] = (uint64_t)t->export_fd; o[1] = t->fourcc; o[2] = t->modifier; o[3] = t->stride; o[4] = t->offset;
+  o[5] = t->extent.width; o[6] = t->extent.height; o[7] = t->plane_size; o[8] = id;
+}
+
 static void bind_texture(uint32_t id, const Texture *t) {
   uint32_t binding = id < TEX3_COUNT ? 0 : 2, slot = id < TEX3_COUNT ? id : id - TEX3_COUNT;
   VkDescriptorImageInfo infos[] = {{samplers[t->sampler], t->sampled, VK_IMAGE_LAYOUT_GENERAL}, {0, t->storage, VK_IMAGE_LAYOUT_GENERAL}};
@@ -208,14 +307,18 @@ static void init_textures(void) {
 
 static int texture_request(int create) {
   uint64_t id = *ctl(C_TEX_ARGS);
-  if (!descriptors || id >= TEX_COUNT || (!create && !textures[id].image)) return -1;
+  if (!descriptors || id >= TEX_COUNT || (!create && !textures[id].image) || (create == 2 && id < TEX3_COUNT)) return -1;
   Texture t = {0};
   if (create) {
-    VkResult r = make_texture(&t, id >= TEX3_COUNT, *ctl(C_TEX_ARGS+8), *ctl(C_TEX_ARGS+16), *ctl(C_TEX_ARGS+24), *ctl(C_TEX_ARGS+32));
+    VkResult r;
+    if (create == 2) {
+      uint64_t n = *ctl(C_EXPORT_MODS);
+      r = n > MAX_EXPORT_MODS ? VK_ERROR_FORMAT_NOT_SUPPORTED : make_export(&t, *ctl(C_TEX_ARGS+8), *ctl(C_TEX_ARGS+16), *ctl(C_TEX_ARGS+24), ctl(C_EXPORT_MODS+8), n);
+    } else r = make_texture(&t, id >= TEX3_COUNT, *ctl(C_TEX_ARGS+8), *ctl(C_TEX_ARGS+16), *ctl(C_TEX_ARGS+24), *ctl(C_TEX_ARGS+32));
     if (r != VK_SUCCESS) {
       if (r == VK_ERROR_DEVICE_LOST) vkfail("texture", r);
       free_texture(&t);
-      fprintf(stderr, "{\"err\":\"rigvk_texture\",\"result\":%d}\n", r);
+      if (create != 2 || r != VK_ERROR_FORMAT_NOT_SUPPORTED) fprintf(stderr, "{\"err\":\"rigvk_texture\",\"result\":%d}\n", r);
       return r == VK_ERROR_OUT_OF_DEVICE_MEMORY || r == VK_ERROR_OUT_OF_HOST_MEMORY ? -3 : -1;
     }
   }
@@ -223,7 +326,36 @@ static int texture_request(int create) {
   *ctl(C_TEX_BYTES) = *ctl(C_TEX_BYTES) - textures[id].bytes + t.bytes;
   free_texture(&textures[id]);
   textures[id] = t;
+  if (create == 2) export_info(id, &t);
   return 0;
+}
+
+static int texture_info(void) {
+  uint64_t id = *ctl(C_TEX_ARGS);
+  if (id >= TEX_COUNT || !textures[id].image || textures[id].export_fd <= 0) return -1;
+  export_info(id, &textures[id]);
+  return 0;
+}
+
+static int export_moves(int i, uint64_t skip) {
+  const Texture *t = &textures[i];
+  return t->image && t->export_fd > 0 && i >= TEX3_COUNT && !(skip >> (i - TEX3_COUNT) & 1);
+}
+
+static void foreign_barriers(int acquire, uint64_t skip) {
+  VkImageMemoryBarrier b[TEX_COUNT];
+  uint32_t n = 0;
+  for (int i = 0; i < TEX_COUNT; ++i) {
+    Texture *t = &textures[i];
+    if (!export_moves(i, skip) || (acquire && !t->foreign)) continue;
+    b[n++] = (VkImageMemoryBarrier){.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, .image = t->image,
+      .srcAccessMask = acquire ? 0 : VK_ACCESS_MEMORY_WRITE_BIT, .dstAccessMask = acquire ? VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT : 0,
+      .oldLayout = VK_IMAGE_LAYOUT_GENERAL, .newLayout = VK_IMAGE_LAYOUT_GENERAL,
+      .srcQueueFamilyIndex = acquire ? VK_QUEUE_FAMILY_FOREIGN_EXT : qfam, .dstQueueFamilyIndex = acquire ? qfam : VK_QUEUE_FAMILY_FOREIGN_EXT,
+      .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+  }
+  if (n) vkCmdPipelineBarrier(cmd, acquire ? VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT : VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                              acquire ? VK_PIPELINE_STAGE_ALL_COMMANDS_BIT : VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, NULL, 0, NULL, n, b);
 }
 
 static void start_texture(const Texture *t) {
@@ -282,9 +414,17 @@ static void init_vulkan(void) {
     lim->maxPerStageDescriptorStorageImages >= TEX_COUNT && lim->maxDescriptorSetStorageImages >= TEX_COUNT && lim->maxPerStageResources >= 2*TEX_COUNT;
   f2.features.shaderStorageImageReadWithoutFormat = f2.features.shaderStorageImageWriteWithoutFormat = texture_support;
   f2.features.shaderSampledImageArrayDynamicIndexing = f2.features.shaderStorageImageArrayDynamicIndexing = texture_support;
-  const char *exts[2];
+  const char *exts[8];
   uint32_t next = 0;
   if (host_import) exts[next++] = VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME;
+  export_support = texture_support && has_ext(VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME) && has_ext(VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME) &&
+                   has_ext(VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME) && has_ext(VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME);
+  if (export_support) {
+    exts[next++] = VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME;
+    exts[next++] = VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME;
+    exts[next++] = VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME;
+    exts[next++] = VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME;
+  }
   if (atomic.shaderBufferFloat32AtomicAdd) {
     exts[next++] = VK_EXT_SHADER_ATOMIC_FLOAT_EXTENSION_NAME;
     atomic = (VkPhysicalDeviceShaderAtomicFloatFeaturesEXT){.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_FLOAT_FEATURES_EXT, .shaderBufferFloat32AtomicAdd = VK_TRUE};
@@ -296,6 +436,13 @@ static void init_vulkan(void) {
                             .enabledExtensionCount = next, .ppEnabledExtensionNames = exts};
   VK(vkCreateDevice(pd, &dci, 0, &dev));
   vkGetDeviceQueue(dev, qf, 0, &queue);
+  qfam = qf;
+  if (export_support) {
+    get_memory_fd = (PFN_vkGetMemoryFdKHR)vkGetDeviceProcAddr(dev, "vkGetMemoryFdKHR");
+    get_image_modifier = (PFN_vkGetImageDrmFormatModifierPropertiesEXT)vkGetDeviceProcAddr(dev, "vkGetImageDrmFormatModifierPropertiesEXT");
+    export_support = get_memory_fd && get_image_modifier;
+    *ctl(C_EXPORTS) = (uint64_t)export_support;
+  }
 
   VkExternalMemoryBufferCreateInfo ext_buf = {.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO,
                                               .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT};
@@ -485,6 +632,7 @@ static int texture_step(const Step *s) {
 
 static int submit(Step *steps, uint64_t count) {
   if (count > MAX_STEPS) return invalid();
+  uint64_t skip = *ctl(C_EXPORT_SKIP);
   VK(vkResetCommandBuffer(cmd, 0));
   VkCommandBufferBeginInfo bi = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
   VK(vkBeginCommandBuffer(cmd, &bi));
@@ -495,6 +643,7 @@ static int submit(Step *steps, uint64_t count) {
   if (descriptors) {
     for (int i = 0; i < 2; ++i) start_texture(&dummy[i]);
     for (int i = 0; i < TEX_COUNT; ++i) start_texture(&textures[i]);
+    foreign_barriers(1, skip);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &descriptors, 0, NULL);
   }
   uint64_t hash = 0;
@@ -528,6 +677,7 @@ static int submit(Step *steps, uint64_t count) {
   }
   VkMemoryBarrier mb = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT, .dstAccessMask = VK_ACCESS_HOST_READ_BIT};
   vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
+  if (descriptors) foreign_barriers(0, skip);
   if (copy_mode) memcpy(devmap, shm + heap_off, heap_size);
   VK(vkEndCommandBuffer(cmd));
   VkSubmitInfo si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cmd};
@@ -542,7 +692,10 @@ static int submit(Step *steps, uint64_t count) {
     for (uint64_t i = 0; i < count; ++i) steps[i].ns = ((ticks[i+1]-ticks[i]) & mask)*period;
   }
   for (int i = 0; i < 2; ++i) dummy[i].initialized = 1;
-  for (int i = 0; i < TEX_COUNT; ++i) textures[i].initialized = !!textures[i].image;
+  for (int i = 0; i < TEX_COUNT; ++i) {
+    textures[i].initialized = !!textures[i].image;
+    if (descriptors && export_moves(i, skip)) textures[i].foreign = 1;
+  }
   if (copy_mode) memcpy(shm + heap_off, devmap, heap_size);
   return 0;
 }
@@ -578,7 +731,8 @@ int main(void) {
     } else if (c == CMD_PREPARE) {
       get_pipeline((char *)shm+C_NAME, module_hash());
       *ctl(C_STATUS) = 0;
-    } else if (c == CMD_TEX_CREATE || c == CMD_TEX_DESTROY) *ctl(C_STATUS) = texture_request(c == CMD_TEX_CREATE);
+    } else if (c == CMD_TEX_CREATE || c == CMD_TEX_DESTROY || c == CMD_TEX_EXPORT) *ctl(C_STATUS) = texture_request(c == CMD_TEX_EXPORT ? 2 : c == CMD_TEX_CREATE);
+    else if (c == CMD_TEX_INFO) *ctl(C_STATUS) = texture_info();
     else if (c == CMD_SUBMIT && heap_off > LIST_OFF && *ctl(C_COUNT) <= (heap_off-LIST_OFF)/STEP_SIZE) *ctl(C_STATUS) = submit((Step *)(shm+LIST_OFF), *ctl(C_COUNT));
     else *ctl(C_STATUS) = invalid();
     __atomic_store_n(ctl(C_DONE), (uint64_t)r, __ATOMIC_RELEASE);

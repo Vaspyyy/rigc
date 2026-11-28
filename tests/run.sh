@@ -239,7 +239,7 @@ err effect_violation
 err effect_violation_pure effect_violation
 err unknown_effect
 
-GPU_E2E="e2e_texture_heap e2e_calls e2e_vram stencil e2e_fpops e2e_math e2e_cfg e2e_i32 e2e_trans e2e_vec4 e2e_vec4ops e2e_i32x4 e2e_uns e2e_atomics e2e_atomicf e2e_shared e2e_tex e2e_kcpu e2e_async"
+GPU_E2E="e2e_texture_heap e2e_calls e2e_vram stencil e2e_fpops e2e_math e2e_cfg e2e_i32 e2e_trans e2e_vec4 e2e_vec4ops e2e_i32x4 e2e_uns e2e_atomics e2e_atomicf e2e_shared e2e_tex e2e_kcpu e2e_async e2e_export"
 GPU_VAL="dup_types tex_ops"
 for k in kernels e2e $GPU_E2E $GPU_VAL; do
   if $R "tests/gpu/$k.rig" -o "$T/gpu_$k" --spirv "$T/$k.spv" 2>"$T/$k.err" && [ "$(head -c 4 "$T/$k.spv" | od -An -tx1 | tr -d ' ')" = "03022307" ]; then ok "spirv:$k:magic"
@@ -267,6 +267,13 @@ if [ -f /usr/include/vulkan/vulkan.h ] && make -s build/rigvk >/dev/null 2>&1 &&
   if cc tools/rigvk.c tests/gpu/texture_oom.c -Wl,--wrap=vkCreateImageView -lvulkan -o "$T/rigvk_texture_oom" &&
      $R tests/gpu/texture_oom.rig -o "$T/texture_oom" && timeout 15 "$T/texture_oom" "$T/rigvk_texture_oom"; then ok gpu:texture_oom
   else bad gpu:texture_oom failed; fi
+  mkdir -p "$T/export"
+  if cc -O1 tests/gpu/dmabuf_check.c -lvulkan -o "$T/dmabuf_check" && timeout 120 "$T/gpu_e2e_export" "$T/dmabuf_check" "$T/export" >"$T/export.out" && [ ! -s "$T/export.out" ]; then
+    want=0; vi=$(vulkaninfo 2>/dev/null)
+    for e in VK_EXT_image_drm_format_modifier VK_EXT_external_memory_dma_buf VK_KHR_external_memory_fd VK_EXT_queue_family_foreign; do echo "$vi" | grep -q "$e" || want=x; done
+    [ "$want" = 0 ] && want=6 || want=0
+    n=$(ls "$T/export" | grep -c '\.txt$'); [ "$n" = "$want" ] && ok "gpu:e2e_export:dmabuf_import:$n" || bad gpu:e2e_export:dmabuf_import "$n manifests, want $want"
+  else bad gpu:e2e_export:dmabuf_import failed; fi
   $R tests/gpu/lifecycle.rig -o "$T/gpu_lifecycle" && timeout 30 python3 tests/gpu/lifecycle.py "$T" && ok gpu:lifecycle || bad gpu:lifecycle failed
 else echo '{"test":"gpu:e2e","skipped":"no vulkan headers/device"}'; fi
 err not_in_kernel

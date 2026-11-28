@@ -1,0 +1,79 @@
+import "std/drm.rig"
+import "lib/t.rig"
+
+fn main() -> i64 {
+entry:
+  %st: ptr = alloca 8:i64
+  store.i64 %st, 0:i64
+  %fd: i64 = call drm_render_open()
+  %nodev: bool = lt.i64 %fd, 0:i64
+  br %nodev, skip, go
+skip:
+  ret 0:i64
+go:
+  %h: i64 = call drm_syncobj_create(%fd, 0:i64)
+  %hok: bool = ge.i64 %h, 0:i64
+  call t_true(%st, %hok, 1:i64)
+  %q0: i64 = call drm_syncobj_query(%fd, %h)
+  call t_eq(%st, %q0, 0:i64, 2:i64)
+  %s3: i64 = call drm_syncobj_signal(%fd, %h, 3:i64)
+  call t_eq(%st, %s3, 0:i64, 3:i64)
+  %q3: i64 = call drm_syncobj_query(%fd, %h)
+  call t_eq(%st, %q3, 3:i64, 4:i64)
+  %w3: i64 = call drm_syncobj_wait(%fd, %h, 3:i64, 0:i64, 0:i64)
+  call t_eq(%st, %w3, 0:i64, 5:i64)
+  %w2: i64 = call drm_syncobj_wait(%fd, %h, 2:i64, 1000000:i64, $DRM_WAIT_FOR_SUBMIT)
+  call t_eq(%st, %w2, 0:i64, 6:i64)
+  %t0: i64 = call time_now_ns()
+  %w5: i64 = call drm_syncobj_wait(%fd, %h, 5:i64, 2000000:i64, $DRM_WAIT_FOR_SUBMIT)
+  %t1: i64 = call time_now_ns()
+  call t_eq(%st, %w5, $DRM_ETIME, 7:i64)
+  %dt: i64 = sub.i64 %t1, %t0
+  %waited: bool = ge.i64 %dt, 2000000:i64
+  call t_true(%st, %waited, 21:i64)
+  %efd: i64 = call drm_eventfd_new()
+  %eok: bool = ge.i64 %efd, 0:i64
+  call t_true(%st, %eok, 8:i64)
+  %ev: i64 = call drm_syncobj_eventfd(%fd, %h, 7:i64, %efd, 0:i64)
+  call t_eq(%st, %ev, 0:i64, 9:i64)
+  %e0: i64 = call drm_eventfd_take(%efd)
+  call t_eq(%st, %e0, -11:i64, 10:i64)
+  %s7: i64 = call drm_syncobj_signal(%fd, %h, 7:i64)
+  call t_eq(%st, %s7, 0:i64, 11:i64)
+  %e1: i64 = call drm_eventfd_take(%efd)
+  call t_eq(%st, %e1, 1:i64, 12:i64)
+  %ev2: i64 = call drm_syncobj_eventfd(%fd, %h, 6:i64, %efd, 0:i64)
+  %e2: i64 = call drm_eventfd_take(%efd)
+  call t_eq(%st, %e2, 1:i64, 13:i64)
+  %sfd: i64 = call drm_syncobj_export(%fd, %h)
+  %sok: bool = ge.i64 %sfd, 0:i64
+  call t_true(%st, %sok, 14:i64)
+  %h2: i64 = call drm_syncobj_import(%fd, %sfd)
+  %h2ok: bool = ge.i64 %h2, 0:i64
+  call t_true(%st, %h2ok, 15:i64)
+  %q7: i64 = call drm_syncobj_query(%fd, %h2)
+  call t_eq(%st, %q7, 7:i64, 16:i64)
+  %s9: i64 = call drm_syncobj_signal(%fd, %h2, 9:i64)
+  %q9: i64 = call drm_syncobj_query(%fd, %h)
+  call t_eq(%st, %q9, 9:i64, 17:i64)
+  %fd2: i64 = call drm_render_open()
+  %h3: i64 = call drm_syncobj_import(%fd2, %sfd)
+  %s11: i64 = call drm_syncobj_signal(%fd2, %h3, 11:i64)
+  %w11: i64 = call drm_syncobj_wait(%fd, %h, 11:i64, 1000000000:i64, $DRM_WAIT_FOR_SUBMIT)
+  call t_eq(%st, %w11, 0:i64, 18:i64)
+  %bad: i64 = call drm_syncobj_query(%fd, 999999:i64)
+  %badneg: bool = lt.i64 %bad, 0:i64
+  call t_true(%st, %badneg, 19:i64)
+  %d1: i64 = call drm_syncobj_destroy(%fd, %h)
+  %d2: i64 = call drm_syncobj_destroy(%fd, %h2)
+  %d3: i64 = call drm_syncobj_destroy(%fd2, %h3)
+  %dd: i64 = or.i64 %d1, %d2
+  %ddd: i64 = or.i64 %dd, %d3
+  call t_eq(%st, %ddd, 0:i64, 20:i64)
+  %c1: i64 = syscall 3:i64, %sfd
+  %c2: i64 = syscall 3:i64, %efd
+  %c3: i64 = syscall 3:i64, %fd2
+  %c4: i64 = syscall 3:i64, %fd
+  %r: i64 = load.i64 %st
+  ret %r
+}
