@@ -1,0 +1,115 @@
+import "std/thread.rig"
+import "std/fmt.rig"
+
+fn job(%ctx: ptr, %i: i64) -> void {
+entry:
+  %i32: i32 = trunc.i32 %i
+  %a0: i32 = atomic_add.i32 %ctx, 1:i32
+  %p4: ptr = ptradd.ptr %ctx, 4:i64
+  %a1: i32 = atomic_max.i32 %p4, %i32
+  %p8: ptr = ptradd.ptr %ctx, 8:i64
+  %ni: i32 = sub.i32 0:i32, %i32
+  %a2: i32 = atomic_min.i32 %p8, %ni
+  %p12: ptr = ptradd.ptr %ctx, 12:i64
+  %a3: f32 = atomic_add.f32 %p12, 0.5:f32
+  %p16: ptr = ptradd.ptr %ctx, 16:i64
+  %c0: i32 = atomic_load.i32 %p16
+  br cas(%c0)
+cas(%old: i32):
+  %new: i32 = add.i32 %old, 3:i32
+  %got: i32 = atomic_cas.i32 %p16, %old, %new
+  %ok: bool = eq.i32 %got, %old
+  br %ok, xc, cas(%got)
+xc:
+  %p24: ptr = ptradd.ptr %ctx, 24:i64
+  %prev: i64 = atomic_xchg.i64 %p24, %i
+  %p32: ptr = ptradd.ptr %ctx, 32:i64
+  %s: i64 = atomic_add.i64 %p32, %prev
+  ret
+}
+
+fn sem(%w: ptr, %m: ptr) -> void {
+entry:
+  store.i32 %m, 10:i32
+  %a: i32 = atomic_add.i32 %m, -3:i32
+  %b: i32 = atomic_max.i32 %m, 20:i32
+  %c: i32 = atomic_max.i32 %m, 5:i32
+  %d: i32 = atomic_min.i32 %m, -7:i32
+  %e: i32 = atomic_xchg.i32 %m, 0x7fffffff:i32
+  %f: i32 = atomic_cas.i32 %m, 1:i32, 2:i32
+  %g: i32 = atomic_cas.i32 %m, 0x7fffffff:i32, -1:i32
+  %h: i32 = atomic_add.i32 %m, 1:i32
+  %k: i32 = atomic_load.i32 %m
+  atomic_store.i32 %m, 1078530011:i32
+  %pf: ptr = ptradd.ptr %m, 0:i64
+  %l: f32 = atomic_add.f32 %pf, 1.0:f32
+  %nv: i32 = load.i32 %m
+  %hi: ptr = ptradd.ptr %m, 4:i64
+  %untouched: i64 = load32.i64 %hi
+  call pr(%w, %a)
+  call pr(%w, %b)
+  call pr(%w, %c)
+  call pr(%w, %d)
+  call pr(%w, %e)
+  call pr(%w, %f)
+  call pr(%w, %g)
+  call pr(%w, %h)
+  call pr(%w, %k)
+  %lb: i32 = bitcast.i32 %l
+  call pr(%w, %lb)
+  call pr(%w, %nv)
+  call w_i64(%w, %untouched)
+  call w_char(%w, 10:i64)
+  ret
+}
+
+fn pr(%w: ptr, %v: i32) -> void {
+entry:
+  %s: i64 = sext.i64 %v
+  call w_i64(%w, %s)
+  call w_char(%w, 32:i64)
+  ret
+}
+
+fn main() -> i64 {
+entry:
+  %w: ptr = call w_new(1:i64, 4096:i64)
+  %m: ptr = alloca 64:i64
+  %m4: ptr = ptradd.ptr %m, 4:i64
+  store.i32 %m4, 77:i32
+  call sem(%w, %m)
+  %ctx: ptr = alloca 64:i64
+  store.i64 %ctx, 0:i64
+  %c8: ptr = ptradd.ptr %ctx, 8:i64
+  store.i64 %c8, 0:i64
+  %c16: ptr = ptradd.ptr %ctx, 16:i64
+  store.i64 %c16, 0:i64
+  %c24: ptr = ptradd.ptr %ctx, 24:i64
+  store.i64 %c24, 0:i64
+  %c32: ptr = ptradd.ptr %ctx, 32:i64
+  store.i64 %c32, 0:i64
+  %pool: ptr = call thr_pool_new(4:i64)
+  %fn: ptr = fnaddr job
+  call thr_parallel_for(%pool, %fn, %ctx, 20000:i64)
+  call thr_pool_join(%pool)
+  %cnt: i32 = load.i32 %ctx
+  %c4: ptr = ptradd.ptr %ctx, 4:i64
+  %mx: i32 = load.i32 %c4
+  %mn: i32 = load.i32 %c8
+  %c12: ptr = ptradd.ptr %ctx, 12:i64
+  %fs: f32 = load.f32 %c12
+  %cas: i32 = load.i32 %c16
+  %last: i64 = load.i64 %c24
+  %olds: i64 = load.i64 %c32
+  %tot: i64 = add.i64 %olds, %last
+  call pr(%w, %cnt)
+  call pr(%w, %mx)
+  call pr(%w, %mn)
+  %fi: i32 = fptosi.i32 %fs
+  call pr(%w, %fi)
+  call pr(%w, %cas)
+  call w_i64(%w, %tot)
+  call w_char(%w, 10:i64)
+  %f: i64 = call w_flush(%w)
+  ret 0:i64
+}

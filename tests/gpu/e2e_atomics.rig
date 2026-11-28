@@ -1,0 +1,101 @@
+import "std/gpu.rig"
+
+kernel fn atk(%ctx: ptr, %n: i64) -> void {
+entry:
+  %g: i64 = global_id 0:i64
+  %in: bool = lt.i64 %g, %n
+  br %in, body, done
+body:
+  %i32: i32 = trunc.i32 %g
+  %a0: i32 = atomic_add.i32 %ctx, 1:i32
+  %p4: ptr = ptradd.ptr %ctx, 4:i64
+  %a1: i32 = atomic_max.i32 %p4, %i32
+  %p8: ptr = ptradd.ptr %ctx, 8:i64
+  %ni: i32 = sub.i32 0:i32, %i32
+  %a2: i32 = atomic_min.i32 %p8, %ni
+  %p16: ptr = ptradd.ptr %ctx, 16:i64
+  %c0: i32 = atomic_load.i32 %p16
+  br cas(%c0)
+cas(%old: i32):
+  %new: i32 = add.i32 %old, 3:i32
+  %got: i32 = atomic_cas.i32 %p16, %old, %new
+  %ok: bool = eq.i32 %got, %old
+  br %ok, xc, cas(%got)
+xc:
+  %p24: ptr = ptradd.ptr %ctx, 24:i64
+  %prev: i32 = atomic_xchg.i32 %p24, %i32
+  %p28: ptr = ptradd.ptr %ctx, 28:i64
+  %s: i32 = atomic_add.i32 %p28, %prev
+  %p32: ptr = ptradd.ptr %ctx, 32:i64
+  atomic_store.i32 %p32, 7:i32
+  br done
+done:
+  ret
+}
+
+fn main() -> i64 {
+entry:
+  %helper: ptr = str "build/rigvk\0"
+  %gc: ptr = call gpu_open(%helper, 1048576:i64, 0:i64)
+  %null: bool = eq.ptr %gc, 0:ptr
+  br %null, e10, loaded
+loaded:
+  %mod: ptr = spirv_module
+  %lr: i64 = call gpu_load(%gc, %mod)
+  %ctx: ptr = call gpu_heap(%gc)
+  store.i64 %ctx, 0:i64
+  %z8: ptr = ptradd.ptr %ctx, 8:i64
+  store.i64 %z8, 0:i64
+  %z16: ptr = ptradd.ptr %ctx, 16:i64
+  store.i64 %z16, 0:i64
+  %z24: ptr = ptradd.ptr %ctx, 24:i64
+  store.i64 %z24, 0:i64
+  %z32: ptr = ptradd.ptr %ctx, 32:i64
+  store.i64 %z32, 0:i64
+  %pc: ptr = call gpu_pc(%gc)
+  %dx: ptr = call gpu_addr(%gc, %ctx)
+  store.ptr %pc, %dx
+  %pc1: ptr = ptradd.ptr %pc, 8:i64
+  store.i64 %pc1, 4096:i64
+  %name: ptr = str "atk\0"
+  %st0: i64 = call gpu_dispatch(%gc, %name, 64:i64, 1:i64, 1:i64)
+  %stok: bool = eq.i64 %st0, 0:i64
+  br %stok, check, e11
+check:
+  %cnt: i32 = load.i32 %ctx
+  %c4: ptr = ptradd.ptr %ctx, 4:i64
+  %mx: i32 = load.i32 %c4
+  %c8: ptr = ptradd.ptr %ctx, 8:i64
+  %mn: i32 = load.i32 %c8
+  %c16: ptr = ptradd.ptr %ctx, 16:i64
+  %cs: i32 = load.i32 %c16
+  %c24: ptr = ptradd.ptr %ctx, 24:i64
+  %last: i32 = load.i32 %c24
+  %c28: ptr = ptradd.ptr %ctx, 28:i64
+  %olds: i32 = load.i32 %c28
+  %tot: i32 = add.i32 %olds, %last
+  %c32: ptr = ptradd.ptr %ctx, 32:i64
+  %st: i32 = load.i32 %c32
+  %e0: bool = eq.i32 %cnt, 4096:i32
+  %e1: bool = eq.i32 %mx, 4095:i32
+  %e2: bool = eq.i32 %mn, -4095:i32
+  %e3: bool = eq.i32 %cs, 12288:i32
+  %e4: bool = eq.i32 %tot, 8386560:i32
+  %e5: bool = eq.i32 %st, 7:i32
+  %f1: bool = and.bool %e0, %e1
+  %f2: bool = and.bool %f1, %e2
+  %f3: bool = and.bool %f2, %e3
+  %f4: bool = and.bool %f3, %e4
+  %ok: bool = and.bool %f4, %e5
+  call gpu_close(%gc)
+  br %ok, good, e12
+good:
+  ret 0:i64
+e10:
+  ret 10:i64
+e11:
+  call gpu_close(%gc)
+  ret 11:i64
+e12:
+  ret 12:i64
+}

@@ -1,0 +1,36 @@
+fn fa(%p: ptr, %a: i64, %b: i64) -> f32 {
+entry:
+  %o: i64 = add.i64 %a, %b
+  %q: ptr = ptradd.ptr %p, %o
+  %v: f32 = load.f32 %q
+  ret %v
+}
+
+fn fb(%x: i64, %a: i64, %b: i64) -> f32 {
+entry:
+  %s: i64 = add.i64 %x, %a
+  %t: i64 = add.i64 %s, %b
+  %f: f32 = sitofp.f32 %t
+  ret %f
+}
+
+fn fc(%p: ptr) -> ptr {
+entry:
+  %q: ptr = load.ptr %p
+  %n: i64 = load.i64 %q
+  %r: ptr = ptradd.ptr %q, %n
+  ret %r
+}
+
+kernel fn dupk(%buf: ptr, %pp: ptr, %n: i64, %m: i64) -> void {
+entry:
+  %i: i64 = global_id 0:i64
+  %a: f32 = call fa(%buf, %i, %n)
+  %b: f32 = call fb(%i, %n, %m)
+  %s: f32 = add.f32 %a, %b
+  %r: ptr = call fc(%pp)
+  store.f32 %r, %s
+  store.ptr %pp, %r
+  store.i64 %r, %i
+  ret
+}

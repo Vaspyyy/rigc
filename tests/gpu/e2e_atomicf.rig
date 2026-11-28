@@ -1,0 +1,65 @@
+import "std/gpu.rig"
+
+kernel fn atk(%ctx: ptr, %n: i64) -> void {
+entry:
+  %g: i64 = global_id 0:i64
+  %in: bool = lt.i64 %g, %n
+  br %in, body, done
+body:
+  %a: f32 = atomic_add.f32 %ctx, 0.5:f32
+  %p4: ptr = ptradd.ptr %ctx, 4:i64
+  %gi: i32 = trunc.i32 %g
+  %gf: f32 = sitofp.f32 %gi
+  %b: f32 = atomic_add.f32 %p4, %gf
+  br done
+done:
+  ret
+}
+
+fn main() -> i64 {
+entry:
+  %helper: ptr = str "build/rigvk\0"
+  %gc: ptr = call gpu_open(%helper, 1048576:i64, 0:i64)
+  %null: bool = eq.ptr %gc, 0:ptr
+  br %null, e10, loaded
+loaded:
+  %mod: ptr = spirv_module
+  %lr: i64 = call gpu_load(%gc, %mod)
+  %ctx: ptr = call gpu_heap(%gc)
+  store.i64 %ctx, 0:i64
+  %z8: ptr = ptradd.ptr %ctx, 8:i64
+  store.i64 %z8, 0:i64
+  %z16: ptr = ptradd.ptr %ctx, 16:i64
+  store.i64 %z16, 0:i64
+  %z24: ptr = ptradd.ptr %ctx, 24:i64
+  store.i64 %z24, 0:i64
+  %z32: ptr = ptradd.ptr %ctx, 32:i64
+  store.i64 %z32, 0:i64
+  %pc: ptr = call gpu_pc(%gc)
+  %dx: ptr = call gpu_addr(%gc, %ctx)
+  store.ptr %pc, %dx
+  %pc1: ptr = ptradd.ptr %pc, 8:i64
+  store.i64 %pc1, 4096:i64
+  %name: ptr = str "atk\0"
+  %st0: i64 = call gpu_dispatch(%gc, %name, 64:i64, 1:i64, 1:i64)
+  %stok: bool = eq.i64 %st0, 0:i64
+  br %stok, check, e11
+check:
+  %s0: f32 = load.f32 %ctx
+  %c4: ptr = ptradd.ptr %ctx, 4:i64
+  %s1: f32 = load.f32 %c4
+  %e0: bool = eq.f32 %s0, 2048.0:f32
+  %e1: bool = eq.f32 %s1, 8386560.0:f32
+  %ok: bool = and.bool %e0, %e1
+  call gpu_close(%gc)
+  br %ok, good, e12
+good:
+  ret 0:i64
+e10:
+  ret 10:i64
+e11:
+  call gpu_close(%gc)
+  ret 11:i64
+e12:
+  ret 12:i64
+}

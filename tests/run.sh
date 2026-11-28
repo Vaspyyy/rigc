@@ -239,8 +239,9 @@ err effect_violation
 err effect_violation_pure effect_violation
 err unknown_effect
 
-GPU_E2E="e2e_calls e2e_vram stencil e2e_fpops e2e_math e2e_cfg e2e_i32 e2e_trans e2e_vec4"
-for k in kernels e2e $GPU_E2E; do
+GPU_E2E="e2e_calls e2e_vram stencil e2e_fpops e2e_math e2e_cfg e2e_i32 e2e_trans e2e_vec4 e2e_atomics e2e_atomicf"
+GPU_VAL="dup_types"
+for k in kernels e2e $GPU_E2E $GPU_VAL; do
   if $R "tests/gpu/$k.rig" -o "$T/gpu_$k" --spirv "$T/$k.spv" 2>"$T/$k.err" && [ "$(head -c 4 "$T/$k.spv" | od -An -tx1 | tr -d ' ')" = "03022307" ]; then ok "spirv:$k:magic"
   else bad "spirv:$k:magic" "$(head -3 "$T/$k.err")"; fi
   $R "tests/gpu/$k.rig" -o "$T/gpu2_$k" --spirv "$T/${k}2.spv" --threads 3 --chunk 1 2>/dev/null && cmp -s "$T/$k.spv" "$T/${k}2.spv" && ok "spirv:$k:deterministic" || bad "spirv:$k:deterministic" differs
@@ -252,7 +253,7 @@ i = b.find(s)
 sys.exit(0 if i >= 8 and int.from_bytes(b[i - 8:i], "little") == len(s) else 1)
 PY
 if command -v spirv-val >/dev/null; then
-  for k in kernels e2e $GPU_E2E; do
+  for k in kernels e2e $GPU_E2E $GPU_VAL; do
     spirv-val --target-env vulkan1.2 "$T/$k.spv" 2>"$T/$k.val" && ok "spirv_val:$k" || bad "spirv_val:$k" "$(head -3 "$T/$k.val")"
   done
 else echo '{"test":"spirv_val","skipped":"spirv-val not installed"}'; fi
@@ -268,6 +269,7 @@ else echo '{"test":"gpu:e2e","skipped":"no vulkan headers/device"}'; fi
 err not_in_kernel
 err bad_literal_i32 bad_literal
 err bad_literal_i32_neg bad_literal
+err bad_literal_i32_wide bad_literal
 err type_mismatch_i32 type_mismatch
 err not_in_kernel_call not_in_kernel
 out=$($R tests/err/not_in_kernel_call.rig -o "$T/nikc" 2>&1)

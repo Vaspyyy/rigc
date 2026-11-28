@@ -1,0 +1,5 @@
+fn main() -> i64 {
+entry:
+  %x: i64 = zext.i64 0xffffffffffffffff:i32
+  ret %x
+}
