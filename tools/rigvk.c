@@ -2360,7 +2360,7 @@ static void slot_config(int dfd, long *ctx, long *vram, long *maxc, long *limit)
   close(cf);
   if (n == sizeof b || memchr(b, 0, n)) slot_fail("bad_config", "");
   b[n] = 0;
-  for (char *l = b, *nx; l && *l; l = nx) {
+  for (char *l = b, *nx; l; l = nx) {
     nx = strchr(l, '\n');
     if (nx) *nx++ = 0;
     char *t = slot_trim(l);
@@ -2386,10 +2386,10 @@ static int env_range(const char *name, long *out, long lo, long hi, const char *
   if (h) *out = v;
   return h;
 }
-static char slot_token[64], slot_dirpath[4096];
+static char slot_token[320], slot_dirpath[4096];
 static void slot_reserved(int dfd, const char *tok, long cctx, long cvram) {
-  char x[512], b[600] = {0}, pre[80], rn[160], body[64];
-  if (strncmp(tok, "h-", 2) || strchr(tok, '/') || strlen(tok) >= 60) slot_fail("bad_reservation", "");
+  char x[512], b[600] = {0}, pre[256], rn[300], body[64];
+  if ((strncmp(tok, "h-", 2) && strncmp(tok, "r-", 2)) || strchr(tok, '/') || strlen(tok) >= 200) slot_fail("bad_reservation", "");
   int lk = slot_lock(dfd);
   if (!slot_alive(dfd, tok)) slot_fail("reservation_gone", "");
   int fd = openat(dfd, tok, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
@@ -2407,6 +2407,8 @@ static void slot_reserved(int dfd, const char *tok, long cctx, long cvram) {
   struct dirent *e;
   while ((e = readdir(d))) {
     if (strncmp(e->d_name, pre, pl)) continue;
+    const char *rest = e->d_name + pl, *dash = strchr(rest, '-');
+    if (!dash || strchr(dash + 1, '-')) continue;
     if (!slot_alive(dfd, e->d_name)) { unlinkat(dfd, e->d_name, 0); continue; }
     char c[64] = {0};
     int f = openat(dfd, e->d_name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
@@ -2422,7 +2424,7 @@ static void slot_reserved(int dfd, const char *tok, long cctx, long cvram) {
   snprintf(rn, sizeof rn, "%s%d-%llu", pre, (int)getpid(), (unsigned long long)now_us());
   snprintf(body, sizeof body, "%ld %ld\n", cctx, cvram);
   slot_fd = slot_file(dfd, rn, body);
-  snprintf(slot_token, sizeof slot_token, "%s", tok);
+  snprintf(slot_token, sizeof slot_token, "%s", rn);
   close(lk);
   close(dfd);
 }
@@ -2560,16 +2562,22 @@ static int slot_wrap(int argc, char **argv) {
   int pfd[2];
   if (pipe2(pfd, O_CLOEXEC)) slot_fail("pipe", "");
   pid_t me = getpid();
+  sigset_t fw, old;
+  sigemptyset(&fw);
+  sigaddset(&fw, SIGTERM); sigaddset(&fw, SIGINT); sigaddset(&fw, SIGHUP);
+  sigprocmask(SIG_BLOCK, &fw, &old);
   struct sigaction sa = {.sa_handler = wrap_forward};
   sigemptyset(&sa.sa_mask);
   sigaction(SIGTERM, &sa, NULL);
   sigaction(SIGINT, &sa, NULL);
   sigaction(SIGHUP, &sa, NULL);
-  wrap_child = fork();
-  if (wrap_child < 0) slot_fail("fork", "");
-  if (!wrap_child) {
+  pid_t ch = fork();
+  if (ch < 0) slot_fail("fork", "");
+  if (ch) { wrap_child = ch; sigprocmask(SIG_SETMASK, &old, NULL); }
+  if (!ch) {
     close(pfd[0]);
     signal(SIGTERM, SIG_DFL); signal(SIGINT, SIG_DFL); signal(SIGHUP, SIG_DFL);
+    sigprocmask(SIG_SETMASK, &old, NULL);
     prctl(PR_SET_PDEATHSIG, SIGTERM);
     if (getppid() != me) _exit(127);
     if (slot_fd >= 0) close(slot_fd);

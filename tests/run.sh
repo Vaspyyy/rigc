@@ -298,7 +298,7 @@ if command -v spirv-val >/dev/null; then
     spirv-val --target-env vulkan1.2 "$T/$k.spv" 2>"$T/$k.val" && ok "spirv_val:$k" || bad "spirv_val:$k" "$(head -3 "$T/$k.val")"
   done
 else echo '{"test":"spirv_val","skipped":"spirv-val not installed"}'; fi
-gpu_res=""
+gpu_res=""; tier_failed=""
 if [ -n "$gpu_q" ] && [ -z "${RIGVK_GPU_SLOT_RESERVATION-}" ] && { [ -n "${RIGVK_GPU_SLOT_DIR-}" ] || [ -n "${XDG_RUNTIME_DIR-}" ]; } && [ -f /usr/include/vulkan/vulkan.h ] && make -s build/rigvk >/dev/null 2>&1; then
   rm -f "$T/tier.slot"
   RIGVK_GPU_SLOTS=$gpu_q RIGVK_GPU_SLOT_WAIT_MS=${RIGVK_GPU_SLOT_WAIT_MS:-600000} build/rigvk --slot --ctx 4 --vram-mb 3072 -- \
@@ -306,11 +306,11 @@ if [ -n "$gpu_q" ] && [ -z "${RIGVK_GPU_SLOT_RESERVATION-}" ] && { [ -n "${RIGVK
   while [ ! -s "$T/tier.slot" ] && kill -0 $gpu_res 2>/dev/null; do sleep 0.2; done
   if [ -s "$T/tier.slot" ]; then
     read -r tier_tok tier_dir < "$T/tier.slot"; export RIGVK_GPU_SLOT_RESERVATION=$tier_tok RIGVK_GPU_SLOT_DIR=$tier_dir
-  else bad gpu:tier "machine queue: $(cat "$T/tier.err")"; gpu_res=""; fi
+  else bad gpu:tier "machine queue: $(cat "$T/tier.err")"; gpu_res=""; tier_failed=1; fi
 fi
 VI=""; gpu_hw=0
 { [ -e /dev/nvidia0 ] || ls /dev/dri/renderD* >/dev/null 2>&1; } && gpu_hw=1
-if [ -f /usr/include/vulkan/vulkan.h ] && command -v vulkaninfo >/dev/null; then
+if [ -z "$tier_failed" ] && [ -f /usr/include/vulkan/vulkan.h ] && command -v vulkaninfo >/dev/null; then
   tries=1; [ "$gpu_hw" = 1 ] && tries=30
   for _ in $(seq $tries); do VI=$(timeout 20 vulkaninfo 2>/dev/null) && break; VI=""; [ "$tries" = 1 ] || sleep 2; done
 fi
@@ -403,7 +403,7 @@ closed 0" ] && [ ! -e "$D" ] && ok gpu:slots:unset_untouched || bad gpu:slots:un
     D=$T/slots_machine; rm -rf "$D"
     o=$(RIGVK_GPU_SLOTS=machine RIGVK_GPU_SLOT_CTX=9 RIGVK_GPU_SLOT_DIR="$D" timeout 60 "$SH" $RV 0 0 0 2>"$T/sl.err")
     [ "$o" = "open st=-3" ] && [ "$(cat "$T/sl.err")" = '{"err":"rigvk_slot","reason":"too_big","ctx":9,"vram_mb":0,"ctx_total":8,"vram_total_mb":6144}' ] && ok gpu:slots:machine_defaults || bad gpu:slots:machine_defaults "$o $(cat "$T/sl.err")"
-    printf ' ctx = 3\r\nvram_mb=1000 \r\n  # comment\r\n\r\n' > "$D/config"
+    printf '\r\n ctx = 3\r\n\r\nvram_mb=1000 \r\n  # comment\r\n\r\n' > "$D/config"
     o=$(RIGVK_GPU_SLOTS=machine RIGVK_GPU_SLOT_CTX=4 RIGVK_GPU_SLOT_DIR="$D" timeout 60 "$SH" $RV 0 0 0 2>"$T/sl.err")
     [ "$o" = "open st=-3" ] && [ "$(cat "$T/sl.err")" = '{"err":"rigvk_slot","reason":"too_big","ctx":4,"vram_mb":0,"ctx_total":3,"vram_total_mb":1000}' ] && ok gpu:slots:machine_config_file || bad gpu:slots:machine_config_file "$o $(cat "$T/sl.err")"
     o=$(RIGVK_GPU_SLOTS=machine RIGVK_GPU_SLOT_CTX=4 RIGVK_GPU_SLOT_CTX_TOTAL=4 RIGVK_GPU_SLOT_DIR="$D" timeout 60 "$SH" $RV 0 0 0 2>"$T/sl.err")
@@ -473,6 +473,19 @@ open st=-3
 h-' ] && [ "$o2" = '{"err":"rigvk_slot","reason":"reservation_exceeded","reserved_ctx":1,"reserved_vram_mb":100,"used_ctx":0,"used_vram_mb":0,"ctx":1,"vram_mb":200}
 open st=-3' ] && [ "$o3" = '{"err":"rigvk_slot","reason":"reservation_gone"}
 open st=-3' ] && ok gpu:slots:reservation_draws_and_never_waits || bad gpu:slots:reservation_draws_and_never_waits "$(cat "$T/sl.r1" "$T/sl.r2") / $o / $o2 / $o3"
+    D=$T/slots_nest; rm -rf "$D"
+    o=$(RIGVK_GPU_SLOTS=machine RIGVK_GPU_SLOT_DIR="$D" $RV --slot --ctx 8 -- sh -c '
+      RV=$1
+      $RV --slot --ctx 7 -- sh -c "$RV --slot --ctx 7 -- sh -c \"echo inner_ok; sleep 1\" & sleep 0.3; $RV --slot --ctx 1 -- true; echo inner_extra=\$?; wait" &
+      sleep 0.2
+      $RV --slot --ctx 1 -- sh -c "sleep 0.5; echo sibling_ok"; $RV --slot --ctx 2 -- true; echo sibling2=$?
+      wait' sh "$PWD/$RV" 2>&1)
+    [ "$o" = 'inner_ok
+{"err":"rigvk_slot","reason":"reservation_exceeded","reserved_ctx":7,"reserved_vram_mb":0,"used_ctx":7,"used_vram_mb":0,"ctx":1,"vram_mb":0}
+inner_extra=125
+sibling_ok
+{"err":"rigvk_slot","reason":"reservation_exceeded","reserved_ctx":8,"reserved_vram_mb":0,"used_ctx":7,"used_vram_mb":0,"ctx":2,"vram_mb":0}
+sibling2=125' ] && ok gpu:slots:nested_reservation || bad gpu:slots:nested_reservation "$o"
     D=$T/slots_kill; rm -rf "$D"
     RIGVK_GPU_SLOTS=1 RIGVK_GPU_SLOT_DIR="$D" "$SH" $RV 30000 0 0 > "$T/sl.a" 2>&1 & apid=$!
     slot_wait_open "$T/sl.a"
@@ -582,6 +595,7 @@ closed 0" ] && echo "$o2" | grep -qE '"reason":"timeout",.*"blocked":"clients",.
   done
   $R tests/gpu/lifecycle.rig -o "$T/gpu_lifecycle" && timeout 30 python3 tests/gpu/lifecycle.py "$T" && ok gpu:lifecycle || bad gpu:lifecycle failed
   . tests/gpu/video.sh
+elif [ -n "$tier_failed" ]; then echo '{"test":"gpu:e2e","skipped":"no machine-queue reservation (gpu:tier failed)"}'
 elif [ "$gpu_hw" = 1 ] && [ -f /usr/include/vulkan/vulkan.h ] && command -v vulkaninfo >/dev/null; then
   [ -z "$VI" ] && bad gpu:tier "GPU present but vulkaninfo failed for 60 s" || bad gpu:tier "make build/rigvk failed"
 else echo '{"test":"gpu:e2e","skipped":"no vulkan headers/vulkaninfo/device"}'; fi
