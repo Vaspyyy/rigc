@@ -1,0 +1,44 @@
+import "std/gpu.rig"
+import "../std/lib/t.rig"
+
+fn main(%argc: i64, %argv: ptr, %env: ptr) -> i64 {
+entry:
+  %arg: ptr = ptradd.ptr %argv, 8:i64
+  %helper: ptr = load.ptr %arg
+  %g: ptr = call gpu_open(%helper, 4096:i64, 1:i64)
+  %opened: bool = ne.ptr %g, 0:ptr
+  br %opened, create, fail
+create:
+  %st: ptr = alloca 8:i64
+  store.i64 %st, 0:i64
+  %opts: i64 = call gpu_tex_options(0:i64, 1:i64, 0:i64, 0:i64)
+  %first: i64 = call gpu_tex_create(%g, 0:i64, 1:i64, 1:i64, 1:i64, %opts)
+  call t_eq(%st, %first, 0:i64, 1:i64)
+  %before: i64 = call gpu_tex_bytes(%g)
+  %allocated: bool = gt.i64 %before, 0:i64
+  call t_true(%st, %allocated, 2:i64)
+  %heap: ptr = call gpu_heap(%g)
+  %addr: ptr = call gpu_addr(%g, %heap)
+  store16.i64 %heap, 15872:i64
+  call gpu_begin(%g)
+  %up: i64 = call gpu_add_tex_upload(%g, 0:i64, 0:i64, %addr)
+  %s: i64 = call gpu_submit(%g)
+  call t_eq(%st, %s, 0:i64, 3:i64)
+  %failopts: i64 = call gpu_tex_options(1:i64, 1:i64, 0:i64, 0:i64)
+  %oom: i64 = call gpu_tex_create(%g, 0:i64, 16:i64, 16:i64, 16:i64, %failopts)
+  call t_eq(%st, %oom, -3:i64, 4:i64)
+  %after: i64 = call gpu_tex_bytes(%g)
+  call t_eq(%st, %after, %before, 5:i64)
+  store16.i64 %heap, 0:i64
+  call gpu_begin(%g)
+  %down: i64 = call gpu_add_tex_download(%g, 0:i64, 0:i64, %addr)
+  %s2: i64 = call gpu_submit(%g)
+  call t_eq(%st, %s2, 0:i64, 6:i64)
+  %bits: i64 = load16.i64 %heap
+  call t_eq(%st, %bits, 15872:i64, 7:i64)
+  call gpu_close(%g)
+  %result: i64 = load.i64 %st
+  ret %result
+fail:
+  ret 8:i64
+}

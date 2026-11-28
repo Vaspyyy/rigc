@@ -16,10 +16,10 @@ enum {
   C_REQ = 0, C_DONE = 8, C_CMD = 16, C_STATUS = 24, C_SPV_OFF = 32, C_GX = 40, C_GY = 48, C_GZ = 56,
   C_DEV_BASE = 64, C_HEAP_OFF = 72, C_READY = 80, C_MODE = 88, C_FORCE_COPY = 96, C_PC = 128, C_NAME = 256, PC_BYTES = 128
 };
-enum { CMD_DISPATCH = 1, CMD_QUIT = 2, CMD_SUBMIT, CMD_PREPARE };
+enum { CMD_DISPATCH = 1, CMD_QUIT = 2, CMD_SUBMIT, CMD_PREPARE, CMD_TEX_CREATE, CMD_TEX_DESTROY };
 
 enum { C_VRAM_SIZE = 104, C_VRAM = 112, C_COUNT = 120, C_PARENT = 536, C_NS = 544, C_FAULT = 552,
-       LIST_OFF = 1052672, STEP_SIZE = 512, MAX_STEPS = 512 };
+       LIST_OFF = 1052672, STEP_SIZE = 512, MAX_STEPS = 2048, C_TEX_BYTES = 560, C_ATOMIC_ADD = 568, C_TEXTURES = 584, C_TEX_ARGS = 736 };
 typedef struct {
   uint64_t kind, a, b, c;
   uint8_t pc[PC_BYTES];
@@ -93,6 +93,148 @@ static int has_ext(const char *name) {
   return found;
 }
 
+enum { TEX3_COUNT = 128, TEX2_COUNT = 32, TEX_COUNT = TEX3_COUNT + TEX2_COUNT };
+static const VkFormat formats[] = {
+  VK_FORMAT_R16_SFLOAT, VK_FORMAT_R16G16_SFLOAT, VK_FORMAT_R16G16B16A16_SFLOAT,
+  VK_FORMAT_R32_SFLOAT, VK_FORMAT_R32G32B32A32_SFLOAT, VK_FORMAT_R8_UNORM, VK_FORMAT_R8G8B8A8_UNORM
+};
+static const uint32_t texel_bytes[] = {2, 4, 8, 4, 16, 1, 4};
+typedef struct {
+  VkImage image;
+  VkImageView sampled, storage;
+  VkDeviceMemory memory;
+  VkExtent3D extent;
+  VkDeviceSize bytes;
+  uint32_t format, levels, sampler;
+  int initialized;
+} Texture;
+static Texture textures[TEX_COUNT], dummy[2];
+static VkSampler samplers[4];
+static VkDescriptorSetLayout set_layout;
+static VkDescriptorPool descriptor_pool;
+static VkDescriptorSet descriptors;
+static int memory_budget;
+
+static void free_texture(Texture *t) {
+  vkDestroyImageView(dev, t->sampled, NULL);
+  vkDestroyImageView(dev, t->storage, NULL);
+  vkDestroyImage(dev, t->image, NULL);
+  vkFreeMemory(dev, t->memory, NULL);
+  *t = (Texture){0};
+}
+
+static int fits_budget(uint32_t mt, VkDeviceSize bytes) {
+  if (!memory_budget) return 1;
+  VkPhysicalDeviceMemoryBudgetPropertiesEXT budget = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
+  VkPhysicalDeviceMemoryProperties2 mp = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2, .pNext = &budget};
+  vkGetPhysicalDeviceMemoryProperties2(pd, &mp);
+  uint32_t heap = mp.memoryProperties.memoryTypes[mt].heapIndex;
+  return budget.heapUsage[heap] <= budget.heapBudget[heap] && bytes <= budget.heapBudget[heap] - budget.heapUsage[heap];
+}
+
+static VkResult make_texture(Texture *t, int is2d, uint64_t w, uint64_t h, uint64_t d, uint64_t options) {
+  uint32_t fmt = options & 255, levels = (options >> 8) & 255;
+  if (options >> 18 || fmt >= sizeof(formats)/sizeof(formats[0]) || !levels || !w || !h || !d || (is2d && d != 1))
+    return VK_ERROR_FORMAT_NOT_SUPPORTED;
+  VkImageCreateInfo im = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = is2d ? VK_IMAGE_TYPE_2D : VK_IMAGE_TYPE_3D,
+    .format = formats[fmt], .mipLevels = levels, .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL,
+    .usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT};
+  VkImageFormatProperties caps;
+  VkResult r = vkGetPhysicalDeviceImageFormatProperties(pd, im.format, im.imageType, im.tiling, im.usage, 0, &caps);
+  if (r != VK_SUCCESS) return r;
+  if (w > caps.maxExtent.width || h > caps.maxExtent.height || d > caps.maxExtent.depth || levels > caps.maxMipLevels ||
+      (w | h | d) >> (levels-1) == 0) return VK_ERROR_FORMAT_NOT_SUPPORTED;
+  VkFormatProperties fp;
+  vkGetPhysicalDeviceFormatProperties(pd, im.format, &fp);
+  VkFormatFeatureFlags need = VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+  if (levels > 1) need |= VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT;
+  if ((fp.optimalTilingFeatures & need) != need) return VK_ERROR_FORMAT_NOT_SUPPORTED;
+  im.extent = (VkExtent3D){w,h,d};
+  *t = (Texture){.extent = im.extent, .format = fmt, .levels = levels, .sampler = options >> 16};
+  r = vkCreateImage(dev, &im, NULL, &t->image);
+  if (r != VK_SUCCESS) return r;
+  VkMemoryRequirements req;
+  vkGetImageMemoryRequirements(dev, t->image, &req);
+  uint32_t mt = find_mem(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+  if (mt == UINT32_MAX || !fits_budget(mt, req.size)) return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+  VkMemoryAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = req.size, .memoryTypeIndex = mt};
+  r = vkAllocateMemory(dev, &ai, NULL, &t->memory);
+  if (r != VK_SUCCESS) return r;
+  t->bytes = req.size;
+  r = vkBindImageMemory(dev, t->image, t->memory, 0);
+  if (r != VK_SUCCESS) return r;
+  VkImageViewCreateInfo vi = {.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = t->image,
+    .viewType = is2d ? VK_IMAGE_VIEW_TYPE_2D : VK_IMAGE_VIEW_TYPE_3D, .format = im.format,
+    .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, levels, 0, 1}};
+  r = vkCreateImageView(dev, &vi, NULL, &t->sampled);
+  if (r != VK_SUCCESS) return r;
+  vi.subresourceRange.levelCount = 1;
+  return vkCreateImageView(dev, &vi, NULL, &t->storage);
+}
+
+static void bind_texture(uint32_t id, const Texture *t) {
+  uint32_t binding = id < TEX3_COUNT ? 0 : 2, slot = id < TEX3_COUNT ? id : id - TEX3_COUNT;
+  VkDescriptorImageInfo infos[] = {{samplers[t->sampler], t->sampled, VK_IMAGE_LAYOUT_GENERAL}, {0, t->storage, VK_IMAGE_LAYOUT_GENERAL}};
+  VkWriteDescriptorSet writes[2];
+  for (uint32_t i = 0; i < 2; ++i)
+    writes[i] = (VkWriteDescriptorSet){.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = descriptors,
+      .dstBinding = binding+i, .dstArrayElement = slot, .descriptorCount = 1,
+      .descriptorType = i ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = infos+i};
+  vkUpdateDescriptorSets(dev, 2, writes, 0, NULL);
+}
+
+static void init_textures(void) {
+  VkDescriptorSetLayoutBinding bindings[4];
+  for (uint32_t i = 0; i < 4; ++i) {
+    bindings[i] = (VkDescriptorSetLayoutBinding){.binding = i, .descriptorType = (i & 1) ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+      .descriptorCount = i < 2 ? TEX3_COUNT : TEX2_COUNT, .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT};
+    VkFilter filter = (i & 1) ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
+    VkSamplerAddressMode address = (i & 2) ? VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER : VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    VkSamplerCreateInfo si = {.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO, .magFilter = filter, .minFilter = filter,
+      .mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR, .addressModeU = address, .addressModeV = address, .addressModeW = address,
+      .maxLod = VK_LOD_CLAMP_NONE, .borderColor = VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK};
+    VK(vkCreateSampler(dev, &si, NULL, &samplers[i]));
+  }
+  VkDescriptorSetLayoutCreateInfo li = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 4, .pBindings = bindings};
+  VK(vkCreateDescriptorSetLayout(dev, &li, NULL, &set_layout));
+  VkDescriptorPoolSize sizes[] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,TEX_COUNT},{VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,TEX_COUNT}};
+  VkDescriptorPoolCreateInfo pi = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = 1, .poolSizeCount = 2, .pPoolSizes = sizes};
+  VK(vkCreateDescriptorPool(dev, &pi, NULL, &descriptor_pool));
+  VkDescriptorSetAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, .descriptorPool = descriptor_pool, .descriptorSetCount = 1, .pSetLayouts = &set_layout};
+  VK(vkAllocateDescriptorSets(dev, &ai, &descriptors));
+  for (int i = 0; i < 2; ++i) VK(make_texture(&dummy[i], i, 1, 1, 1, 0x103));
+  for (uint32_t i = 0; i < TEX_COUNT; ++i) bind_texture(i, &dummy[i >= TEX3_COUNT]);
+}
+
+static int texture_request(int create) {
+  uint64_t id = *ctl(C_TEX_ARGS);
+  if (!descriptors || id >= TEX_COUNT || (!create && !textures[id].image)) return -1;
+  Texture t = {0};
+  if (create) {
+    VkResult r = make_texture(&t, id >= TEX3_COUNT, *ctl(C_TEX_ARGS+8), *ctl(C_TEX_ARGS+16), *ctl(C_TEX_ARGS+24), *ctl(C_TEX_ARGS+32));
+    if (r != VK_SUCCESS) {
+      if (r == VK_ERROR_DEVICE_LOST) vkfail("texture", r);
+      free_texture(&t);
+      fprintf(stderr, "{\"err\":\"rigvk_texture\",\"result\":%d}\n", r);
+      return r == VK_ERROR_OUT_OF_DEVICE_MEMORY || r == VK_ERROR_OUT_OF_HOST_MEMORY ? -3 : -1;
+    }
+  }
+  bind_texture(id, create ? &t : &dummy[id >= TEX3_COUNT]);
+  *ctl(C_TEX_BYTES) = *ctl(C_TEX_BYTES) - textures[id].bytes + t.bytes;
+  free_texture(&textures[id]);
+  textures[id] = t;
+  return 0;
+}
+
+static void start_texture(const Texture *t) {
+  if (!t->image || t->initialized) return;
+  VkImageMemoryBarrier barrier = {.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, .image = t->image,
+    .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED, .newLayout = VK_IMAGE_LAYOUT_GENERAL,
+    .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+    .dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT, .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT,0,t->levels,0,1}};
+  vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0,NULL,0,NULL,1,&barrier);
+}
+
 static void init_vulkan(void) {
   VkApplicationInfo app = {.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO, .pApplicationName = "rigvk", .apiVersion = VK_API_VERSION_1_2};
   VkInstanceCreateInfo ici = {.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, .pApplicationInfo = &app};
@@ -128,9 +270,30 @@ static void init_vulkan(void) {
   VkPhysicalDeviceFeatures2 f2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &f12};
   f2.features.shaderInt64 = VK_TRUE;
   f2.features.shaderFloat64 = VK_TRUE;
-  const char *exts[] = {VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME};
+  VkPhysicalDeviceShaderAtomicFloatFeaturesEXT atomic = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_FLOAT_FEATURES_EXT};
+  int atomic_ext = has_ext(VK_EXT_SHADER_ATOMIC_FLOAT_EXTENSION_NAME);
+  VkPhysicalDeviceFeatures2 supported = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = atomic_ext ? &atomic : NULL};
+  vkGetPhysicalDeviceFeatures2(pd, &supported);
+  VkPhysicalDeviceLimits *lim = &props.limits;
+  int texture_support = supported.features.shaderStorageImageReadWithoutFormat && supported.features.shaderStorageImageWriteWithoutFormat &&
+    supported.features.shaderSampledImageArrayDynamicIndexing && supported.features.shaderStorageImageArrayDynamicIndexing &&
+    lim->maxPerStageDescriptorSamplers >= TEX_COUNT && lim->maxDescriptorSetSamplers >= TEX_COUNT &&
+    lim->maxPerStageDescriptorSampledImages >= TEX_COUNT && lim->maxDescriptorSetSampledImages >= TEX_COUNT &&
+    lim->maxPerStageDescriptorStorageImages >= TEX_COUNT && lim->maxDescriptorSetStorageImages >= TEX_COUNT && lim->maxPerStageResources >= 2*TEX_COUNT;
+  f2.features.shaderStorageImageReadWithoutFormat = f2.features.shaderStorageImageWriteWithoutFormat = texture_support;
+  f2.features.shaderSampledImageArrayDynamicIndexing = f2.features.shaderStorageImageArrayDynamicIndexing = texture_support;
+  const char *exts[2];
+  uint32_t next = 0;
+  if (host_import) exts[next++] = VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME;
+  if (atomic.shaderBufferFloat32AtomicAdd) {
+    exts[next++] = VK_EXT_SHADER_ATOMIC_FLOAT_EXTENSION_NAME;
+    atomic = (VkPhysicalDeviceShaderAtomicFloatFeaturesEXT){.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_FLOAT_FEATURES_EXT, .shaderBufferFloat32AtomicAdd = VK_TRUE};
+    f12.pNext = &atomic;
+    *ctl(C_ATOMIC_ADD) = 1;
+  }
+  memory_budget = has_ext(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
   VkDeviceCreateInfo dci = {.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &f2, .queueCreateInfoCount = 1, .pQueueCreateInfos = &qci,
-                            .enabledExtensionCount = host_import ? 1u : 0u, .ppEnabledExtensionNames = exts};
+                            .enabledExtensionCount = next, .ppEnabledExtensionNames = exts};
   VK(vkCreateDevice(pd, &dci, 0, &dev));
   vkGetDeviceQueue(dev, qf, 0, &queue);
 
@@ -188,14 +351,7 @@ static void init_vulkan(void) {
     vkGetBufferMemoryRequirements(dev, vbuf, &req);
     uint32_t mt = find_mem(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     if (mt == UINT32_MAX) vkfail("no_vram", VK_ERROR_OUT_OF_DEVICE_MEMORY);
-    if (has_ext(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME)) {
-      VkPhysicalDeviceMemoryBudgetPropertiesEXT budget = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
-      VkPhysicalDeviceMemoryProperties2 mp2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2, .pNext = &budget};
-      vkGetPhysicalDeviceMemoryProperties2(pd, &mp2);
-      uint32_t h = mp.memoryTypes[mt].heapIndex;
-      if (budget.heapUsage[h] >= budget.heapBudget[h] || req.size > budget.heapBudget[h] - budget.heapUsage[h])
-        vkfail("vram_budget", VK_ERROR_OUT_OF_DEVICE_MEMORY);
-    }
+    if (!fits_budget(mt, req.size)) vkfail("vram_budget", VK_ERROR_OUT_OF_DEVICE_MEMORY);
     VkMemoryAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .pNext = &flags, .allocationSize = req.size, .memoryTypeIndex = mt};
     VK(vkAllocateMemory(dev, &ai, NULL, &vmem));
     VK(vkBindBufferMemory(dev, vbuf, vmem, 0));
@@ -206,8 +362,12 @@ static void init_vulkan(void) {
     VkQueryPoolCreateInfo qi = {.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, .queryType = VK_QUERY_TYPE_TIMESTAMP, .queryCount = MAX_STEPS+1};
     VK(vkCreateQueryPool(dev, &qi, NULL, &queries));
   }
+  if (texture_support) {
+    init_textures();
+    *ctl(C_TEXTURES) = 1;
+  }
   VkPushConstantRange pcr = {.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT, .offset = 0, .size = PC_BYTES};
-  VkPipelineLayoutCreateInfo plci = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .pushConstantRangeCount = 1, .pPushConstantRanges = &pcr};
+  VkPipelineLayoutCreateInfo plci = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = texture_support, .pSetLayouts = &set_layout, .pushConstantRangeCount = 1, .pPushConstantRanges = &pcr};
   VK(vkCreatePipelineLayout(dev, &plci, 0, &layout));
   VkCommandPoolCreateInfo cpci = {.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, .queueFamilyIndex = qf};
   VK(vkCreateCommandPool(dev, &cpci, 0, &cpool));
@@ -266,6 +426,63 @@ static int invalid(void) {
   return -1;
 }
 
+static VkExtent3D mip_extent(const Texture *t, uint32_t mip) {
+  uint32_t w = t->extent.width >> mip, h = t->extent.height >> mip, d = t->extent.depth >> mip;
+  return (VkExtent3D){w ? w : 1, h ? h : 1, d ? d : 1};
+}
+
+static int texture_step(const Step *s) {
+  if (s->a >= TEX_COUNT) return invalid();
+  Texture *t = &textures[s->a];
+  if (s->b >= t->levels) return invalid();
+  VkExtent3D e = mip_extent(t, s->b);
+  VkImageSubresourceLayers layer = {VK_IMAGE_ASPECT_COLOR_BIT,s->b,0,1};
+  VkImageSubresourceRange range = {VK_IMAGE_ASPECT_COLOR_BIT,s->b,1,0,1};
+  switch (s->kind) {
+  case 4: case 5: {
+    uint64_t bytes = (uint64_t)e.width*e.height*e.depth*texel_bytes[t->format];
+    Region r = region(s->c, bytes);
+    if (!r.buffer || r.offset % texel_bytes[t->format] || (r.offset & 3)) return invalid();
+    VkBufferImageCopy copy = {.bufferOffset = r.offset, .imageSubresource = layer, .imageExtent = e};
+    if (s->kind == 4) vkCmdCopyBufferToImage(cmd,r.buffer,t->image,VK_IMAGE_LAYOUT_GENERAL,1,&copy);
+    else vkCmdCopyImageToBuffer(cmd,t->image,VK_IMAGE_LAYOUT_GENERAL,r.buffer,1,&copy);
+    return 0;
+  }
+  case 6: {
+    VkClearColorValue color;
+    memcpy(&color, s->pc, sizeof color);
+    vkCmdClearColorImage(cmd,t->image,VK_IMAGE_LAYOUT_GENERAL,&color,1,&range);
+    return 0;
+  }
+  case 7:
+    for (uint32_t m = 1; m < t->levels; ++m) {
+      VkExtent3D src = mip_extent(t,m-1), dst = mip_extent(t,m);
+      VkImageBlit blit = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT,m-1,0,1}, .srcOffsets = {{0,0,0},{src.width,src.height,src.depth}},
+        .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT,m,0,1}, .dstOffsets = {{0,0,0},{dst.width,dst.height,dst.depth}}};
+      vkCmdBlitImage(cmd,t->image,VK_IMAGE_LAYOUT_GENERAL,t->image,VK_IMAGE_LAYOUT_GENERAL,1,&blit,VK_FILTER_LINEAR);
+      if (m+1 < t->levels) {
+        VkMemoryBarrier mb = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT, .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT};
+        vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,0,1,&mb,0,NULL,0,NULL);
+      }
+    }
+    return 0;
+  case 8: {
+    uint64_t source_mip;
+    memcpy(&source_mip, s->pc, sizeof source_mip);
+    if (s->c >= TEX_COUNT) return invalid();
+    Texture *src = &textures[s->c];
+    if (source_mip >= src->levels || t->format != src->format || (s->a < TEX3_COUNT) != (s->c < TEX3_COUNT) ||
+        (t == src && source_mip == s->b)) return invalid();
+    VkExtent3D se = mip_extent(src,source_mip);
+    if (se.width != e.width || se.height != e.height || se.depth != e.depth) return invalid();
+    VkImageCopy copy = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT,source_mip,0,1}, .dstSubresource = layer, .extent = e};
+    vkCmdCopyImage(cmd,src->image,VK_IMAGE_LAYOUT_GENERAL,t->image,VK_IMAGE_LAYOUT_GENERAL,1,&copy);
+    return 0;
+  }
+  default: return invalid();
+  }
+}
+
 static int submit(Step *steps, uint64_t count) {
   if (count > MAX_STEPS) return invalid();
   VK(vkResetCommandBuffer(cmd, 0));
@@ -274,6 +491,11 @@ static int submit(Step *steps, uint64_t count) {
   if (queries) {
     vkCmdResetQueryPool(cmd, queries, 0, count+1);
     vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, queries, 0);
+  }
+  if (descriptors) {
+    for (int i = 0; i < 2; ++i) start_texture(&dummy[i]);
+    for (int i = 0; i < TEX_COUNT; ++i) start_texture(&textures[i]);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &descriptors, 0, NULL);
   }
   uint64_t hash = 0;
   for (uint64_t i = 0; i < count; ++i) {
@@ -288,6 +510,8 @@ static int submit(Step *steps, uint64_t count) {
       vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, get_pipeline(s->name, hash));
       vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, PC_BYTES, s->pc);
       vkCmdDispatch(cmd, s->a, s->b, s->c);
+    } else if (s->kind >= 4) {
+      if (texture_step(s)) return -1;
     } else {
       Region dst = region(s->a, s->c);
       if (!dst.buffer || !s->c) return invalid();
@@ -317,6 +541,8 @@ static int submit(Step *steps, uint64_t count) {
     *ctl(C_NS) = ((ticks[count]-ticks[0]) & mask)*period;
     for (uint64_t i = 0; i < count; ++i) steps[i].ns = ((ticks[i+1]-ticks[i]) & mask)*period;
   }
+  for (int i = 0; i < 2; ++i) dummy[i].initialized = 1;
+  for (int i = 0; i < TEX_COUNT; ++i) textures[i].initialized = !!textures[i].image;
   if (copy_mode) memcpy(shm + heap_off, devmap, heap_size);
   return 0;
 }
@@ -332,7 +558,7 @@ int main(void) {
   if (!parent) parent = getppid();  /* Legacy clients have no parent slot. */
   if (prctl(PR_SET_PDEATHSIG, SIGKILL) || (uint64_t)getppid() != parent || (!*ctl(C_PARENT) && parent == 1)) return 1;
   heap_off = *ctl(C_HEAP_OFF);
-  if ((heap_off != LIST_OFF && heap_off != LIST_OFF + MAX_STEPS*STEP_SIZE) || heap_off >= shm_size || heap_off % 4096) { fprintf(stderr, "{\"err\":\"rigvk_bad_heap_off\"}\n"); return 1; }
+  if ((heap_off != LIST_OFF && heap_off != LIST_OFF + 512*STEP_SIZE && heap_off != LIST_OFF + MAX_STEPS*STEP_SIZE) || heap_off >= shm_size || heap_off % 4096) { fprintf(stderr, "{\"err\":\"rigvk_bad_heap_off\"}\n"); return 1; }
   heap_size = shm_size - heap_off;
   init_vulkan();
   __atomic_store_n(ctl(C_READY), 1, __ATOMIC_RELEASE);
@@ -352,7 +578,8 @@ int main(void) {
     } else if (c == CMD_PREPARE) {
       get_pipeline((char *)shm+C_NAME, module_hash());
       *ctl(C_STATUS) = 0;
-    } else if (c == CMD_SUBMIT && heap_off > LIST_OFF) *ctl(C_STATUS) = submit((Step *)(shm+LIST_OFF), *ctl(C_COUNT));
+    } else if (c == CMD_TEX_CREATE || c == CMD_TEX_DESTROY) *ctl(C_STATUS) = texture_request(c == CMD_TEX_CREATE);
+    else if (c == CMD_SUBMIT && heap_off > LIST_OFF && *ctl(C_COUNT) <= (heap_off-LIST_OFF)/STEP_SIZE) *ctl(C_STATUS) = submit((Step *)(shm+LIST_OFF), *ctl(C_COUNT));
     else *ctl(C_STATUS) = invalid();
     __atomic_store_n(ctl(C_DONE), (uint64_t)r, __ATOMIC_RELEASE);
     wake(C_DONE);
@@ -366,6 +593,11 @@ int main(void) {
   }
   free(pipes);
   vkDestroyPipelineLayout(dev, layout, NULL);
+  vkDestroyDescriptorPool(dev, descriptor_pool, NULL);
+  vkDestroyDescriptorSetLayout(dev, set_layout, NULL);
+  for (int i = 0; i < TEX_COUNT; ++i) if (textures[i].image) free_texture(&textures[i]);
+  for (int i = 0; i < 2; ++i) free_texture(&dummy[i]);
+  for (int i = 0; i < 4; ++i) vkDestroySampler(dev,samplers[i],NULL);
   if (devmap) vkUnmapMemory(dev, mem);
   vkDestroyBuffer(dev, buf, NULL);
   vkDestroyBuffer(dev, vbuf, NULL);

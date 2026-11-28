@@ -48,7 +48,7 @@ fn gpu_open_checked(%helper: ptr, %heap: i64, %vram: i64, %force_copy: i64, %out
 entry:
   store.ptr %out, 0:ptr
   %zero: bool = le.i64 %heap, 0:i64
-  %big: bool = gt.i64 %heap, 9223372036853456896:i64
+  %big: bool = gt.i64 %heap, 9223372036852670464:i64
   %neg: bool = lt.i64 %vram, 0:i64
   %bad1: bool = or.bool %zero, %big
   %badargs: bool = or.bool %bad1, %neg
@@ -61,7 +61,7 @@ create:
 sized:
   %h1: i64 = add.i64 %heap, 4095:i64
   %h2: i64 = and.i64 %h1, -4096:i64
-  %total: i64 = add.i64 %h2, 1314816:i64
+  %total: i64 = add.i64 %h2, 2101248:i64
   %tr: i64 = syscall 77:i64, %fd, %total
   %trbad: bool = lt.i64 %tr, 0:i64
   br %trbad, closefd(-1:i64), map
@@ -71,10 +71,12 @@ map:
   br %badm, closefd(-1:i64), mapped
 mapped:
   %g: ptr = inttoptr.ptr %m
+  %cap: ptr = ptradd.ptr %g, 576:i64
+  store.i64 %cap, 512:i64
   %spvp: ptr = ptradd.ptr %g, 32:i64
   store.i64 %spvp, 4096:i64
   %hop: ptr = ptradd.ptr %g, 72:i64
-  store.i64 %hop, 1314816:i64
+  store.i64 %hop, 2101248:i64
   %fcp: ptr = ptradd.ptr %g, 96:i64
   store.i64 %fcp, %force_copy
   %fdp: ptr = ptradd.ptr %g, 520:i64
@@ -169,7 +171,7 @@ toobig:
 
 fn gpu_heap(%g: ptr) -> ptr {
 entry:
-  %h: ptr = ptradd.ptr %g, 1314816:i64
+  %h: ptr = ptradd.ptr %g, 2101248:i64
   ret %h
 }
 
@@ -180,7 +182,7 @@ entry:
   %pi: i64 = ptrtoint.i64 %p
   %gi: i64 = ptrtoint.i64 %g
   %off: i64 = sub.i64 %pi, %gi
-  %off2: i64 = sub.i64 %off, 1314816:i64
+  %off2: i64 = sub.i64 %off, 2101248:i64
   %a: i64 = add.i64 %base, %off2
   %ap: ptr = inttoptr.ptr %a
   ret %ap
@@ -292,6 +294,17 @@ entry:
 
 fn gpu_begin(%g: ptr) -> void {
 entry:
+  %cap: ptr = ptradd.ptr %g, 576:i64
+  store.i64 %cap, 512:i64
+  %p: ptr = ptradd.ptr %g, 120:i64
+  store.i64 %p, 0:i64
+  ret
+}
+
+fn gpu_begin_large(%g: ptr) -> void {
+entry:
+  %cap: ptr = ptradd.ptr %g, 576:i64
+  store.i64 %cap, 2048:i64
   %p: ptr = ptradd.ptr %g, 120:i64
   store.i64 %p, 0:i64
   ret
@@ -301,10 +314,12 @@ fn gpu_step(%g: ptr, %kind: i64, %a: i64, %b: i64, %c: i64) -> ptr {
 entry:
   %p: ptr = ptradd.ptr %g, 120:i64
   %n: i64 = load.i64 %p
-  %full: bool = ge.i64 %n, 512:i64
+  %cp: ptr = ptradd.ptr %g, 576:i64
+  %limit: i64 = load.i64 %cp
+  %full: bool = ge.i64 %n, %limit
   br %full, fail, append
 fail:
-  store.i64 %p, 513:i64
+  store.i64 %p, 2049:i64
   ret 0:ptr
 append:
   %j: i64 = add.i64 %n, 1:i64
@@ -376,7 +391,7 @@ entry:
   %n: i64 = load.i64 %p
   %neg: bool = lt.i64 %index, 0:i64
   %big: bool = ge.i64 %index, %n
-  %cap: bool = ge.i64 %index, 512:i64
+  %cap: bool = ge.i64 %index, 2048:i64
   %outside: bool = or.bool %neg, %big
   %bad: bool = or.bool %outside, %cap
   br %bad, fail, read
@@ -388,4 +403,124 @@ read:
   %q: ptr = ptradd.ptr %base, %o
   %ns: i64 = load.i64 %q
   ret %ns
+}
+
+fn gpu_tex_options(%format: i64, %mips: i64, %linear: i64, %border: i64) -> i64 {
+entry:
+  %f: i64 = and.i64 %format, 255:i64
+  %m: i64 = and.i64 %mips, 255:i64
+  %l: i64 = and.i64 %linear, 1:i64
+  %b: i64 = and.i64 %border, 1:i64
+  %fok: bool = eq.i64 %f, %format
+  %mok: bool = eq.i64 %m, %mips
+  %lok: bool = eq.i64 %l, %linear
+  %bok: bool = eq.i64 %b, %border
+  %fm: bool = and.bool %fok, %mok
+  %lb: bool = and.bool %lok, %bok
+  %valid: bool = and.bool %fm, %lb
+  %m8: i64 = shl.i64 %m, 8:i64
+  %l16: i64 = shl.i64 %l, 16:i64
+  %b17: i64 = shl.i64 %b, 17:i64
+  %spec: i64 = or.i64 %f, %m8
+  %mode: i64 = or.i64 %l16, %b17
+  %packed: i64 = or.i64 %spec, %mode
+  %opts: i64 = select.i64 %valid, %packed, -1:i64
+  ret %opts
+}
+
+fn gpu_tex_create(%g: ptr, %id: i64, %w: i64, %h: i64, %d: i64, %options: i64) -> i64 {
+entry:
+  %p0: ptr = ptradd.ptr %g, 736:i64
+  store.i64 %p0, %id
+  %p1: ptr = ptradd.ptr %g, 744:i64
+  store.i64 %p1, %w
+  %p2: ptr = ptradd.ptr %g, 752:i64
+  store.i64 %p2, %h
+  %p3: ptr = ptradd.ptr %g, 760:i64
+  store.i64 %p3, %d
+  %p4: ptr = ptradd.ptr %g, 768:i64
+  store.i64 %p4, %options
+  %status: i64 = call gpu_request(%g, 5:i64)
+  ret %status
+}
+
+fn gpu_tex_destroy(%g: ptr, %id: i64) -> i64 {
+entry:
+  %p0: ptr = ptradd.ptr %g, 736:i64
+  store.i64 %p0, %id
+  %status: i64 = call gpu_request(%g, 6:i64)
+  ret %status
+}
+
+fn gpu_float_atomic_add(%g: ptr) -> i64 {
+entry:
+  %p: ptr = ptradd.ptr %g, 568:i64
+  %v: i64 = load.i64 %p
+  ret %v
+}
+
+fn gpu_tex_bytes(%g: ptr) -> i64 {
+entry:
+  %p: ptr = ptradd.ptr %g, 560:i64
+  %v: i64 = load.i64 %p
+  ret %v
+}
+
+fn gpu_add_tex_upload(%g: ptr, %id: i64, %mip: i64, %src: ptr) -> i64 {
+entry:
+  %address: i64 = ptrtoint.i64 %src
+  %s: ptr = call gpu_step(%g, 4:i64, %id, %mip, %address)
+  %full: bool = eq.ptr %s, 0:ptr
+  %r: i64 = select.i64 %full, -1:i64, 0:i64
+  ret %r
+}
+
+fn gpu_add_tex_download(%g: ptr, %id: i64, %mip: i64, %dst: ptr) -> i64 {
+entry:
+  %address: i64 = ptrtoint.i64 %dst
+  %s: ptr = call gpu_step(%g, 5:i64, %id, %mip, %address)
+  %full: bool = eq.ptr %s, 0:ptr
+  %r: i64 = select.i64 %full, -1:i64, 0:i64
+  ret %r
+}
+
+fn gpu_add_tex_clear(%g: ptr, %id: i64, %mip: i64, %rgba: ptr) -> i64 {
+entry:
+  %s: ptr = call gpu_step(%g, 6:i64, %id, %mip, 0:i64)
+  %full: bool = eq.ptr %s, 0:ptr
+  br %full, fail, write
+fail:
+  ret -1:i64
+write:
+  %pc: ptr = ptradd.ptr %s, 32:i64
+  call mem_copy(%pc, %rgba, 16:i64)
+  ret 0:i64
+}
+
+fn gpu_add_tex_mips(%g: ptr, %id: i64) -> i64 {
+entry:
+  %s: ptr = call gpu_step(%g, 7:i64, %id, 0:i64, 0:i64)
+  %full: bool = eq.ptr %s, 0:ptr
+  %r: i64 = select.i64 %full, -1:i64, 0:i64
+  ret %r
+}
+
+fn gpu_add_tex_copy(%g: ptr, %id: i64, %mip: i64, %src: i64, %src_mip: i64) -> i64 {
+entry:
+  %s: ptr = call gpu_step(%g, 8:i64, %id, %mip, %src)
+  %full: bool = eq.ptr %s, 0:ptr
+  br %full, fail, write
+fail:
+  ret -1:i64
+write:
+  %pc: ptr = ptradd.ptr %s, 32:i64
+  store.i64 %pc, %src_mip
+  ret 0:i64
+}
+
+fn gpu_textures(%g: ptr) -> i64 {
+entry:
+  %p: ptr = ptradd.ptr %g, 584:i64
+  %v: i64 = load.i64 %p
+  ret %v
 }

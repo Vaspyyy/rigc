@@ -239,9 +239,8 @@ err effect_violation
 err effect_violation_pure effect_violation
 err unknown_effect
 
-GPU_E2E="e2e_calls e2e_vram stencil e2e_fpops e2e_math e2e_cfg e2e_i32 e2e_trans e2e_vec4 e2e_vec4ops e2e_i32x4 e2e_uns e2e_atomics e2e_atomicf e2e_shared"
+GPU_E2E="e2e_texture_heap e2e_calls e2e_vram stencil e2e_fpops e2e_math e2e_cfg e2e_i32 e2e_trans e2e_vec4 e2e_vec4ops e2e_i32x4 e2e_uns e2e_atomics e2e_atomicf e2e_shared e2e_tex"
 GPU_VAL="dup_types tex_ops"
-grep -q "^fn gpu_tex_create" std/gpu.rig && GPU_E2E="$GPU_E2E e2e_tex"
 for k in kernels e2e $GPU_E2E $GPU_VAL; do
   if $R "tests/gpu/$k.rig" -o "$T/gpu_$k" --spirv "$T/$k.spv" 2>"$T/$k.err" && [ "$(head -c 4 "$T/$k.spv" | od -An -tx1 | tr -d ' ')" = "03022307" ]; then ok "spirv:$k:magic"
   else bad "spirv:$k:magic" "$(head -3 "$T/$k.err")"; fi
@@ -265,6 +264,9 @@ if [ -f /usr/include/vulkan/vulkan.h ] && make -s build/rigvk >/dev/null 2>&1 &&
   for k in $GPU_E2E; do
     timeout 60 "$T/gpu_$k" >"$T/$k.out" && [ ! -s "$T/$k.out" ] && ok "gpu:$k" || bad "gpu:$k" failed
   done
+  if cc tools/rigvk.c tests/gpu/texture_oom.c -Wl,--wrap=vkCreateImageView -lvulkan -o "$T/rigvk_texture_oom" &&
+     $R tests/gpu/texture_oom.rig -o "$T/texture_oom" && timeout 15 "$T/texture_oom" "$T/rigvk_texture_oom"; then ok gpu:texture_oom
+  else bad gpu:texture_oom failed; fi
   $R tests/gpu/lifecycle.rig -o "$T/gpu_lifecycle" && timeout 30 python3 tests/gpu/lifecycle.py "$T" && ok gpu:lifecycle || bad gpu:lifecycle failed
 else echo '{"test":"gpu:e2e","skipped":"no vulkan headers/device"}'; fi
 err not_in_kernel
