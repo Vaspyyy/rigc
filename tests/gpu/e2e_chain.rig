@@ -3,7 +3,7 @@ import "std/drm.rig"
 
 const N: i64 = 65536:i64
 const GROUPS: i64 = 1024:i64
-const GATE_CAP: i64 = 6000000:i64
+const GATE_CAP: i64 = 12000000:i64
 
 fn say_mode(%m: i64) -> void {
 entry:
@@ -290,6 +290,9 @@ c6:
   %dcb: ptr = call gpu_addr(%g, %cb)
   %clr: i64 = call gpu_add_fill(%g, %dcb, 0:i64, 262144:i64)
   %sclr: i64 = call gpu_submit(%g)
+  %sclrok: bool = eq.i64 %sclr, 0:i64
+  br %sclrok, c6b, e26
+c6b:
   call chk_list(%g, %ck)
   %qc: i64 = call gpu_submit_chain(%g)
   call mix_list(%g, %ca, %cb)
@@ -311,6 +314,7 @@ c7:
   br %sbb, c8, e19
 c8:
   store.i32 %flag, 0:i32
+  store.i32 %gout2, 7:i32
   call heavy_list(%g, %five, 20000:i64, 1:i64)
   call add_gate(%g, %flag, %gout2)
   %f1: i64 = call gpu_submit_chain(%g)
@@ -452,9 +456,9 @@ e21:
 e22:
   call gpu_close(%g)
   ret 22:i64
-e23:
+e26:
   call gpu_close(%g)
-  ret 23:i64
+  ret 26:i64
 e24:
   call gpu_close(%g)
   ret 24:i64

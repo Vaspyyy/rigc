@@ -3083,7 +3083,7 @@ int main(int argc, char **argv) {
       *ctl(C_ONE + offsetof(Step, ns)) = one.ns;
     }
     else *ctl(C_STATUS) = invalid();
-    if (tl_settle() && !*ctl(C_STATUS)) *ctl(C_STATUS) = (uint64_t)-1;
+    if (tl_settle() && (!*ctl(C_STATUS) || (c == CMD_CHAIN && (int64_t)*ctl(C_STATUS) > 0))) *ctl(C_STATUS) = (uint64_t)-1;
     cache_save();
     cloexec_all();
     __atomic_store_n(ctl(C_DONE), (uint64_t)r, __ATOMIC_RELEASE);
