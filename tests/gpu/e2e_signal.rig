@@ -1,0 +1,194 @@
+import "std/gpu.rig"
+import "std/drm.rig"
+import "std/fmt.rig"
+
+fn spin(%seed: i32, %n: i32) -> i32 {
+entry:
+  br loop(0:i32, %seed)
+loop(%i: i32, %s: i32):
+  %m: i32 = mul.i32 %s, 1664525:i32
+  %a: i32 = add.i32 %m, 1013904223:i32
+  %sh: i32 = shr.i32 %a, 13:i32
+  %x: i32 = xor.i32 %a, %sh
+  %i2: i32 = add.i32 %i, 1:i32
+  %more: bool = lt.i32 %i2, %n
+  br %more, loop(%i2, %x), done
+done:
+  ret %x
+}
+
+kernel fn slow(%out: ptr, %n: i32) -> void {
+entry:
+  %g: i64 = global_id 0:i64
+  %gi: i32 = trunc.i32 %g
+  %v: i32 = call spin(%gi, %n)
+  %o: i64 = mul.i64 %g, 4:i64
+  %p: ptr = ptradd.ptr %out, %o
+  store.i32 %p, %v
+  ret
+}
+
+fn check(%out: ptr, %cnt: i64, %n: i32) -> bool {
+entry:
+  br l(0:i64)
+l(%i: i64):
+  %more: bool = lt.i64 %i, %cnt
+  br %more, c(%i), yes
+c(%j: i64):
+  %ji: i32 = trunc.i32 %j
+  %want: i32 = call spin(%ji, %n)
+  %o: i64 = mul.i64 %j, 4:i64
+  %p: ptr = ptradd.ptr %out, %o
+  %got: i32 = load.i32 %p
+  store.i32 %p, 0:i32
+  %e: bool = eq.i32 %got, %want
+  %j2: i64 = add.i64 %j, 1:i64
+  br %e, l(%j2), no
+yes:
+  ret 1:bool
+no:
+  ret 0:bool
+}
+
+fn main(%argc: i64, %argv: ptr, %envp: ptr) -> i64 {
+entry:
+  %helper: ptr = str "build/rigvk\0"
+  %copy: bool = gt.i64 %argc, 1:i64
+  %fc: i64 = zext.i64 %copy
+  %g: ptr = call gpu_open(%helper, 1048576:i64, %fc)
+  %null: bool = eq.ptr %g, 0:ptr
+  br %null, e10, opened
+opened:
+  %dfd: i64 = call drm_render_open()
+  %nodrm: bool = lt.i64 %dfd, 0:i64
+  br %nodrm, skip, tl
+skip:
+  call gpu_close(%g)
+  ret 0:i64
+tl:
+  %tfd: i64 = call gpu_timeline(%g)
+  %tfd2: i64 = call gpu_timeline(%g)
+  %tok: bool = ge.i64 %tfd, 0:i64
+  br %tok, imp, e11
+imp:
+  %h: i64 = call drm_syncobj_import(%dfd, %tfd)
+  %h2: i64 = call drm_syncobj_import(%dfd, %tfd2)
+  %hok: bool = ge.i64 %h, 0:i64
+  br %hok, setup, e12
+setup:
+  %mod: ptr = spirv_module
+  %lr: i64 = call gpu_load(%g, %mod)
+  %pr: i64 = call gpu_prepare_all(%g)
+  %heap: ptr = call gpu_heap(%g)
+  %pc: ptr = call gpu_pc(%g)
+  %dh: ptr = call gpu_addr(%g, %heap)
+  store.ptr %pc, %dh
+  %pc1: ptr = ptradd.ptr %pc, 8:i64
+  store.i32 %pc1, 3000000:i32
+  call gpu_begin(%g)
+  %name: ptr = str "slow\0"
+  %ad: i64 = call gpu_add_dispatch(%g, %name, 1:i64, 1:i64, 1:i64)
+  %q0: i64 = call drm_syncobj_query(%dfd, %h)
+  %a1: i64 = call gpu_submit_async_signal(%g, 1:i64)
+  call time_sleep_ns(3000000:i64)
+  %q1: i64 = call drm_syncobj_query(%dfd, %h)
+  %av: i64 = call drm_syncobj_wait(%dfd, %h, 1:i64, 0:i64, $DRM_WAIT_AVAILABLE)
+  %md: i64 = call gpu_timeline_mode(%g)
+  %fence: bool = eq.i64 %md, 1:i64
+  %avwant: i64 = select.i64 %fence, 0:i64, $DRM_ETIME
+  %b3: bool = eq.i64 %av, %avwant
+  %b0: bool = eq.i64 %q0, 0:i64
+  %b1: bool = eq.i64 %a1, 0:i64
+  %b2: bool = eq.i64 %q1, 0:i64
+  %b01: bool = and.bool %b0, %b1
+  %b012a: bool = and.bool %b01, %b2
+  %b012: bool = and.bool %b012a, %b3
+  br %b012, waitpt, e20
+waitpt:
+  %w1: i64 = call drm_syncobj_wait(%dfd, %h, 1:i64, 10000000000:i64, $DRM_WAIT_FOR_SUBMIT)
+  %w1ok: bool = eq.i64 %w1, 0:i64
+  br %w1ok, data1, e21
+data1:
+  %c1: bool = call check(%heap, 64:i64, 3000000:i32)
+  %g1: i64 = call gpu_wait(%g)
+  %g1ok: bool = eq.i64 %g1, 0:i64
+  %d1: bool = and.bool %c1, %g1ok
+  br %d1, sync2, e22
+sync2:
+  store.i32 %pc1, 1000:i32
+  call gpu_begin(%g)
+  %ad2: i64 = call gpu_add_dispatch(%g, %name, 64:i64, 1:i64, 1:i64)
+  %s2: i64 = call gpu_submit_signal(%g, 2:i64)
+  %q2: i64 = call drm_syncobj_query(%dfd, %h2)
+  %c2: bool = call check(%heap, 4096:i64, 1000:i32)
+  %e2a: bool = eq.i64 %s2, 0:i64
+  %e2b: bool = eq.i64 %q2, 2:i64
+  %e2ab: bool = and.bool %e2a, %e2b
+  %e2: bool = and.bool %e2ab, %c2
+  br %e2, failed, e23
+failed:
+  call gpu_begin(%g)
+  %fill: i64 = call gpu_add_fill(%g, 0:ptr, 0:i64, 64:i64)
+  %a3: i64 = call gpu_submit_async_signal(%g, 3:i64)
+  %w3: i64 = call drm_syncobj_wait(%dfd, %h, 3:i64, 10000000000:i64, $DRM_WAIT_FOR_SUBMIT)
+  %g3: i64 = call gpu_wait(%g)
+  %e3a: bool = eq.i64 %a3, 0:i64
+  %e3b: bool = eq.i64 %w3, 0:i64
+  %e3c: bool = eq.i64 %g3, -1:i64
+  %e3ab: bool = and.bool %e3a, %e3b
+  %e3: bool = and.bool %e3ab, %e3c
+  br %e3, plain, e24
+plain:
+  call gpu_begin(%g)
+  %ad4: i64 = call gpu_add_dispatch(%g, %name, 64:i64, 1:i64, 1:i64)
+  %s4: i64 = call gpu_submit(%g)
+  %q4: i64 = call drm_syncobj_query(%dfd, %h)
+  %e4a: bool = eq.i64 %s4, 0:i64
+  %e4b: bool = eq.i64 %q4, 3:i64
+  %e4: bool = and.bool %e4a, %e4b
+  br %e4, fin, e25
+fin:
+  %mode: i64 = call gpu_timeline_mode(%g)
+  %wm: ptr = call w_new(1:i64, 256:i64)
+  %ms: ptr = str "mode=\0"
+  call w_cstr(%wm, %ms)
+  call w_i64(%wm, %mode)
+  call w_char(%wm, 10:i64)
+  %wf: i64 = call w_flush(%wm)
+  call gpu_close(%g)
+  %cl1: i64 = syscall 3:i64, %tfd
+  %cl2: i64 = syscall 3:i64, %tfd2
+  %cl3: i64 = syscall 3:i64, %dfd
+  %modeok: bool = ge.i64 %mode, 1:i64
+  br %modeok, done, e26
+done:
+  ret 0:i64
+e10:
+  ret 10:i64
+e11:
+  call gpu_close(%g)
+  ret 11:i64
+e12:
+  call gpu_close(%g)
+  ret 12:i64
+e20:
+  call gpu_close(%g)
+  ret 20:i64
+e21:
+  call gpu_close(%g)
+  ret 21:i64
+e22:
+  call gpu_close(%g)
+  ret 22:i64
+e23:
+  call gpu_close(%g)
+  ret 23:i64
+e24:
+  call gpu_close(%g)
+  ret 24:i64
+e25:
+  call gpu_close(%g)
+  ret 25:i64
+e26:
+  ret 26:i64
+}

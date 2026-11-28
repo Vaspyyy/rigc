@@ -240,7 +240,7 @@ err effect_violation_pure effect_violation
 err unknown_effect
 
 GPU_E2E="e2e_texture_heap e2e_calls e2e_vram stencil e2e_fpops e2e_math e2e_cfg e2e_i32 e2e_trans e2e_vec4 e2e_vec4ops e2e_i32x4 e2e_uns e2e_atomics e2e_atomicf e2e_shared e2e_tex e2e_kcpu e2e_async e2e_export"
-GPU_VAL="dup_types tex_ops e2e_pcache"
+GPU_VAL="dup_types tex_ops e2e_pcache e2e_signal"
 export RIGVK_PIPELINE_CACHE="$T/pcache_suite"
 for k in kernels e2e $GPU_E2E $GPU_VAL; do
   if $R "tests/gpu/$k.rig" -o "$T/gpu_$k" --spirv "$T/$k.spv" 2>"$T/$k.err" && [ "$(head -c 4 "$T/$k.spv" | od -An -tx1 | tr -d ' ')" = "03022307" ]; then ok "spirv:$k:magic"
@@ -295,6 +295,15 @@ if [ -f /usr/include/vulkan/vulkan.h ] && make -s build/rigvk >/dev/null 2>&1 &&
   rm -rf "$P"; P=off; r=$(pcrun); P="$T/pcache"
   [ "$r" = "pcache=0 $h0" ] && [ ! -e "$T/pcache" ] && ok gpu:pcache:off || bad gpu:pcache:off "$r"
   [ ! -s "$T/pcache.err" ] && ok gpu:pcache:quiet || bad gpu:pcache:quiet "$(head -3 "$T/pcache.err")"
+  if ls /dev/dri/renderD* >/dev/null 2>&1; then
+    vulkaninfo 2>/dev/null | grep -q VK_KHR_external_semaphore_fd && sw="mode=1" || sw="mode=2"
+    s1=$(timeout 60 "$T/gpu_e2e_signal" 2>/dev/null); c1=$?
+    s2=$(RIGVK_SYNC_CPU=1 timeout 60 "$T/gpu_e2e_signal" 2>/dev/null); c2=$?
+    [ "$c1:$s1" = "0:$sw" ] && ok "gpu:signal:$sw" || bad gpu:signal "exit $c1 out $s1 want $sw"
+    [ "$c2:$s2" = "0:mode=2" ] && ok gpu:signal:cpu_fallback || bad gpu:signal:cpu_fallback "exit $c2 out $s2"
+    s3=$(timeout 60 "$T/gpu_e2e_signal" copy 2>/dev/null); c3=$?
+    [ "$c3:$s3" = "0:mode=2" ] && ok gpu:signal:copy_mode || bad gpu:signal:copy_mode "exit $c3 out $s3"
+  else echo '{"test":"gpu:signal","skipped":"no render node"}'; fi
   $R tests/gpu/lifecycle.rig -o "$T/gpu_lifecycle" && timeout 30 python3 tests/gpu/lifecycle.py "$T" && ok gpu:lifecycle || bad gpu:lifecycle failed
 else echo '{"test":"gpu:e2e","skipped":"no vulkan headers/device"}'; fi
 err not_in_kernel

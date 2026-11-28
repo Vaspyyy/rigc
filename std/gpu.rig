@@ -33,6 +33,10 @@ const GPU_TEXTURES: i64 = 584:i64
 const GPU_PENDING: i64 = 592:i64
 const GPU_EXPORTS: i64 = 720:i64
 const GPU_EXPORT_SKIP: i64 = 728:i64
+const GPU_CMD_TIMELINE: i64 = 9:i64
+const GPU_SIGNAL: i64 = 792:i64
+const GPU_TL_FD: i64 = 800:i64
+const GPU_TL_MODE: i64 = 808:i64
 const GPU_PCACHE: i64 = 776:i64
 const GPU_PCACHE_BYTES: i64 = 784:i64
 const GPU_PCACHE_OFF: i64 = 0:i64
@@ -347,11 +351,19 @@ wait:
 
 fn gpu_submit_async(%g: ptr) -> i64 {
 entry:
+  %r: i64 = call gpu_submit_async_signal(%g, 0:i64)
+  ret %r
+}
+
+fn gpu_submit_async_signal(%g: ptr, %point: i64) -> i64 {
+entry:
   %pp: ptr = ptradd.ptr %g, $GPU_PENDING
   %pend: i64 = load.i64 %pp
   %busy: bool = ne.i64 %pend, 0:i64
   br %busy, fail(-1:i64), send
 send:
+  %sp: ptr = ptradd.ptr %g, $GPU_SIGNAL
+  store.i64 %sp, %point
   %seq: i64 = call gpu_send(%g, $GPU_CMD_SUBMIT)
   %bad: bool = lt.i64 %seq, 0:i64
   br %bad, fail(%seq), ok
@@ -569,8 +581,38 @@ entry:
 
 fn gpu_submit(%g: ptr) -> i64 {
 entry:
+  %r: i64 = call gpu_submit_signal(%g, 0:i64)
+  ret %r
+}
+
+fn gpu_submit_signal(%g: ptr, %point: i64) -> i64 {
+entry:
+  %drain: i64 = call gpu_wait(%g)
+  %sp: ptr = ptradd.ptr %g, $GPU_SIGNAL
+  store.i64 %sp, %point
   %r: i64 = call gpu_request(%g, $GPU_CMD_SUBMIT)
   ret %r
+}
+
+fn gpu_timeline(%g: ptr) -> i64 {
+entry:
+  %r: i64 = call gpu_request(%g, $GPU_CMD_TIMELINE)
+  %bad: bool = ne.i64 %r, 0:i64
+  br %bad, fail, take
+fail:
+  ret -1:i64
+take:
+  %fp: ptr = ptradd.ptr %g, $GPU_TL_FD
+  %hfd: i64 = load.i64 %fp
+  %fd: i64 = call gpu_take_fd(%g, %hfd)
+  ret %fd
+}
+
+fn gpu_timeline_mode(%g: ptr) -> i64 {
+entry:
+  %p: ptr = ptradd.ptr %g, $GPU_TL_MODE
+  %v: i64 = load.i64 %p
+  ret %v
 }
 
 fn gpu_time_ns(%g: ptr) -> i64 {
@@ -775,6 +817,15 @@ got:
   %src: ptr = ptradd.ptr %g, $GPU_EXPORT_INFO
   call mem_copy(%out, %src, $GPU_EXPORT_INFO_BYTES)
   %hfd: i64 = load.i64 %out
+  %fd: i64 = call gpu_take_fd(%g, %hfd)
+  %fbad: bool = lt.i64 %fd, 0:i64
+  %stored: i64 = select.i64 %fbad, -1:i64, %fd
+  store.i64 %out, %stored
+  ret %fd
+}
+
+fn gpu_take_fd(%g: ptr, %hfd: i64) -> i64 {
+entry:
   %pidp: ptr = ptradd.ptr %g, $GPU_PID
   %pid: i64 = load.i64 %pidp
   %pfd: i64 = syscall 434:i64, %pid, 0:i64
@@ -788,9 +839,7 @@ take:
 xfail(%err: i64):
   %eperm: bool = eq.i64 %err, -1:i64
   %code: i64 = select.i64 %eperm, $GPU_FD_EPERM, $GPU_FD_FAILED
-  store.i64 %out, -1:i64
   ret %code
 ok:
-  store.i64 %out, %fd
   ret %fd
 }

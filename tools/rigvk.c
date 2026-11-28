@@ -11,7 +11,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <drm/drm.h>
 #include <sys/file.h>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -24,6 +26,7 @@ enum {
   C_DEV_BASE = 64, C_HEAP_OFF = 72, C_READY = 80, C_MODE = 88, C_FORCE_COPY = 96, C_PC = 128, C_NAME = 256, PC_BYTES = 128
 };
 enum { CMD_DISPATCH = 1, CMD_QUIT = 2, CMD_SUBMIT, CMD_PREPARE, CMD_TEX_CREATE, CMD_TEX_DESTROY, CMD_TEX_EXPORT, CMD_TEX_INFO };
+enum { CMD_TIMELINE = 9, C_SIGNAL = 792, C_TL_FD = 800, C_TL_MODE = 808, TL_SYNC_FILE = 1, TL_CPU = 2 };
 enum { C_PCACHE = 776, C_PCACHE_BYTES = 784, PC_OFF = 0, PC_LOADED = 1, PC_EMPTY = 2, PC_REJECTED = 3, PC_MAX_FILE = 256 << 20 };
 enum { C_EXPORTS = 720, C_EXPORT_SKIP = 728, C_EXPORT_MODS = 1024, C_EXPORT_INFO = 1600, MAX_EXPORT_MODS = 64 };
 
@@ -85,8 +88,16 @@ static void import_env(uint64_t parent) {
 static void wake(uint32_t off) { syscall(SYS_futex, shm + off, FUTEX_WAKE, 0x7fffffff, 0, 0, 0); }
 static void wait_change(uint32_t off, uint32_t seen) { syscall(SYS_futex, shm + off, FUTEX_WAIT, seen, 0, 0, 0); }
 
+static int drm_fd = -1, tl_mode, sem_fd_ok;
+static uint32_t tl_handle, tl_tmp;
+static uint64_t pending_point;
+static VkSemaphore tl_sem;
+static PFN_vkGetSemaphoreFdKHR get_semaphore_fd;
+static char render_node[64] = "/dev/dri/renderD128";
+static int tl_settle(void);
 static void vkfail(const char *call, VkResult r) {
   fprintf(stderr, "{\"err\":\"vk\",\"call\":\"%s\",\"result\":%d}\n", call, (int)r);
+  tl_settle();
   int status = r == VK_ERROR_DEVICE_LOST ? -4 :
                (r == VK_ERROR_OUT_OF_DEVICE_MEMORY || r == VK_ERROR_OUT_OF_HOST_MEMORY) ? -3 : -1;
   *ctl(C_STATUS) = status;
@@ -441,7 +452,7 @@ static void init_vulkan(void) {
     lim->maxPerStageDescriptorStorageImages >= TEX_COUNT && lim->maxDescriptorSetStorageImages >= TEX_COUNT && lim->maxPerStageResources >= 2*TEX_COUNT;
   f2.features.shaderStorageImageReadWithoutFormat = f2.features.shaderStorageImageWriteWithoutFormat = texture_support;
   f2.features.shaderSampledImageArrayDynamicIndexing = f2.features.shaderStorageImageArrayDynamicIndexing = texture_support;
-  const char *exts[8];
+  const char *exts[12];
   uint32_t next = 0;
   if (host_import) exts[next++] = VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME;
   export_support = texture_support && has_ext(VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME) && has_ext(VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME) &&
@@ -458,12 +469,25 @@ static void init_vulkan(void) {
     f12.pNext = &atomic;
     *ctl(C_ATOMIC_ADD) = 1;
   }
+  if (has_ext(VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME)) {
+    VkPhysicalDeviceExternalSemaphoreInfo si = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_SEMAPHORE_INFO, .handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT};
+    VkExternalSemaphoreProperties sp = {.sType = VK_STRUCTURE_TYPE_EXTERNAL_SEMAPHORE_PROPERTIES};
+    vkGetPhysicalDeviceExternalSemaphoreProperties(pd, &si, &sp);
+    if (sp.externalSemaphoreFeatures & VK_EXTERNAL_SEMAPHORE_FEATURE_EXPORTABLE_BIT) { exts[next++] = VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME; sem_fd_ok = 1; }
+  }
+  if (has_ext(VK_EXT_PHYSICAL_DEVICE_DRM_EXTENSION_NAME)) {
+    VkPhysicalDeviceDrmPropertiesEXT dp = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRM_PROPERTIES_EXT};
+    VkPhysicalDeviceProperties2 p2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &dp};
+    vkGetPhysicalDeviceProperties2(pd, &p2);
+    if (dp.hasRender) snprintf(render_node, sizeof render_node, "/dev/dri/renderD%lld", (long long)dp.renderMinor);
+  }
   memory_budget = has_ext(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
   VkDeviceCreateInfo dci = {.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &f2, .queueCreateInfoCount = 1, .pQueueCreateInfos = &qci,
                             .enabledExtensionCount = next, .ppEnabledExtensionNames = exts};
   VK(vkCreateDevice(pd, &dci, 0, &dev));
   vkGetDeviceQueue(dev, qf, 0, &queue);
   qfam = qf;
+  if (sem_fd_ok) sem_fd_ok = !!(get_semaphore_fd = (PFN_vkGetSemaphoreFdKHR)vkGetDeviceProcAddr(dev, "vkGetSemaphoreFdKHR"));
   if (export_support) {
     get_memory_fd = (PFN_vkGetMemoryFdKHR)vkGetDeviceProcAddr(dev, "vkGetMemoryFdKHR");
     get_image_modifier = (PFN_vkGetImageDrmFormatModifierPropertiesEXT)vkGetDeviceProcAddr(dev, "vkGetImageDrmFormatModifierPropertiesEXT");
@@ -724,6 +748,50 @@ static void cache_prune(void) {
   closedir(d);
 }
 
+
+static int tl_settle(void) {
+  if (!pending_point || drm_fd < 0) return 0;
+  uint64_t point = pending_point;
+  pending_point = 0;
+  struct drm_syncobj_timeline_array a = {.handles = (uint64_t)(uintptr_t)&tl_handle, .points = (uint64_t)(uintptr_t)&point, .count_handles = 1};
+  return ioctl(drm_fd, DRM_IOCTL_SYNCOBJ_TIMELINE_SIGNAL, &a) ? -1 : 0;
+}
+
+static void tl_attach(void) {
+  if (!pending_point || tl_mode != TL_SYNC_FILE || copy_mode) return;
+  VkSemaphoreGetFdInfoKHR gi = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_GET_FD_INFO_KHR, .semaphore = tl_sem, .handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT};
+  int fd = -1;
+  if (get_semaphore_fd(dev, &gi, &fd) != VK_SUCCESS) { tl_mode = TL_CPU; *ctl(C_TL_MODE) = TL_CPU; return; }
+  if (fd < 0) return;
+  struct drm_syncobj_handle imp = {.handle = tl_tmp, .flags = DRM_SYNCOBJ_FD_TO_HANDLE_FLAGS_IMPORT_SYNC_FILE, .fd = fd};
+  struct drm_syncobj_transfer tr = {.src_handle = tl_tmp, .dst_handle = tl_handle, .dst_point = pending_point};
+  if (!ioctl(drm_fd, DRM_IOCTL_SYNCOBJ_FD_TO_HANDLE, &imp) && !ioctl(drm_fd, DRM_IOCTL_SYNCOBJ_TRANSFER, &tr)) pending_point = 0;
+  close(fd);
+}
+
+static int timeline_request(void) {
+  if (drm_fd >= 0) return 0;
+  int fd = open(render_node, O_RDWR | O_CLOEXEC);
+  if (fd < 0) return -1;
+  struct drm_get_cap cap = {.capability = DRM_CAP_SYNCOBJ_TIMELINE};
+  if (ioctl(fd, DRM_IOCTL_GET_CAP, &cap) || !cap.value) { close(fd); return -1; }
+  struct drm_syncobj_create c = {0}, t = {0};
+  if (ioctl(fd, DRM_IOCTL_SYNCOBJ_CREATE, &c) || ioctl(fd, DRM_IOCTL_SYNCOBJ_CREATE, &t)) { close(fd); return -1; }
+  struct drm_syncobj_handle ex = {.handle = c.handle, .fd = -1};
+  if (ioctl(fd, DRM_IOCTL_SYNCOBJ_HANDLE_TO_FD, &ex) || ex.fd < 0) { close(fd); return -1; }
+  drm_fd = fd, tl_handle = c.handle, tl_tmp = t.handle;
+  *ctl(C_TL_FD) = (uint64_t)ex.fd;
+  tl_mode = TL_CPU;
+  const char *force = getenv("RIGVK_SYNC_CPU");
+  if (sem_fd_ok && !copy_mode && !(force && *force && strcmp(force, "0"))) {
+    VkExportSemaphoreCreateInfo es = {.sType = VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO, .handleTypes = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT};
+    VkSemaphoreCreateInfo sci = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, .pNext = &es};
+    if (vkCreateSemaphore(dev, &sci, NULL, &tl_sem) == VK_SUCCESS) tl_mode = TL_SYNC_FILE;
+  }
+  *ctl(C_TL_MODE) = (uint64_t)tl_mode;
+  return 0;
+}
+
 static Pipe *new_pipe(const char *name, uint64_t h) {
   if (npipes == capacity) {
     capacity = capacity ? 2 * capacity : 64;
@@ -925,9 +993,11 @@ static int submit(Step *steps, uint64_t count) {
   if (descriptors) foreign_barriers(0, skip);
   if (copy_mode) memcpy(devmap, shm + heap_off, heap_size);
   VK(vkEndCommandBuffer(cmd));
-  VkSubmitInfo si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cmd};
+  VkSubmitInfo si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cmd,
+                     .signalSemaphoreCount = pending_point && tl_mode == TL_SYNC_FILE && !copy_mode, .pSignalSemaphores = &tl_sem};
   VK(vkResetFences(dev, 1, &fence));
   VK(vkQueueSubmit(queue, 1, &si, fence));
+  tl_attach();
   VK(vkWaitForFences(dev, 1, &fence, VK_TRUE, UINT64_MAX));
   if (queries) {
     uint64_t ticks[MAX_STEPS+1], mask = UINT64_MAX >> (64-timestamp_bits);
@@ -972,6 +1042,7 @@ int main(void) {
     if (r == seen) { wait_change(C_REQ, seen); continue; }
     seen = active_seq = r;
     uint64_t c = *ctl(C_CMD);
+    pending_point = c == CMD_SUBMIT && drm_fd >= 0 ? *ctl(C_SIGNAL) : 0;
     if (c == CMD_QUIT) { cache_save(); *ctl(C_DONE) = r; wake(C_DONE); break; }
     if (c == CMD_DISPATCH) {
       Step step = {.kind = 1, .a = *ctl(C_GX), .b = *ctl(C_GY), .c = *ctl(C_GZ)};
@@ -983,8 +1054,14 @@ int main(void) {
       else *ctl(C_STATUS) = prepare_all();
     } else if (c == CMD_TEX_CREATE || c == CMD_TEX_DESTROY || c == CMD_TEX_EXPORT) *ctl(C_STATUS) = texture_request(c == CMD_TEX_EXPORT ? 2 : c == CMD_TEX_CREATE);
     else if (c == CMD_TEX_INFO) *ctl(C_STATUS) = texture_info();
-    else if (c == CMD_SUBMIT && heap_off > LIST_OFF && *ctl(C_COUNT) <= (heap_off-LIST_OFF)/STEP_SIZE) { uint64_t t0 = now_us(); *ctl(C_STATUS) = submit((Step *)(shm+LIST_OFF), *ctl(C_COUNT)); trace("submit", "", t0); }
+    else if (c == CMD_SUBMIT && heap_off > LIST_OFF && *ctl(C_COUNT) <= (heap_off-LIST_OFF)/STEP_SIZE) {
+      uint64_t t0 = now_us();
+      *ctl(C_STATUS) = submit((Step *)(shm+LIST_OFF), *ctl(C_COUNT));
+      trace("submit", "", t0);
+    }
+    else if (c == CMD_TIMELINE) *ctl(C_STATUS) = timeline_request();
     else *ctl(C_STATUS) = invalid();
+    if (tl_settle() && !*ctl(C_STATUS)) *ctl(C_STATUS) = (uint64_t)-1;
     cache_save();
     __atomic_store_n(ctl(C_DONE), (uint64_t)r, __ATOMIC_RELEASE);
     wake(C_DONE);
@@ -998,6 +1075,8 @@ int main(void) {
   }
   free(pipes);
   if (pcache) vkDestroyPipelineCache(dev, pcache, NULL);
+  if (tl_sem) vkDestroySemaphore(dev, tl_sem, NULL);
+  if (drm_fd >= 0) close(drm_fd);
   vkDestroyPipelineLayout(dev, layout, NULL);
   vkDestroyDescriptorPool(dev, descriptor_pool, NULL);
   vkDestroyDescriptorSetLayout(dev, set_layout, NULL);
