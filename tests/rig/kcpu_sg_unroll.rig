@@ -1,0 +1,40 @@
+import "std/kcpu.rig"
+
+kernel fn k(%out: ptr) -> void
+  workgroup [32, 1, 1]
+{
+entry:
+  %l: i32 = local_id.i32 0:i64
+  br loop(0:i64, 0:i32)
+loop(%i: i64, %acc: i32) @unroll(2):
+  %t: i32 = trunc.i32 %i
+  %u: i32 = add.i32 %t, %l
+  %s: i32 = sg_add.i32 %u
+  %sh: i32 = sg_shuffle.i32 %u, 3:i32
+  %acc1: i32 = add.i32 %acc, %s
+  %acc2: i32 = add.i32 %acc1, %sh
+  %next: i64 = add.i64 %i, 1:i64
+  %more: bool = lt.i64 %next, 4:i64
+  br %more, loop(%next, %acc2), done(%acc2)
+done(%r: i32):
+  %first: bool = eq.i32 %l, 0:i32
+  br %first, wr, end
+wr:
+  store.i32 %out, %r
+  br end
+end:
+  ret
+}
+
+fn main() -> i64 {
+entry:
+  %buf: ptr = alloca 64:i64
+  %pc: ptr = alloca 128:i64
+  store.ptr %pc, %buf
+  %rr: i64 = cpu_dispatch k, %pc, 1:i64, 1:i64, 1:i64
+  %v: i32 = load.i32 %buf
+  %ok: bool = eq.i32 %v, 2194:i32
+  %bad: i64 = select.i64 %ok, 0:i64, 1:i64
+  %e: i64 = or.i64 %bad, %rr
+  ret %e
+}

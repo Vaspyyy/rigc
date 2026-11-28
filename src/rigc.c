@@ -2059,8 +2059,8 @@ static void parse_def(void) {
     if (w->kernel == 3) {
       kcpu_need(g.ksg_n, os, oe, "kcpu_sg");
       u32 z = val_new(TI, VF_CONST, 0, NONE), a64 = z, l64 = z;
-      if (va != NONE) { if (!(w->vals[va].fl & VF_CONST)) w->vals[va].nuse++; a64 = hid_ins(&x, mkb(O_CAST, TI, o->t == TF32 ? K_BITF2I : o->t == TB ? K_ZEXT : K_ZEXT32, va, NONE)); w->vals[a64].nuse++; }
-      if (vl != NONE) { if (!(w->vals[vl].fl & VF_CONST)) w->vals[vl].nuse++; l64 = hid_ins(&x, mkb(O_CAST, TI, K_ZEXT32, vl, NONE)); w->vals[l64].nuse++; }
+      if (va != NONE) { a64 = hid_ins(&x, mkb(O_CAST, TI, o->t == TF32 ? K_BITF2I : o->t == TB ? K_ZEXT : K_ZEXT32, va, NONE)); w->vals[a64].nuse++; }
+      if (vl != NONE) { l64 = hid_ins(&x, mkb(O_CAST, TI, K_ZEXT32, vl, NONE)); w->vals[l64].nuse++; }
       u32 args[4] = {w->kctx, val_new(TI, VF_CONST, sub | (o->t == TF32 ? 256u : 0u), NONE), a64, l64};
       w->vals[w->kctx].nuse++;
       u64 sig = TP | (u64)TI << 4 | (u64)TI << 8 | (u64)TI << 12;

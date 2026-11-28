@@ -232,6 +232,7 @@ for t in contract_req_fail:require:safe_div contract_ens_fail:ensure:bad_abs; do
 done
 run check_body 23
 run kcpu_subgroup 0
+run kcpu_sg_unroll 0
 for t in check_body_fail:check:f:1 kcpu_contract_fail:require:kreq:0; do
   n=${t%%:*}; rest=${t#*:}; kind=${rest%%:*}; rest=${rest#*:}; fn=${rest%%:*}; k=${rest#*:}
   for regs in 99 0 2; do
@@ -287,6 +288,12 @@ done
 if command -v spirv-dis >/dev/null; then
   u=$(spirv-dis "$T/e2e_bricks.spv" 2>/dev/null | grep -c OpUnreachable)
   [ "$u" = 0 ] && ok spirv:e2e_bricks:real_merges || bad spirv:e2e_bricks:real_merges "$u OpUnreachable"
+  sgd=$(spirv-dis "$T/e2e_subgroup.spv" 2>/dev/null); sgm=""
+  for op in Elect All Any Ballot BroadcastFirst Shuffle "IAdd .* Reduce" "FAdd .* Reduce" "IAdd .* ExclusiveScan" "FAdd .* ExclusiveScan" "SMin .* Reduce" "SMax .* Reduce" "FMin .* Reduce" "FMax .* Reduce"; do
+    echo "$sgd" | grep -qE "OpGroupNonUniform$op" || sgm="$sgm [$op]"
+  done
+  for b in SubgroupSize SubgroupLocalInvocationId SubgroupId; do echo "$sgd" | grep -q "BuiltIn $b" || sgm="$sgm [$b]"; done
+  [ -z "$sgm" ] && ok spirv:e2e_subgroup:ops || bad spirv:e2e_subgroup:ops "missing$sgm"
 fi
 python3 - "$T/gpu_e2e" "$T/e2e.spv" <<'PY' && ok spirv:e2e:embedded || bad spirv:e2e:embedded "blob not in binary"
 import sys
