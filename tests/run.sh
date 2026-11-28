@@ -293,6 +293,19 @@ if [ -f /usr/include/vulkan/vulkan.h ] && make -s build/rigvk >/dev/null 2>&1 &&
   [ "$c" = 134 ] && [ "$e" = '{"contract":"check","fn":"kfail","check":0}' ] && ok gpu:contract:cpu_dispatch || bad gpu:contract:cpu_dispatch "exit $c $e"
   $R tests/gpu/e2e_contract.rig -o "$T/gpu_e2e_contract_nc" --no-contracts && e=$(timeout 60 "$T/gpu_e2e_contract_nc" n 2>&1); c=$?
   [ "$c" = 0 ] && [ -z "$e" ] && ok gpu:contract:no_contracts || bad gpu:contract:no_contracts "exit $c $e"
+  if vulkaninfo 2>/dev/null | grep -q VK_EXT_memory_budget; then
+    if cc -std=c11 -O2 -pthread tools/rigvk.c tests/gpu/vram_wait.c -Wl,--wrap=vkGetPhysicalDeviceMemoryProperties2 -lvulkan -o "$T/rigvk_vram" && $R tests/gpu/vram_wait.rig -o "$T/vram_wait"; then
+      vw() { timeout 30 "$T/vram_wait" "$T/rigvk_vram" 2>"$T/vw.err"; }
+      o=$(unset RIGVK_VRAM_WAIT_MS; RIGVK_TEST_BUDGET_FAILS=-1 vw)
+      [ "$o" = open=0 ] && grep -qxE '\{"err":"vk","call":"vram_budget","result":-2,"asked":16777216,"budget":[0-9]+,"in_use":[0-9]+,"heap":[0-9]+,"waited_ms":0\}' "$T/vw.err" && [ "$(wc -l < "$T/vw.err")" = 1 ] && ok gpu:vram_budget:numbers || bad gpu:vram_budget:numbers "$o $(cat "$T/vw.err")"
+      o=$(unset RIGVK_VRAM_WAIT_MS; RIGVK_TEST_BUDGET_FAILS=5 vw)
+      [ "$o" = open=0 ] && ok gpu:vram_budget:no_wait_default || bad gpu:vram_budget:no_wait_default "$o"
+      o=$(RIGVK_TEST_BUDGET_FAILS=5 RIGVK_VRAM_WAIT_MS=10000 vw)
+      [ "$o" = open=1 ] && [ ! -s "$T/vw.err" ] && ok gpu:vram_budget:wait_then_open || bad gpu:vram_budget:wait_then_open "$o $(cat "$T/vw.err")"
+      o=$(RIGVK_TEST_BUDGET_FAILS=-1 RIGVK_VRAM_WAIT_MS=300 vw)
+      [ "$o" = open=0 ] && grep -qE '"waited_ms":([3-9][0-9]{2}|[1-9][0-9]{3,})\}$' "$T/vw.err" && ok gpu:vram_budget:wait_timeout || bad gpu:vram_budget:wait_timeout "$o $(cat "$T/vw.err")"
+    else bad gpu:vram_budget:build failed; fi
+  else echo '{"test":"gpu:vram_budget","skipped":"no VK_EXT_memory_budget"}'; fi
   if cc tools/rigvk.c tests/gpu/texture_oom.c -Wl,--wrap=vkCreateImageView -lvulkan -o "$T/rigvk_texture_oom" &&
      $R tests/gpu/texture_oom.rig -o "$T/texture_oom" && timeout 15 "$T/texture_oom" "$T/rigvk_texture_oom"; then ok gpu:texture_oom
   else bad gpu:texture_oom failed; fi

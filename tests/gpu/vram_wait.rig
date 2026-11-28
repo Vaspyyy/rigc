@@ -1,0 +1,27 @@
+import "std/gpu.rig"
+import "std/fmt.rig"
+
+fn main(%argc: i64, %argv: ptr, %envp: ptr) -> i64 {
+entry:
+  %a1: ptr = ptradd.ptr %argv, 8:i64
+  %helper: ptr = load.ptr %a1
+  %g: ptr = call gpu_open_ex(%helper, 1048576:i64, 16777216:i64, 0:i64)
+  %ok: bool = ne.ptr %g, 0:ptr
+  br %ok, opened, failed
+opened:
+  %v: ptr = call gpu_vram(%g)
+  %vok: bool = ne.ptr %v, 0:ptr
+  call gpu_close(%g)
+  %r: i64 = zext.i64 %vok
+  br show(%r)
+failed:
+  br show(0:i64)
+show(%o: i64):
+  %w: ptr = call w_new(1:i64, 256:i64)
+  %s: ptr = str "open=\0"
+  call w_cstr(%w, %s)
+  call w_i64(%w, %o)
+  call w_char(%w, 10:i64)
+  %f: i64 = call w_flush(%w)
+  ret 0:i64
+}

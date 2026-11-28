@@ -101,8 +101,9 @@ static VkSemaphore tl_sem;
 static PFN_vkGetSemaphoreFdKHR get_semaphore_fd;
 static char render_node[64] = "/dev/dri/renderD128";
 static int tl_settle(void);
+static char vk_extra[256];
 static void vkfail(const char *call, VkResult r) {
-  fprintf(stderr, "{\"err\":\"vk\",\"call\":\"%s\",\"result\":%d}\n", call, (int)r);
+  fprintf(stderr, "{\"err\":\"vk\",\"call\":\"%s\",\"result\":%d%s}\n", call, (int)r, vk_extra);
   tl_settle();
   int status = r == VK_ERROR_DEVICE_LOST ? -4 :
                (r == VK_ERROR_OUT_OF_DEVICE_MEMORY || r == VK_ERROR_OUT_OF_HOST_MEMORY) ? -3 : -1;
@@ -174,13 +175,34 @@ static void free_texture(Texture *t) {
   *t = (Texture){0};
 }
 
-static int fits_budget(uint32_t mt, VkDeviceSize bytes) {
+static int fits_budget_n(uint32_t mt, VkDeviceSize bytes, VkDeviceSize *nums) {
   if (!memory_budget) return 1;
   VkPhysicalDeviceMemoryBudgetPropertiesEXT budget = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
   VkPhysicalDeviceMemoryProperties2 mp = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2, .pNext = &budget};
   vkGetPhysicalDeviceMemoryProperties2(pd, &mp);
   uint32_t heap = mp.memoryProperties.memoryTypes[mt].heapIndex;
+  if (nums) { nums[0] = budget.heapBudget[heap]; nums[1] = budget.heapUsage[heap]; nums[2] = mp.memoryProperties.memoryHeaps[heap].size; }
   return budget.heapUsage[heap] <= budget.heapBudget[heap] && bytes <= budget.heapBudget[heap] - budget.heapUsage[heap];
+}
+static int fits_budget(uint32_t mt, VkDeviceSize bytes) { return fits_budget_n(mt, bytes, NULL); }
+static void wait_budget(uint32_t mt, VkDeviceSize bytes) {
+  const char *e = getenv("RIGVK_VRAM_WAIT_MS");
+  long long lim = e ? strtoll(e, NULL, 10) : 0;
+  uint64_t limit = lim < 0 ? 0 : lim > 3600000 ? 3600000 : (uint64_t)lim, t0 = now_us(), delay = 10, waited = 0;
+  VkDeviceSize nums[3] = {0, 0, 0};
+  while (!fits_budget_n(mt, bytes, nums)) {
+    waited = (now_us() - t0) / 1000;
+    if (waited >= limit) {
+      snprintf(vk_extra, sizeof vk_extra, ",\"asked\":%llu,\"budget\":%llu,\"in_use\":%llu,\"heap\":%llu,\"waited_ms\":%llu",
+               (unsigned long long)bytes, (unsigned long long)nums[0], (unsigned long long)nums[1], (unsigned long long)nums[2], (unsigned long long)waited);
+      vkfail("vram_budget", VK_ERROR_OUT_OF_DEVICE_MEMORY);
+    }
+    uint64_t d = delay < limit - waited ? delay : limit - waited;
+    struct timespec ts = {(time_t)(d / 1000), (long)(d % 1000) * 1000000L};
+    nanosleep(&ts, NULL);
+    delay = delay * 2 > 500 ? 500 : delay * 2;
+  }
+  if (now_us() - t0 >= 1000) trace("vram_wait", "", t0);
 }
 
 static VkResult make_texture(Texture *t, int is2d, uint64_t w, uint64_t h, uint64_t d, uint64_t options) {
@@ -555,7 +577,7 @@ static void init_vulkan(void) {
     vkGetBufferMemoryRequirements(dev, vbuf, &req);
     uint32_t mt = find_mem(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     if (mt == UINT32_MAX) vkfail("no_vram", VK_ERROR_OUT_OF_DEVICE_MEMORY);
-    if (!fits_budget(mt, req.size)) vkfail("vram_budget", VK_ERROR_OUT_OF_DEVICE_MEMORY);
+    wait_budget(mt, req.size);
     VkMemoryAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .pNext = &flags, .allocationSize = req.size, .memoryTypeIndex = mt};
     VK(vkAllocateMemory(dev, &ai, NULL, &vmem));
     VK(vkBindBufferMemory(dev, vbuf, vmem, 0));
