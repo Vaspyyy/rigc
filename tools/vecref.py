@@ -217,4 +217,83 @@ def i32():
     print('\n'.join(out))
 
 
-{'i32': i32, 'fpops': fpops, 'vecfp': vecfp, 'vecshift': vecshift, 'scalarfp': scalarfp}[sys.argv[1]]()
+def f32x4():
+    from fractions import Fraction as Fr
+    def f(u): return struct.unpack('<f', struct.pack('<I', u))[0]
+    def u(x): return struct.unpack('<I', struct.pack('<f', x))[0]
+    def isn(b): return (b & 0x7f800000) == 0x7f800000 and (b & 0x7fffff)
+    def rnd(q):
+        if q == 0: return 0
+        neg = q < 0; q = abs(q)
+        e = q.numerator.bit_length() - q.denominator.bit_length()
+        while Fr(2) ** e > q: e -= 1
+        while Fr(2) ** (e + 1) <= q: e += 1
+        e = max(e, -126)
+        m = q / Fr(2) ** (e - 23)
+        n = m.numerator // m.denominator; r = m - n
+        if r > Fr(1, 2) or (r == Fr(1, 2) and n & 1): n += 1
+        v = float(n) * 2.0 ** (e - 23)
+        return u(-v if neg else v)
+    def fma(a, b, c):
+        if any(isn(x) for x in (a, b, c)) or any(math.isinf(f(x)) for x in (a, b, c)):
+            return u(f(a) * f(b) + f(c))
+        return rnd(Fr(f(a)) * Fr(f(b)) + Fr(f(c)))
+    def ar(fn, a, b): return [fn(x, y) for x, y in zip(a, b)]
+    def fop(x, y, op):
+        if op == '/' and f(y) == 0:
+            if isn(x) or f(x) == 0: return 0xffc00000 if not isn(x) else x | 0x400000
+            return u(math.copysign(math.inf, f(x)) * math.copysign(1, f(y)))
+        if isn(x): return x | 0x400000
+        if isn(y): return y | 0x400000
+        X, Y = Fr(f(x)), Fr(f(y))
+        r = rnd({'+': X + Y, '-': X - Y, '*': X * Y, '/': X / Y if Y else 0}[op])
+        if r == 0: r = u({'+': f(x) + f(y), '-': f(x) - f(y), '*': f(x) * f(y), '/': f(x) / f(y) if f(y) else 0.0}[op]) & 0x80000000
+        return r
+    def mn(x, y): return y if isn(x) or isn(y) else (x if f(x) < f(y) else y)
+    def mx(x, y): return y if isn(x) or isn(y) else (x if f(x) > f(y) else y)
+    def cmp(x, y, o): un = isn(x) or isn(y); return 0xffffffff if ((un or f(x) != f(y)) if o == 'ne' else (not un and {'eq': f(x) == f(y), 'lt': f(x) < f(y), 'le': f(x) <= f(y), 'gt': f(x) > f(y), 'ge': f(x) >= f(y)}[o])) else 0
+    out = []
+    pv = lambda l: out.append(' '.join('%08x' % v for v in l))
+    A = [0x3fc00000,0xc0000000,0x7fc00000,0x80000000]; B = [0x40000000,0xc0400000,0x3f800000,0x00000000]
+    C = [0x40800000,0x3e800000,0xbf800000,0x501502f9]; F = [0xbfc00000,0x40200000,0xbf000000,0x4e6e6b28]
+    P = [0x3f8ccccd,0x40066666,0xc0533333,0x3dcccccd]; Q = [0x3fb33333,0xbf19999a,0x40a33333,0x41200000]
+    for a, b in [(A, B), (P, Q)]:
+        for o in ['+', '-', '*', '/']: pv(ar(lambda x, y: fop(x, y, o), a, b))
+        pv(ar(mn, a, b)); pv(ar(mx, a, b)); pv(ar(lambda x, y: x & y, a, b)); pv(ar(lambda x, y: x | y, a, b)); pv(ar(lambda x, y: x ^ y, a, b)); pv(ar(lambda x, y: (~x & 0xffffffff) & y, a, b))
+        for o in ['eq', 'ne', 'lt', 'le', 'gt', 'ge']: pv(ar(lambda x, y: cmp(x, y, o), a, b))
+        pv(ar(mn, b, a))
+    def un(x, mode):
+        if mode == 'abs': return x & 0x7fffffff
+        if isn(x): return x | 0x400000
+        v = f(x)
+        if mode == 'sqrt': return 0xffc00000 if v < 0 else (x if v == 0 else rnd_sqrt(x))
+        if math.isinf(v): return x
+        r = {'floor': math.floor, 'ceil': math.ceil, 'trunc': math.trunc, 'round': round}[mode](v)
+        return u(math.copysign(0.0, v)) if r == 0 else u(float(r))
+    def rnd_sqrt(x):
+        v = Fr(f(x))
+        r = u(math.sqrt(f(x)))
+        best = min((r - 1, r, r + 1), key=lambda c: abs(Fr(f(c)) ** 2 - v))
+        return best
+    for v in (C, F):
+        for mode in ['sqrt', 'floor', 'ceil', 'trunc', 'round', 'abs']: pv([un(x, mode) for x in v])
+    fs = 0x40490fdb
+    for k in range(4): out.append('%08x' % P[k])
+    for k in range(3): pv([fs if i == k else P[i] for i in range(4)])
+    pv(P[:3] + [u(9.5)])
+    pv([fs] * 4); pv([u(-0.25)] * 4)
+    def dot(a, b, n):
+        acc = fop(a[0], b[0], '*')
+        for k in range(1, n): acc = fma(a[k], b[k], acc)
+        return acc
+    for a, b in [(P, Q), (Q, C)]: out.append('%08x' % dot(a, b, 3)); out.append('%08x' % dot(a, b, 4))
+    pv([fma(P[k], Q[k], F[k]) for k in range(4)])
+    lt = ar(lambda x, y: cmp(x, y, 'lt'), P, Q)
+    pv([P[k] if lt[k] else Q[k] for k in range(4)])
+    s1 = ar(lambda x, y: fop(x, y, '+'), P, Q); s2 = ar(lambda x, y: fop(x, y, '*'), s1, A); s3 = ar(lambda x, y: fop(x, y, '-'), s2, B)
+    s4 = ar(mx, s3, C); s5 = ar(mn, s4, F); pv([fma(s5[k], P[k], Q[k]) for k in range(4)])
+    pv(ar(lambda x, y: fop(x, y, '+'), Q, Q)); out.append('11223344')
+    print('\n'.join(out))
+
+
+{'f32x4': f32x4, 'i32': i32, 'fpops': fpops, 'vecfp': vecfp, 'vecshift': vecshift, 'scalarfp': scalarfp}[sys.argv[1]]()

@@ -1,0 +1,178 @@
+import "std/gpu.rig"
+
+fn v3(%x: f32, %y: f32, %z: f32) -> f32x4 {
+entry:
+  %s: f32x4 = splat.f32x4 %x
+  %a: f32x4 = insert.f32x4 %s, %y, 1:i64
+  %b: f32x4 = insert.f32x4 %a, %z, 2:i64
+  %c: f32x4 = insert.f32x4 %b, 1.0:f32, 3:i64
+  ret %c
+}
+
+fn sphere2(%p: f32x4, %c: f32x4, %r: f32) -> f32 {
+entry:
+  %d: f32x4 = sub.f32x4 %p, %c
+  %dd: f32 = dot3.f32 %d, %d
+  %rr: f32 = mul.f32 %r, %r
+  %s: f32 = sub.f32 %dd, %rr
+  ret %s
+}
+
+fn boxish(%p: f32x4, %b: f32x4) -> f32x4 {
+entry:
+  %ap: f32x4 = abs.f32x4 %p
+  %q: f32x4 = sub.f32x4 %ap, %b
+  %z: f32x4 = splat.f32x4 0.03125:f32
+  %qm: f32x4 = max.f32x4 %q, %z
+  %fl: f32x4 = floor.f32x4 %qm
+  %fr: f32x4 = sub.f32x4 %qm, %fl
+  %rd: f32x4 = round.f32x4 %q
+  %m: f32x4 = lt.f32x4 %q, %z
+  %sel: f32x4 = select.f32x4 %m, %fr, %rd
+  %am: f32x4 = and.f32x4 %m, %ap
+  %f: f32x4 = fma.f32x4 %sel, %b, %am
+  %mn: f32x4 = min.f32x4 %f, %ap
+  ret %mn
+}
+
+fn march(%o: f32x4, %d: f32x4) -> f32x4 {
+entry:
+  %c: f32x4 = call v3(0.25:f32, -0.5:f32, 3.0:f32)
+  br loop(0:i32, %o, 0.0:f32)
+loop(%k: i32, %p: f32x4, %acc: f32):
+  %s: f32 = call sphere2(%p, %c, 0.75:f32)
+  %st0: f32 = mul.f32 %s, 0.0625:f32
+  %st1: f32 = max.f32 %st0, -0.25:f32
+  %st: f32 = min.f32 %st1, 0.25:f32
+  %sv: f32x4 = splat.f32x4 %st
+  %p2: f32x4 = fma.f32x4 %d, %sv, %p
+  %acc2: f32 = add.f32 %acc, %s
+  %k2: i32 = add.i32 %k, 1:i32
+  %more: bool = lt.i32 %k2, 12:i32
+  br %more, loop(%k2, %p2, %acc2), done
+done:
+  %r: f32x4 = insert.f32x4 %p2, %acc2, 3:i64
+  ret %r
+}
+
+fn shade(%p: ptr, %i: i64) -> f32x4 {
+entry:
+  %o: i64 = mul.i64 %i, 16:i64
+  %pa: ptr = ptradd.ptr %p, %o
+  %a: f32x4 = load.f32x4 %pa
+  %pu: ptr = ptradd.ptr %pa, 4:i64
+  %u: f32x4 = loadu.f32x4 %pu
+  %m: f32x4 = call march(%a, %u)
+  %bx: f32x4 = call boxish(%m, %u)
+  %d4: f32 = dot4.f32 %bx, %a
+  %e1: f32 = extract.f32 %m, 1:i64
+  %t: f32 = fma.f32 %d4, 0.5:f32, %e1
+  %r: f32x4 = insert.f32x4 %bx, %t, 0:i64
+  ret %r
+}
+
+kernel fn vk(%in: ptr, %out: ptr, %n: i64) -> void {
+entry:
+  %i: i64 = global_id 0:i64
+  %ok: bool = lt.i64 %i, %n
+  br %ok, body, done
+body:
+  %r: f32x4 = call shade(%in, %i)
+  %o: i64 = mul.i64 %i, 16:i64
+  %po: ptr = ptradd.ptr %out, %o
+  store.f32x4 %po, %r
+  %pu: ptr = ptradd.ptr %out, 4096:i64
+  %pu2: ptr = ptradd.ptr %pu, %o
+  %pu3: ptr = ptradd.ptr %pu2, 4:i64
+  storeu.f32x4 %pu3, %r
+  br done
+done:
+  ret
+}
+
+fn main() -> i64 {
+entry:
+  %helper: ptr = str "build/rigvk\0"
+  %g: ptr = call gpu_open(%helper, 1048576:i64, 0:i64)
+  %null: bool = eq.ptr %g, 0:ptr
+  br %null, e10, loaded
+loaded:
+  %mod: ptr = spirv_module
+  %lr: i64 = call gpu_load(%g, %mod)
+  %heap: ptr = call gpu_heap(%g)
+  %out: ptr = ptradd.ptr %heap, 65536:i64
+  br fill(0:i64)
+fill(%j: i64):
+  %jf: f32 = sitofp.f32 %j
+  %x: f32 = fma.f32 %jf, 0.137:f32, -2.21:f32
+  %y: f32 = fma.f32 %jf, -0.071:f32, 1.37:f32
+  %jo: i64 = mul.i64 %j, 4:i64
+  %pj: ptr = ptradd.ptr %heap, %jo
+  %sel: i64 = and.i64 %j, 1:i64
+  %odd: bool = eq.i64 %sel, 1:i64
+  %v: f32 = select.f32 %odd, %y, %x
+  store.f32 %pj, %v
+  %j2: i64 = add.i64 %j, 1:i64
+  %fm: bool = lt.i64 %j2, 264:i64
+  br %fm, fill(%j2), go
+go:
+  %pc: ptr = call gpu_pc(%g)
+  %din: ptr = call gpu_addr(%g, %heap)
+  %dout: ptr = call gpu_addr(%g, %out)
+  store.ptr %pc, %din
+  %pc1: ptr = ptradd.ptr %pc, 8:i64
+  store.ptr %pc1, %dout
+  %pc2: ptr = ptradd.ptr %pc, 16:i64
+  store.i64 %pc2, 64:i64
+  %name: ptr = str "vk\0"
+  %st: i64 = call gpu_dispatch(%g, %name, 1:i64, 1:i64, 1:i64)
+  %stok: bool = eq.i64 %st, 0:i64
+  br %stok, check(0:i64), e11
+check(%c: i64):
+  %more: bool = lt.i64 %c, 64:i64
+  br %more, chk(%c), fin
+chk(%k: i64):
+  %want: f32x4 = call shade(%heap, %k)
+  %o: i64 = mul.i64 %k, 16:i64
+  %pg: ptr = ptradd.ptr %out, %o
+  %got: f32x4 = load.f32x4 %pg
+  %pu: ptr = ptradd.ptr %out, 4096:i64
+  %pu2: ptr = ptradd.ptr %pu, %o
+  %pu3: ptr = ptradd.ptr %pu2, 4:i64
+  %gotu: f32x4 = loadu.f32x4 %pu3
+  %tmp: ptr = alloca 48:i64
+  store.f32x4 %tmp, %want
+  %t1: ptr = ptradd.ptr %tmp, 16:i64
+  store.f32x4 %t1, %got
+  %t2: ptr = ptradd.ptr %tmp, 32:i64
+  store.f32x4 %t2, %gotu
+  br cmp(0:i64)
+cmp(%l: i64):
+  %lo: i64 = mul.i64 %l, 4:i64
+  %pw: ptr = ptradd.ptr %tmp, %lo
+  %wb: i64 = load32.i64 %pw
+  %pg2: ptr = ptradd.ptr %t1, %lo
+  %gb: i64 = load32.i64 %pg2
+  %pu4: ptr = ptradd.ptr %t2, %lo
+  %ub: i64 = load32.i64 %pu4
+  %e1: bool = eq.i64 %wb, %gb
+  %e2: bool = eq.i64 %wb, %ub
+  %e: bool = and.bool %e1, %e2
+  %l2: i64 = add.i64 %l, 1:i64
+  %lm: bool = lt.i64 %l2, 4:i64
+  br %e, nextl(%l2, %lm), e12
+nextl(%l3: i64, %lm2: bool):
+  %k2: i64 = add.i64 %k, 1:i64
+  br %lm2, cmp(%l3), check(%k2)
+fin:
+  call gpu_close(%g)
+  ret 0:i64
+e10:
+  ret 10:i64
+e11:
+  call gpu_close(%g)
+  ret 11:i64
+e12:
+  call gpu_close(%g)
+  ret 12:i64
+}

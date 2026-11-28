@@ -239,7 +239,7 @@ err effect_violation
 err effect_violation_pure effect_violation
 err unknown_effect
 
-GPU_E2E="e2e_calls e2e_vram stencil e2e_fpops e2e_math e2e_cfg e2e_i32 e2e_trans"
+GPU_E2E="e2e_calls e2e_vram stencil e2e_fpops e2e_math e2e_cfg e2e_i32 e2e_trans e2e_vec4"
 for k in kernels e2e $GPU_E2E; do
   if $R "tests/gpu/$k.rig" -o "$T/gpu_$k" --spirv "$T/$k.spv" 2>"$T/$k.err" && [ "$(head -c 4 "$T/$k.spv" | od -An -tx1 | tr -d ' ')" = "03022307" ]; then ok "spirv:$k:magic"
   else bad "spirv:$k:magic" "$(head -3 "$T/$k.err")"; fi
@@ -279,6 +279,8 @@ err undef_fn_math undef_fn
 err kernel_only_helper kernel_only
 err call_sig_kernel_helper call_sig
 err kernel_sig
+err kernel_sig_vec4 kernel_sig
+err bad_lane bad_literal
 err kernel_cfg
 err call_sig_kernel call_sig
 
@@ -366,6 +368,14 @@ ops i32 '89 3b +\smov +DWORD PTR \[rbx\],edi' 'c7 43 04 ef cd ab 89 +\smov +DWOR
   '48 63 fb +\smovsxd +rdi,ebx' 'c1 f8 05 +\ssar +eax,0x5' 'c1 e8 05 +\sshr +eax,0x5' 'c1 e0 05 +\sshl +eax,0x5' 'c4 e2 4a f7 c7 +\ssarx +eax,edi,esi' \
   'c4 e2 49 f7 c7 +\sshlx +eax,edi,esi' 'c4 e2 4b f7 c7 +\sshrx +eax,edi,esi' '6b c0 05 +\simul +eax,eax,0x5' '0f af c6 +\simul +eax,esi' \
   'c5 e2 2a db +\svcvtsi2ss +xmm3,xmm3,ebx' 'c5 e3 2a db +\svcvtsi2sd +xmm3,xmm3,ebx' 'c5 fb 2c f8 +\svcvttsd2si +edi,xmm0' 'c4 c1 7a 2c fc +\svcvttss2si +edi,xmm12'
+run f32x4 4 "$(python3 tools/vecref.py f32x4)"
+ops f32x4 'c4 c1 18 5e c5 +\svdivps +xmm0,xmm12,xmm13' 'c4 c1 18 55 c5 +\svandnps +xmm0,xmm12,xmm13' 'c4 c1 18 c2 c5 04 +\svcmpneqps +xmm0,xmm12,xmm13' \
+  'c4 c1 18 c2 c5 11 +\svcmplt_oqps +xmm0,xmm12,xmm13' 'c4 c1 78 51 c4 +\svsqrtps +xmm0,xmm12' 'c4 c3 79 08 c4 0b +\svroundps +xmm0,xmm12,0xb' \
+  'c4 c1 79 72 f4 01 +\svpslld +xmm0,xmm12,0x1' 'c5 f9 72 d0 01 +\svpsrld +xmm0,xmm0,0x1' 'c4 c2 79 18 c5 +\svbroadcastss +xmm0,xmm13' \
+  'vbroadcastss +xmm0,DWORD PTR \[rip\+0x' 'c4 c3 19 21 c5 20 +\svinsertps +xmm0,xmm12,xmm13,0x20' 'c4 c3 19 21 c7 30 +\svinsertps +xmm0,xmm12,xmm15,0x30' \
+  'c4 c3 79 04 c4 03 +\svpermilps +xmm0,xmm12,0x3' 'c4 41 1a 59 fd +\svmulss +xmm15,xmm12,xmm13' 'c4 62 71 b9 fa +\svfmadd231ss +xmm15,xmm1,xmm2' \
+  'vfmadd213ps +xmm0,xmm[0-9]+,xmm[0-9]+' 'vblendvps +xmm0,xmm2,xmm1,xmm0' 'c5 f8 29 03 +\svmovaps +XMMWORD PTR \[rbx\],xmm0' \
+  'c5 f8 11 43 04 +\svmovups +XMMWORD PTR \[rbx\+0x4\],xmm0' 'c5 f8 28 07 +\svmovaps +xmm0,XMMWORD PTR \[rdi\]' 'vaddps +xmm0,xmm0,XMMWORD PTR \[rbx\+0x4\]'
 run fpops 9 "$(python3 tools/vecref.py fpops)"
 ops fpops 'c5 f8 2e c1 +\svucomiss +xmm0,xmm1' 'vblendvps +xmm[0-9]+,xmm[0-9]+,xmm[0-9]+,xmm15' 'vblendvpd +xmm[0-9]+,xmm[0-9]+,xmm[0-9]+,xmm15' 'neg +r11' 'vmovq +xmm15,r11' \
   'c4 c3 19 0b c4 0a +\svroundsd +xmm0,xmm12,xmm12,0xa' 'vroundsd +xmm[0-9]+,xmm[0-9]+,xmm[0-9]+,0xb' 'vroundsd +xmm[0-9]+,xmm[0-9]+,xmm[0-9]+,0x8' \

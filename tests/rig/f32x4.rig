@@ -1,0 +1,222 @@
+fn hexout(%v: i64, %nd: i64, %end: i64) -> void {
+entry:
+  %buf: ptr = alloca 32:i64
+  br dig(0:i64)
+dig(%k: i64):
+  %r: i64 = sub.i64 %nd, %k
+  %r1: i64 = sub.i64 %r, 1:i64
+  %sh: i64 = shl.i64 %r1, 2:i64
+  %s: i64 = shr.i64 %v, %sh
+  %d: i64 = and.i64 %s, 15:i64
+  %big: bool = gt.i64 %d, 9:i64
+  %adj: i64 = select.i64 %big, 87:i64, 48:i64
+  %c: i64 = add.i64 %d, %adj
+  %p: ptr = ptradd.ptr %buf, %k
+  store8.i64 %p, %c
+  %k2: i64 = add.i64 %k, 1:i64
+  %more: bool = lt.i64 %k2, %nd
+  br %more, dig(%k2), fin
+fin:
+  %pe: ptr = ptradd.ptr %buf, %nd
+  store8.i64 %pe, %end
+  %n1: i64 = add.i64 %nd, 1:i64
+  %wr: i64 = syscall 1:i64, 1:i64, %buf, %n1
+  ret
+}
+
+
+fn pv(%v: f32x4) -> void {
+entry:
+  %m: ptr = alloca 16:i64
+  store.f32x4 %m, %v
+  br l(0:i64)
+l(%i: i64):
+  %o: i64 = mul.i64 %i, 4:i64
+  %p: ptr = ptradd.ptr %m, %o
+  %b: i64 = load32.i64 %p
+  %i2: i64 = add.i64 %i, 1:i64
+  %last: bool = eq.i64 %i2, 4:i64
+  %end: i64 = select.i64 %last, 10:i64, 32:i64
+  call hexout(%b, 8:i64, %end)
+  br %last, d, l(%i2)
+d:
+  ret
+}
+
+fn p32(%v: f32) -> void {
+entry:
+  %b: i64 = bitcast.i64 %v
+  call hexout(%b, 8:i64, 10:i64)
+  ret
+}
+
+fn mk(%p: ptr, %a: i64, %b: i64, %c: i64, %d: i64) -> f32x4 {
+entry:
+  store32.i64 %p, %a
+  %p1: ptr = ptradd.ptr %p, 4:i64
+  store32.i64 %p1, %b
+  %p2: ptr = ptradd.ptr %p, 8:i64
+  store32.i64 %p2, %c
+  %p3: ptr = ptradd.ptr %p, 12:i64
+  store32.i64 %p3, %d
+  %v: f32x4 = load.f32x4 %p
+  ret %v
+}
+
+fn bins(%a: f32x4, %b: f32x4) -> void {
+entry:
+  %r0: f32x4 = add.f32x4 %a, %b
+  call pv(%r0)
+  %r1: f32x4 = sub.f32x4 %a, %b
+  call pv(%r1)
+  %r2: f32x4 = mul.f32x4 %a, %b
+  call pv(%r2)
+  %r3: f32x4 = div.f32x4 %a, %b
+  call pv(%r3)
+  %r4: f32x4 = min.f32x4 %a, %b
+  call pv(%r4)
+  %r5: f32x4 = max.f32x4 %a, %b
+  call pv(%r5)
+  %r6: f32x4 = and.f32x4 %a, %b
+  call pv(%r6)
+  %r7: f32x4 = or.f32x4 %a, %b
+  call pv(%r7)
+  %r8: f32x4 = xor.f32x4 %a, %b
+  call pv(%r8)
+  %r9: f32x4 = andn.f32x4 %a, %b
+  call pv(%r9)
+  %r10: f32x4 = eq.f32x4 %a, %b
+  call pv(%r10)
+  %r11: f32x4 = ne.f32x4 %a, %b
+  call pv(%r11)
+  %r12: f32x4 = lt.f32x4 %a, %b
+  call pv(%r12)
+  %r13: f32x4 = le.f32x4 %a, %b
+  call pv(%r13)
+  %r14: f32x4 = gt.f32x4 %a, %b
+  call pv(%r14)
+  %r15: f32x4 = ge.f32x4 %a, %b
+  call pv(%r15)
+  %mn: f32x4 = min.f32x4 %b, %a
+  call pv(%mn)
+  ret
+}
+
+fn uns(%v: f32x4) -> void {
+entry:
+  %u0: f32x4 = sqrt.f32x4 %v
+  call pv(%u0)
+  %u1: f32x4 = floor.f32x4 %v
+  call pv(%u1)
+  %u2: f32x4 = ceil.f32x4 %v
+  call pv(%u2)
+  %u3: f32x4 = trunc.f32x4 %v
+  call pv(%u3)
+  %u4: f32x4 = round.f32x4 %v
+  call pv(%u4)
+  %u5: f32x4 = abs.f32x4 %v
+  call pv(%u5)
+  ret
+}
+
+fn lanes(%v: f32x4, %s: f32) -> void {
+entry:
+  %e0: f32 = extract.f32 %v, 0:i64
+  call p32(%e0)
+  %e1: f32 = extract.f32 %v, 1:i64
+  call p32(%e1)
+  %e2: f32 = extract.f32 %v, 2:i64
+  call p32(%e2)
+  %e3: f32 = extract.f32 %v, 3:i64
+  call p32(%e3)
+  %i0: f32x4 = insert.f32x4 %v, %s, 0:i64
+  call pv(%i0)
+  %i1: f32x4 = insert.f32x4 %v, %s, 1:i64
+  call pv(%i1)
+  %i2: f32x4 = insert.f32x4 %v, %s, 2:i64
+  call pv(%i2)
+  %i3: f32x4 = insert.f32x4 %v, 9.5:f32, 3:i64
+  call pv(%i3)
+  %sp: f32x4 = splat.f32x4 %s
+  call pv(%sp)
+  %spk: f32x4 = splat.f32x4 -0.25:f32
+  call pv(%spk)
+  ret
+}
+
+fn dots(%a: f32x4, %b: f32x4) -> void {
+entry:
+  %d3: f32 = dot3.f32 %a, %b
+  call p32(%d3)
+  %d4: f32 = dot4.f32 %a, %b
+  call p32(%d4)
+  ret
+}
+
+fn fm(%a: f32x4, %b: f32x4, %c: f32x4) -> f32x4 {
+entry:
+  %r: f32x4 = fma.f32x4 %a, %b, %c
+  ret %r
+}
+
+fn sel(%m: f32x4, %a: f32x4, %b: f32x4) -> f32x4 {
+entry:
+  %r: f32x4 = select.f32x4 %m, %a, %b
+  ret %r
+}
+
+fn many(%a: f32x4, %b: f32x4, %c: f32x4, %d: f32x4, %e: f32x4, %f: f32x4, %g: f32x4, %h: f32x4) -> f32x4 {
+entry:
+  %s1: f32x4 = add.f32x4 %a, %b
+  %s2: f32x4 = mul.f32x4 %s1, %c
+  %s3: f32x4 = sub.f32x4 %s2, %d
+  %s4: f32x4 = max.f32x4 %s3, %e
+  %s5: f32x4 = min.f32x4 %s4, %f
+  %s6: f32x4 = fma.f32x4 %s5, %g, %h
+  ret %s6
+}
+
+fn memops(%v: f32x4) -> void {
+entry:
+  %m: ptr = alloca 64:i64
+  store32.i64 %m, 0x11223344:i64
+  %pu: ptr = ptradd.ptr %m, 4:i64
+  storeu.f32x4 %pu, %v
+  %w: f32x4 = loadu.f32x4 %pu
+  %a: f32x4 = add.f32x4 %w, %v
+  %pa: ptr = ptradd.ptr %m, 32:i64
+  store.f32x4 %pa, %a
+  %z: f32x4 = load.f32x4 %pa
+  call pv(%z)
+  %first: i64 = load32.i64 %m
+  call hexout(%first, 8:i64, 10:i64)
+  ret
+}
+
+fn main() -> i64 {
+entry:
+  %buf: ptr = alloca 64:i64
+  %a: f32x4 = call mk(%buf, 0x3fc00000:i64, 0xc0000000:i64, 0x7fc00000:i64, 0x80000000:i64)
+  %b: f32x4 = call mk(%buf, 0x40000000:i64, 0xc0400000:i64, 0x3f800000:i64, 0x00000000:i64)
+  %c: f32x4 = call mk(%buf, 0x40800000:i64, 0x3e800000:i64, 0xbf800000:i64, 0x501502f9:i64)
+  %f: f32x4 = call mk(%buf, 0xbfc00000:i64, 0x40200000:i64, 0xbf000000:i64, 0x4e6e6b28:i64)
+  %p: f32x4 = call mk(%buf, 0x3f8ccccd:i64, 0x40066666:i64, 0xc0533333:i64, 0x3dcccccd:i64)
+  %q: f32x4 = call mk(%buf, 0x3fb33333:i64, 0xbf19999a:i64, 0x40a33333:i64, 0x41200000:i64)
+  call bins(%a, %b)
+  call bins(%p, %q)
+  call uns(%c)
+  call uns(%f)
+  %fs: f32 = bitcast.f32 0x40490fdb:i64
+  call lanes(%p, %fs)
+  call dots(%p, %q)
+  call dots(%q, %c)
+  %fmr: f32x4 = call fm(%p, %q, %f)
+  call pv(%fmr)
+  %lt: f32x4 = lt.f32x4 %p, %q
+  %sr: f32x4 = call sel(%lt, %p, %q)
+  call pv(%sr)
+  %mr: f32x4 = call many(%p, %q, %a, %b, %c, %f, %p, %q)
+  call pv(%mr)
+  call memops(%q)
+  ret 4:i64
+}
