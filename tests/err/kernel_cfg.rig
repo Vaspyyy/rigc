@@ -1,15 +1,15 @@
 kernel fn k(%n: i64) -> void {
 entry:
-  br loop(0:i64)
-loop(%i: i64):
-  %a: bool = lt.i64 %i, %n
-  br %a, body, out1
-body:
-  %b: bool = eq.i64 %i, 5:i64
+  %c: bool = lt.i64 %n, 5:i64
+  br %c, a(0:i64), b(0:i64)
+a(%i: i64):
   %i2: i64 = add.i64 %i, 1:i64
-  br %b, out2, loop(%i2)
-out1:
-  ret
-out2:
+  %m: bool = lt.i64 %i2, %n
+  br %m, b(%i2), done
+b(%j: i64):
+  %j2: i64 = add.i64 %j, 2:i64
+  %m2: bool = lt.i64 %j2, %n
+  br %m2, a(%j2), done
+done:
   ret
 }

@@ -1,0 +1,367 @@
+import "std/gpu.rig"
+import "std/kcpu.rig"
+
+fn hsh(%a: i64, %b: i64) -> i64 {
+entry:
+  %m: i64 = mul.i64 %a, 2654435761:i64
+  %x: i64 = xor.i64 %m, %b
+  %y: i64 = mul.i64 %x, 40503:i64
+  %s: i64 = shr.i64 %y, 7:i64
+  %z: i64 = xor.i64 %y, %s
+  ret %z
+}
+
+fn find_first(%i: i64) -> i64 {
+entry:
+  br loop(0:i64)
+loop(%k: i64):
+  %h: i64 = call hsh(%i, %k)
+  %lo: i64 = and.i64 %h, 15:i64
+  %hit: bool = eq.i64 %lo, 3:i64
+  br %hit, found, next
+found:
+  %r: i64 = add.i64 %k, 100:i64
+  ret %r
+next:
+  %k2: i64 = add.i64 %k, 1:i64
+  %more: bool = lt.i64 %k2, 12:i64
+  br %more, loop(%k2), none
+none:
+  ret -1:i64
+}
+
+fn two_breaks(%i: i64) -> i64 {
+entry:
+  br loop(0:i64, 7:i64)
+loop(%k: i64, %acc: i64):
+  %h: i64 = call hsh(%i, %k)
+  %m: i64 = and.i64 %h, 255:i64
+  %acc2: i64 = add.i64 %acc, %m
+  %a: bool = gt.i64 %m, 240:i64
+  br %a, brk_a(%acc2), t2
+t2:
+  %b: bool = lt.i64 %m, 9:i64
+  br %b, brk_b, t3
+t3:
+  %k2: i64 = add.i64 %k, 1:i64
+  %more: bool = lt.i64 %k2, 20:i64
+  br %more, loop(%k2, %acc2), done(%acc2, %k2)
+brk_a(%v: i64):
+  %ra: i64 = mul.i64 %v, 3:i64
+  ret %ra
+brk_b:
+  %rb: i64 = sub.i64 %acc2, %m
+  %rb2: i64 = add.i64 %rb, 1000000:i64
+  ret %rb2
+done(%x: i64, %y: i64):
+  %rd: i64 = mul.i64 %x, %y
+  ret %rd
+}
+
+fn nested_break(%i: i64) -> i64 {
+entry:
+  br outer(0:i64, 0:i64)
+outer(%j: i64, %s: i64):
+  br inner(0:i64, %s)
+inner(%k: i64, %t: i64):
+  %h: i64 = call hsh(%i, %k)
+  %h2: i64 = add.i64 %h, %j
+  %t2: i64 = add.i64 %t, %h2
+  %lo: i64 = and.i64 %t2, 63:i64
+  %out: bool = eq.i64 %lo, 17:i64
+  br %out, fin(%t2, %j), cont
+cont:
+  %k2: i64 = add.i64 %k, 1:i64
+  %im: bool = lt.i64 %k2, 5:i64
+  br %im, inner(%k2, %t2), olatch(%t2)
+olatch(%u: i64):
+  %j2: i64 = add.i64 %j, 1:i64
+  %om: bool = lt.i64 %j2, 6:i64
+  br %om, outer(%j2, %u), fin(%u, 99:i64)
+fin(%r: i64, %w: i64):
+  %rw: i64 = mul.i64 %w, 1000003:i64
+  %res: i64 = xor.i64 %r, %rw
+  ret %res
+}
+
+fn cont2(%i: i64) -> i64 {
+entry:
+  br loop(0:i64, 1:i64)
+loop(%k: i64, %acc: i64):
+  %k2: i64 = add.i64 %k, 1:i64
+  %h: i64 = call hsh(%i, %k)
+  %odd: i64 = and.i64 %h, 1:i64
+  %skip: bool = eq.i64 %odd, 1:i64
+  %more0: bool = lt.i64 %k2, 30:i64
+  %again: bool = and.bool %skip, %more0
+  br %again, loop(%k2, %acc), work
+work:
+  %acc2: i64 = mul.i64 %acc, 5:i64
+  %acc3: i64 = add.i64 %acc2, %k
+  %acc4: i64 = and.i64 %acc3, 0xffffffff:i64
+  %more: bool = lt.i64 %k2, 30:i64
+  br %more, loop(%k2, %acc4), done
+done:
+  ret %acc4
+}
+
+fn vec_exit(%i: i64) -> f32 {
+entry:
+  %z: f32x4 = splat.f32x4 0.0:f32
+  br loop(0:i64, %z)
+loop(%k: i64, %v: f32x4):
+  %kf: f32 = sitofp.f32 %k
+  %one: f32x4 = vec4.f32x4 %kf, 1.0:f32, 2.0:f32, 0.5:f32
+  %v2: f32x4 = add.f32x4 %v, %one
+  %h: i64 = call hsh(%i, %k)
+  %lo: i64 = and.i64 %h, 7:i64
+  %e1: bool = eq.i64 %lo, 5:i64
+  br %e1, first, step
+step:
+  %k2: i64 = add.i64 %k, 1:i64
+  %more: bool = lt.i64 %k2, 9:i64
+  br %more, loop(%k2, %v2), last
+first:
+  %a: f32 = extract.f32 %v2, 0:i64
+  %b: f32 = extract.f32 %v2, 3:i64
+  %ab: f32 = add.f32 %a, %b
+  ret %ab
+last:
+  %c: f32 = extract.f32 %v2, 1:i64
+  %d: f32 = extract.f32 %v2, 2:i64
+  %cd: f32 = sub.f32 %d, %c
+  ret %cd
+}
+
+fn march(%i: i64) -> i64 {
+entry:
+  %fi: f32 = sitofp.f32 %i
+  %r: f32 = fma.f32 %fi, 0.25:f32, 3.0:f32
+  br step(0:i64, 0.0:f32)
+step(%n: i64, %t: f32):
+  %d: f32 = sub.f32 %r, %t
+  %ad: f32 = abs.f32 %d
+  %hit: bool = lt.f32 %ad, 0.5:f32
+  br %hit, hit(%n), adv
+adv:
+  %far: bool = gt.f32 %t, 40.0:f32
+  br %far, miss, more
+more:
+  %t2: f32 = add.f32 %t, 0.375:f32
+  %n2: i64 = add.i64 %n, 1:i64
+  %lim: bool = lt.i64 %n2, 64:i64
+  br %lim, step(%n2, %t2), maxed(%t2)
+hit(%hn: i64):
+  %hv: i64 = add.i64 %hn, 10000:i64
+  ret %hv
+miss:
+  ret -7:i64
+maxed(%mt: f32):
+  %mi: i64 = fptosi.i64 %mt
+  %mv: i64 = sub.i64 0:i64, %mi
+  ret %mv
+}
+
+kernel fn mx(%out: ptr) -> void
+  workgroup [32, 1, 1]
+{
+entry:
+  %gi: i32 = global_id.i32 0:i64
+  %li: i32 = local_id.i32 0:i64
+  %wi: i32 = group_id.i32 0:i64
+  %i: i64 = sext.i64 %gi
+  %base: i64 = mul.i64 %i, 64:i64
+  %p: ptr = ptradd.ptr %out, %base
+  %r0: i64 = call find_first(%i)
+  store.i64 %p, %r0
+  %r1: i64 = call two_breaks(%i)
+  %p1: ptr = ptradd.ptr %p, 8:i64
+  store.i64 %p1, %r1
+  %r2: i64 = call nested_break(%i)
+  %p2: ptr = ptradd.ptr %p, 16:i64
+  store.i64 %p2, %r2
+  %r3: i64 = call cont2(%i)
+  %p3: ptr = ptradd.ptr %p, 24:i64
+  store.i64 %p3, %r3
+  %r4: f32 = call vec_exit(%i)
+  %p4: ptr = ptradd.ptr %p, 32:i64
+  store.f32 %p4, %r4
+  %r5: i64 = call march(%i)
+  %p5: ptr = ptradd.ptr %p, 40:i64
+  store.i64 %p5, %r5
+  %ids: i32 = mul.i32 %wi, 1000:i32
+  %ids2: i32 = add.i32 %ids, %li
+  %p6: ptr = ptradd.ptr %p, 48:i64
+  store.i32 %p6, %ids2
+  br scan(0:i64)
+scan(%k: i64):
+  %h: i64 = call hsh(%i, %k)
+  %lo: i64 = and.i64 %h, 31:i64
+  %stop: bool = eq.i64 %lo, 11:i64
+  br %stop, early(%k), nx
+early(%ek: i64):
+  %p7: ptr = ptradd.ptr %p, 56:i64
+  store.i64 %p7, %ek
+  ret
+nx:
+  %k2: i64 = add.i64 %k, 1:i64
+  %more: bool = lt.i64 %k2, 40:i64
+  br %more, scan(%k2), tail
+tail:
+  %p8: ptr = ptradd.ptr %p, 56:i64
+  store.i64 %p8, -1:i64
+  ret
+}
+
+kernel fn tri(%out: ptr) -> void {
+entry:
+  %g: i64 = global_id 0:i64
+  %o: i64 = mul.i64 %g, 8:i64
+  %p: ptr = ptradd.ptr %out, %o
+  %m0: i64 = and.i64 %g, 1:i64
+  %c0: bool = eq.i64 %m0, 0:i64
+  br %c0, M, N
+M:
+  %m1: i64 = and.i64 %g, 2:i64
+  %c1: bool = eq.i64 %m1, 0:i64
+  br %c1, A, B
+A:
+  %m2: i64 = and.i64 %g, 4:i64
+  %c2: bool = eq.i64 %m2, 0:i64
+  br %c2, X, Y
+B:
+  %m3: i64 = and.i64 %g, 8:i64
+  %c3: bool = eq.i64 %m3, 0:i64
+  br %c3, Y, Z
+N:
+  %m4: i64 = and.i64 %g, 16:i64
+  %c4: bool = eq.i64 %m4, 0:i64
+  br %c4, X, N2
+N2:
+  %m5: i64 = and.i64 %g, 32:i64
+  %c5: bool = eq.i64 %m5, 0:i64
+  br %c5, Y, Z
+X:
+  %vx: i64 = add.i64 %g, 1000:i64
+  store.i64 %p, %vx
+  ret
+Y:
+  %vy: i64 = add.i64 %g, 2000:i64
+  store.i64 %p, %vy
+  ret
+Z:
+  %vz: i64 = add.i64 %g, 3000:i64
+  store.i64 %p, %vz
+  ret
+}
+
+fn same(%a: ptr, %b: ptr, %n: i64) -> bool {
+entry:
+  br l(0:i64)
+l(%i: i64):
+  %m: bool = lt.i64 %i, %n
+  br %m, c(%i), yes
+c(%j: i64):
+  %pa: ptr = ptradd.ptr %a, %j
+  %pb: ptr = ptradd.ptr %b, %j
+  %x: i64 = load.i64 %pa
+  %y: i64 = load.i64 %pb
+  %e: bool = eq.i64 %x, %y
+  %j2: i64 = add.i64 %j, 8:i64
+  br %e, l(%j2), no
+yes:
+  ret 1:bool
+no:
+  ret 0:bool
+}
+
+fn spread(%a: ptr, %n: i64) -> i64 {
+entry:
+  br l(0:i64, 0:i64, 0:i64, 0:i64)
+l(%i: i64, %f: i64, %b: i64, %e: i64):
+  %m: bool = lt.i64 %i, %n
+  br %m, c(%i, %f, %b, %e), done(%f, %b, %e)
+c(%j: i64, %f1: i64, %b1: i64, %e1: i64):
+  %o: i64 = mul.i64 %j, 64:i64
+  %p0: ptr = ptradd.ptr %a, %o
+  %v0: i64 = load.i64 %p0
+  %p1: ptr = ptradd.ptr %p0, 8:i64
+  %v1: i64 = load.i64 %p1
+  %p7: ptr = ptradd.ptr %p0, 56:i64
+  %v7: i64 = load.i64 %p7
+  %ff: bool = ge.i64 %v0, 0:i64
+  %bb: bool = ge.i64 %v1, 1000000:i64
+  %ee: bool = ge.i64 %v7, 0:i64
+  %fz: i64 = zext.i64 %ff
+  %bz: i64 = zext.i64 %bb
+  %ez: i64 = zext.i64 %ee
+  %f2: i64 = add.i64 %f1, %fz
+  %b2: i64 = add.i64 %b1, %bz
+  %e2: i64 = add.i64 %e1, %ez
+  %j2: i64 = add.i64 %j, 1:i64
+  br l(%j2, %f2, %b2, %e2)
+done(%fr: i64, %br: i64, %er: i64):
+  %fo: bool = gt.i64 %fr, 0:i64
+  %fl: bool = lt.i64 %fr, %n
+  %bo: bool = gt.i64 %br, 0:i64
+  %eo: bool = gt.i64 %er, 0:i64
+  %el: bool = lt.i64 %er, %n
+  %a1: bool = and.bool %fo, %fl
+  %a2: bool = and.bool %bo, %eo
+  %a3: bool = and.bool %a1, %a2
+  %a4: bool = and.bool %a3, %el
+  %r: i64 = zext.i64 %a4
+  ret %r
+}
+
+fn main() -> i64 {
+entry:
+  %helper: ptr = str "build/rigvk\0"
+  %g: ptr = call gpu_open(%helper, 1048576:i64, 0:i64)
+  %null: bool = eq.ptr %g, 0:ptr
+  br %null, e10, loaded
+loaded:
+  %mod: ptr = spirv_module
+  %lr: i64 = call gpu_load(%g, %mod)
+  %heap: ptr = call gpu_heap(%g)
+  %cpu: ptr = ptradd.ptr %heap, 131072:i64
+  %pc: ptr = call gpu_pc(%g)
+  %dh: ptr = call gpu_addr(%g, %heap)
+  store.ptr %pc, %dh
+  %name: ptr = str "mx\0"
+  %st: i64 = call gpu_dispatch(%g, %name, 8:i64, 1:i64, 1:i64)
+  %t1: ptr = ptradd.ptr %heap, 16384:i64
+  %dt1: ptr = call gpu_addr(%g, %t1)
+  store.ptr %pc, %dt1
+  %tname: ptr = str "tri\0"
+  %st2: i64 = call gpu_dispatch(%g, %tname, 1:i64, 1:i64, 1:i64)
+  %sto: i64 = or.i64 %st, %st2
+  %stok: bool = eq.i64 %sto, 0:i64
+  br %stok, cpu_run, e11
+cpu_run:
+  %cpc: ptr = alloca 128:i64
+  store.ptr %cpc, %cpu
+  %r: i64 = cpu_dispatch mx, %cpc, 8:i64, 1:i64, 1:i64
+  %c1: ptr = ptradd.ptr %cpu, 16384:i64
+  store.ptr %cpc, %c1
+  %r2: i64 = cpu_dispatch tri, %cpc, 1:i64, 1:i64, 1:i64
+  %ok: bool = call same(%heap, %cpu, 16896:i64)
+  br %ok, cover, e12
+cover:
+  %sp: i64 = call spread(%heap, 256:i64)
+  %spok: bool = eq.i64 %sp, 1:i64
+  call gpu_close(%g)
+  br %spok, fin, e13
+fin:
+  ret 0:i64
+e10:
+  ret 10:i64
+e11:
+  call gpu_close(%g)
+  ret 11:i64
+e12:
+  call gpu_close(%g)
+  ret 12:i64
+e13:
+  ret 13:i64
+}

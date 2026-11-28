@@ -117,7 +117,8 @@ INL int isfs(u8 t) { return t == TF || t == TF32; }
 enum { KW_NONE, KW_BIN, KW_CMP, KW_CAST, KW_FMA, KW_LOAD, KW_STORE, KW_PTRADD, KW_CALL, KW_SYS, KW_ALLOCA, KW_SIZEOF, KW_FIELD, KW_STR,
        KW_BR, KW_BRP, KW_RET, KW_ICALL, KW_SPAWN, KW_FNADDR, KW_ATOM, KW_ASTORE, KW_FENCE, KW_GID, KW_SPVMOD, KW_SEL, KW_VLANE, KW_LDS, KW_LDSST, KW_BARRIER, KW_TEX, KW_TEXST, KW_CPUD };
 enum { F_FUSE = 1, F_MEM = 2, F_RMW = 4, F_UNAL = 8, F_UNS = 16 };
-enum { VF_CONST = 1, VF_REDUCE = 2 };
+enum { VF_CONST = 1, VF_REDUCE = 2, VF_UNDEF = 4 };
+enum { BF_CONT = 1, BF_JOIN = 2 };
 enum { PH_READ, PH_SCAN, PH_LEX, PH_PARSE, PH_ANALYZE, PH_CODEGEN, PH_LINK, PH_WRITE, NPH };
 static const char *const phname[] = {"read", "scan", "lex", "parse", "analyze", "codegen", "link", "write"};
 
@@ -126,7 +127,7 @@ typedef struct { u64 a, b; u8 kw, sub, t, rt; } OpE;
 typedef struct { u64 a, b; u32 id, gen, s, n; } Slot;
 typedef struct { u64 bits; u32 start, end, def, nuse, wt, off; u8 type, fl; i8 reg; u8 hreg; u32 hpos; } Val;
 typedef struct { u8 op, t, sub, fl; u32 dst, a, b, c, aux, aux2; i32 disp; u32 xa; u8 nx, scale, mslot, pf; } Ins;
-typedef struct { u32 first, last, pa, ns; u16 nn, np; u8 defined, fl, unroll, align; u32 hedge; } Blk;
+typedef struct { u32 first, last, pa, ns; u16 nn, np; u8 defined, fl, unroll, align; u32 hedge, cfor; } Blk;
 typedef struct { u32 blk, xa, na, s, e; } Edge;
 typedef struct { u32 ns, nn; u64 nh, sig; u32 s, e; u8 na, ret, kind; } FCall;
 typedef struct { const u8 *p; u32 n; u8 raw; } FStr;
@@ -765,6 +766,9 @@ static void op_init(void) {
   op_reg("fnaddr", 0, KW_FNADDR, 0, 0, TP);
   op_reg("fence", 0, KW_FENCE, 0, 0, 0);
   op_reg("global_id", 0, KW_GID, 0, 0, TI);
+  op_reg("global_id", "i32", KW_GID, 0, 0, TI32);
+  op_reg("local_id", "i32", KW_GID, 1, 0, TI32);
+  op_reg("group_id", "i32", KW_GID, 2, 0, TI32);
   op_reg("cpu_dispatch", 0, KW_CPUD, 0, 0, TI);
   op_reg("local_id", 0, KW_GID, 1, 0, TI);
   op_reg("group_id", 0, KW_GID, 2, 0, TI);
@@ -999,6 +1003,7 @@ static u32 blk_new(u32 ns, u32 nn) {
   b->ns = ns;
   b->nn = (u16)nn;
   b->hedge = NONE;
+  b->cfor = NONE;
   return w->nblks - 1;
 }
 static u32 blk_get(u32 s, u32 n) {
@@ -4998,6 +5003,15 @@ static u32 psb32(void) {
   return st_psb32;
 }
 static u32 sty(u8 t) { return t == TB ? st_bool : t == TF ? st_f64 : t == TF32 ? st_f32 : t == TI32 ? st_u32 : t == TV4 ? st_v4 : t == TI4 ? st_uv4 : st_u64; }
+static u32 sundef(u8 t) {
+  static u32 ids[32], gen[32];
+  if (gen[t] != (u32)st_void || !ids[t]) {
+    ids[t] = sid();
+    gen[t] = (u32)st_void;
+    sop(SB_TYPES, 1, 3); spw(SB_TYPES, sty(t)); spw(SB_TYPES, ids[t]);
+  }
+  return ids[t];
+}
 static u32 sconst_raw(u32 type, u32 lo, u32 hi, int two) {
   for (u32 i = 0; i < nsconsts; i++) if (sconsts[i].type == type && sconsts[i].lo == lo && sconsts[i].hi == hi) return sconsts[i].id;
   if (nsconsts >= (1u << 16)) die("limit_exceeded", "spirv constants");
@@ -5248,7 +5262,528 @@ static u32 kblk_fwd(u32 to, u32 np, u32 pa) {
   w->blks[j].last = w->nins;
   return j;
 }
+static int kblk_is_fwd(u32 q, u32 h) {
+  Blk *Q = &w->blks[q];
+  if (Q->last != Q->first + 1) return 0;
+  Ins *t = &w->ins[Q->first];
+  if (t->op != O_BR) return 0;
+  Edge *E = &w->edges[t->aux];
+  if (E->blk != h || E->na != Q->np) return 0;
+  for (u32 k = 0; k < Q->np; k++) if (w->xargs[E->xa + k] != w->bpar[Q->pa + k]) return 0;
+  return 1;
+}
+static u32 kfwd_end(u32 t) {
+  for (u32 n = 0; n < 64; n++) {
+    Blk *T = &w->blks[t];
+    if (T->last != T->first + 1 || w->ins[T->first].op != O_BR) return t;
+    u32 to = w->edges[w->ins[T->first].aux].blk;
+    if (!kblk_is_fwd(t, to)) return t;
+    t = to;
+  }
+  return t;
+}
+typedef struct { u32 *soff, *sadj, *poff, *padj, *rnum, *idom; } KG;
+static KG kg_build(void) {
+  u32 nb = w->nblks, s2[2];
+  KG k;
+  k.soff = tz(4ull * (nb + 1)); k.poff = tz(4ull * (nb + 1)); k.sadj = TA(u32, 2 * nb + 1); k.padj = TA(u32, 2 * nb + 1);
+  u32 *fill = tz(4ull * (nb + 1));
+  for (u32 b = 0; b < nb; b++) {
+    u32 ns = succs(b, s2);
+    k.soff[b + 1] = ns;
+    for (u32 j = 0; j < ns; j++) k.poff[s2[j] + 1]++;
+  }
+  for (u32 i = 0; i < nb; i++) { k.soff[i + 1] += k.soff[i]; k.poff[i + 1] += k.poff[i]; }
+  for (u32 b = 0; b < nb; b++) {
+    u32 ns = succs(b, s2);
+    for (u32 j = 0; j < ns; j++) { k.sadj[k.soff[b] + j] = s2[j]; k.padj[k.poff[s2[j]] + fill[s2[j]]++] = b; }
+  }
+  k.rnum = TA(u32, nb);
+  k.idom = dom_tree(nb, 0, k.soff, k.sadj, k.poff, k.padj, k.rnum);
+  return k;
+}
+static void ins_subst(Ins *x, u32 from, u32 to) {
+  u32 *xa = w->xargs;
+  switch (x->op) {
+  case O_NOP: return;
+  case O_ICALL: if (x->a == from) x->a = to;
+  /* fallthrough */
+  case O_CALL: case O_TEX: case O_SYS:
+    for (u32 j = 0; j < x->nx; j++) if (xa[x->xa + j] == from) xa[x->xa + j] = to;
+    return;
+  case O_BRC:
+    if (!(x->fl & F_FUSE) && x->a == from) x->a = to;
+    { Edge *E = &w->edges[x->aux2]; for (u32 j = 0; j < E->na; j++) if (xa[E->xa + j] == from) xa[E->xa + j] = to; }
+  /* fallthrough */
+  case O_BR: {
+    Edge *E = &w->edges[x->aux];
+    for (u32 j = 0; j < E->na; j++) if (xa[E->xa + j] == from) xa[E->xa + j] = to;
+    return;
+  }
+  default:
+    if (x->a == from) x->a = to;
+    if (x->b == from) x->b = to;
+    if (x->c == from) x->c = to;
+    if (x->fl & F_MEM) { if (x->aux == from) x->aux = to; if (x->aux2 == from) x->aux2 = to; }
+  }
+}
+enum { KX_MAXP = 64 };
+static void kloop_one_exit(const u8 *in, KG *k) {
+  u32 nb = w->nblks, nv = w->nvals, ne = 0, ntg = 0, nsl = 0, nlv = 0, us[2 * KX_MAXP + 8];
+  u32 *eb = TA(u32, 2 * nb + 2), *ee = TA(u32, 2 * nb + 2), *tg = TA(u32, 2 * nb + 2), *ek = TA(u32, 2 * nb + 2);
+  for (u32 b = 0; b < nb; b++) {
+    if (!in[b]) continue;
+    Ins *t = &w->ins[w->blks[b].last - 1];
+    u32 es[2], n2 = 0;
+    if (t->op == O_BR) es[n2++] = t->aux;
+    else if (t->op == O_BRC) { es[n2++] = t->aux; es[n2++] = t->aux2; }
+    for (u32 j = 0; j < n2; j++) {
+      u32 to = w->edges[es[j]].blk;
+      if (in[to]) continue;
+      u32 q = 0;
+      while (q < ntg && tg[q] != to) q++;
+      if (q == ntg) tg[ntg++] = to;
+      eb[ne] = b; ee[ne] = es[j]; ek[ne++] = q;
+    }
+  }
+  u8 slty[KX_MAXP];
+  u32 *sof = TA(u32, (u64)ntg * MAXP + 1);
+  for (u32 q = 0; q < ntg; q++) {
+    Blk *T = &w->blks[tg[q]];
+    u8 used[KX_MAXP] = {0};
+    for (u32 j = 0; j < T->np; j++) {
+      u8 ty = w->vals[w->bpar[T->pa + j]].type;
+      u32 s = 0;
+      while (s < nsl && (slty[s] != ty || used[s])) s++;
+      if (s == nsl) { if (nsl + 2 > KX_MAXP) kfail("too many values cross the exits of one loop (max 64)"); slty[nsl++] = ty; }
+      used[s] = 1;
+      sof[q * MAXP + j] = s;
+    }
+  }
+  u32 *dblk = TA(u32, nv + 1), *lv = TA(u32, nv + 1);
+  u8 *islv = tz(nv + 1);
+  for (u32 v = 0; v < nv; v++) dblk[v] = NONE;
+  for (u32 b = 0; b < nb; b++) {
+    for (u32 j = 0; j < w->blks[b].np; j++) dblk[w->bpar[w->blks[b].pa + j]] = b;
+    for (u32 i = w->blks[b].first; i < w->blks[b].last; i++) if (w->ins[i].dst != NONE) dblk[w->ins[i].dst] = b;
+  }
+  for (u32 i = 0; i < w->np; i++) dblk[w->pids[i]] = NONE;
+  for (u32 b = 0; b < nb; b++) {
+    if (in[b]) continue;
+    for (u32 i = w->blks[b].first; i < w->blks[b].last; i++) {
+      u32 nu = uses_of(&w->ins[i], us);
+      for (u32 j = 0; j < nu; j++) {
+        u32 u = us[j];
+        if ((w->vals[u].fl & VF_CONST) || dblk[u] == NONE || !in[dblk[u]] || islv[u]) continue;
+        if (1 + nsl + nlv + 1 > KX_MAXP) kfail("too many values cross the exits of one loop (max 64)");
+        islv[u] = 1;
+        lv[nlv++] = u;
+      }
+    }
+  }
+  u32 X = anon_blk(), npx = 1 + nsl + nlv, pa = w->nbpar;
+  w->blks[X].np = (u16)npx;
+  w->blks[X].pa = pa;
+  *PUSH(w->bpar, w->nbpar, w->cbpar) = val_new(TI32, 0, 0, NONE);
+  for (u32 s = 0; s < nsl; s++) *PUSH(w->bpar, w->nbpar, w->cbpar) = val_new(slty[s], 0, 0, NONE);
+  for (u32 i = 0; i < nlv; i++) *PUSH(w->bpar, w->nbpar, w->cbpar) = val_new(w->vals[lv[i]].type, 0, 0, NONE);
+  u32 undef[32] = {0};
+  u32 *chain = TA(u32, ntg + 1);
+  chain[0] = X;
+  for (u32 q = 1; q + 1 < ntg; q++) chain[q] = anon_blk();
+  for (u32 q = 0; q + 1 < ntg; q++) {
+    u32 cb = chain[q], tq = tg[q];
+    w->blks[cb].first = w->nins;
+    u32 c = val_new(TB, 0, 0, NONE);
+    Ins cm = mkb(O_CMP, TI32, C_EQ, w->bpar[pa], val_new(TI32, VF_CONST, q, NONE));
+    cm.dst = c;
+    w->vals[c].def = w->nins;
+    ins_push(cm);
+    Ins br = mk(O_BRC, TV);
+    br.a = c;
+    br.sub = 128;
+    Blk *T = &w->blks[tq];
+    u32 tnp = T->np;
+    *PUSH(w->edges, w->nedges, w->cedges) = (Edge){.blk = tq, .xa = w->nxargs, .na = tnp};
+    br.aux = w->nedges - 1;
+    for (u32 j = 0; j < tnp; j++) xpush(w->bpar[pa + 1 + sof[q * MAXP + j]]);
+    u32 nx = q + 2 == ntg ? tg[q + 1] : chain[q + 1];
+    *PUSH(w->edges, w->nedges, w->cedges) = (Edge){.blk = nx, .xa = w->nxargs};
+    br.aux2 = w->nedges - 1;
+    if (q + 2 == ntg) {
+      u32 lnp = w->blks[nx].np;
+      w->edges[br.aux2].na = lnp;
+      for (u32 j = 0; j < lnp; j++) xpush(w->bpar[pa + 1 + sof[(q + 1) * MAXP + j]]);
+    }
+    ins_push(br);
+    w->blks[cb].last = w->nins;
+  }
+  if (ntg == 1) {
+    w->blks[X].first = w->nins;
+    Ins br = mk(O_BR, TV);
+    u32 tnp = w->blks[tg[0]].np;
+    *PUSH(w->edges, w->nedges, w->cedges) = (Edge){.blk = tg[0], .xa = w->nxargs, .na = tnp};
+    br.aux = w->nedges - 1;
+    for (u32 j = 0; j < tnp; j++) xpush(w->bpar[pa + 1 + sof[j]]);
+    ins_push(br);
+    w->blks[X].last = w->nins;
+  }
+  u32 tmp[KX_MAXP];
+  for (u32 i = 0; i < ne; i++) {
+    Edge *E = &w->edges[ee[i]];
+    u32 q = ek[i], oxa = E->xa, on = E->na;
+    for (u32 j = 0; j < on && j < KX_MAXP; j++) tmp[j] = w->xargs[oxa + j];
+    u32 nxa = w->nxargs;
+    xpush(val_new(TI32, VF_CONST, q, NONE));
+    for (u32 s = 0; s < nsl; s++) {
+      u32 v = NONE;
+      for (u32 j = 0; j < on; j++) if (sof[q * MAXP + j] == s) v = tmp[j];
+      if (v == NONE) { if (!undef[slty[s]]) undef[slty[s]] = val_new(slty[s], VF_CONST | VF_UNDEF, 0, NONE); v = undef[slty[s]]; }
+      xpush(v);
+    }
+    for (u32 l = 0; l < nlv; l++) {
+      u32 v = lv[l];
+      if (!dominates(k->idom, 0, dblk[v], eb[i])) {
+        u8 ty = w->vals[v].type;
+        if (!undef[ty]) undef[ty] = val_new(ty, VF_CONST | VF_UNDEF, 0, NONE);
+        v = undef[ty];
+      }
+      xpush(v);
+    }
+    E = &w->edges[ee[i]];
+    E->blk = X;
+    E->xa = nxa;
+    E->na = npx;
+  }
+  for (u32 b = 0; b < nb; b++) {
+    if (in[b]) continue;
+    for (u32 i = w->blks[b].first; i < w->blks[b].last; i++)
+      for (u32 l = 0; l < nlv; l++) ins_subst(&w->ins[i], lv[l], w->bpar[pa + 1 + nsl + l]);
+  }
+}
+static void ksplit_same(void) {
+  for (u32 p = 0, nb = w->nblks; p < nb; p++) {
+    if (w->blks[p].last == w->blks[p].first) continue;
+    Ins *t = &w->ins[w->blks[p].last - 1];
+    if (t->op != O_BRC || w->edges[t->aux].blk != w->edges[t->aux2].blk) continue;
+    u32 to = w->edges[t->aux].blk, e2 = t->aux2, f = kblk_fwd(to, w->blks[to].np, w->blks[to].pa);
+    w->edges[e2].blk = f;
+  }
+}
+static void kedge_append(u32 e, u32 v) {
+  Edge *E = &w->edges[e];
+  u32 on = E->na, oxa = E->xa, nxa = w->nxargs;
+  for (u32 j = 0; j < on; j++) xpush(w->xargs[oxa + j]);
+  xpush(v);
+  E = &w->edges[e];
+  E->xa = nxa;
+  E->na = on + 1;
+}
+static u32 kundef(u32 *cache, u8 ty) {
+  if (!cache[ty]) cache[ty] = val_new(ty, VF_CONST | VF_UNDEF, 0, NONE);
+  return cache[ty];
+}
+static u32 kedge_new(u32 to, const u32 *args, u32 n) {
+  *PUSH(w->edges, w->nedges, w->cedges) = (Edge){.blk = to, .xa = w->nxargs, .na = n};
+  u32 e = w->nedges - 1;
+  for (u32 j = 0; j < n; j++) xpush(args[j]);
+  return e;
+}
+static void kselector_latch(u32 h, KG *k) {
+  u32 nb = w->nblks, nq = 0, us[2 * KX_MAXP + 8];
+  u32 *Q = TA(u32, nb + 1), *stk = TA(u32, nb + 1), sp = 0, undef[32] = {0};
+  u8 *in = tz(nb + 1), *mov = tz(nb + 1);
+  for (u32 j = k->poff[h]; j < k->poff[h + 1]; j++) {
+    u32 q = k->padj[j];
+    if (k->rnum[q] == NONE || !dominates(k->idom, 0, h, q)) continue;
+    u32 d = 0;
+    for (u32 i = 0; i < nq; i++) d |= Q[i] == q;
+    if (!d) Q[nq++] = q;
+  }
+  in[h] = 1;
+  for (u32 i = 0; i < nq; i++) if (!in[Q[i]]) { in[Q[i]] = 1; stk[sp++] = Q[i]; }
+  while (sp) {
+    u32 b = stk[--sp];
+    for (u32 j = k->poff[b]; j < k->poff[b + 1]; j++) { u32 q = k->padj[j]; if (k->rnum[q] != NONE && !in[q]) { in[q] = 1; stk[sp++] = q; } }
+  }
+  u32 nmov = 0, T = NONE;
+  for (u32 i = 0; i < nq; i++) {
+    u32 q = Q[i];
+    Ins *t = &w->ins[w->blks[q].last - 1];
+    if (q == h) continue;
+    if (t->op == O_BR) mov[q] = 1;
+    else if (t->op == O_BRC) {
+      u32 o = w->edges[t->aux].blk == h ? w->edges[t->aux2].blk : w->edges[t->aux].blk;
+      if (o != h && !in[o] && (T == NONE || T == o)) { mov[q] = 2; T = o; }
+    }
+    nmov += mov[q] != 0;
+  }
+  if (!nmov) {
+    u32 L = kblk_fwd(h, w->blks[h].np, w->blks[h].pa);
+    w->blks[L].fl |= BF_CONT;
+    w->blks[L].cfor = h;
+    for (u32 i = 0; i < nq; i++) {
+      Ins *t = &w->ins[w->blks[Q[i]].last - 1];
+      if (w->edges[t->aux].blk == h) w->edges[t->aux].blk = L;
+      if (t->op == O_BRC && w->edges[t->aux2].blk == h) w->edges[t->aux2].blk = L;
+    }
+    return;
+  }
+  u32 *dblk = TA(u32, w->nvals + 1);
+  for (u32 v = 0; v < w->nvals; v++) dblk[v] = NONE;
+  for (u32 b = 0; b < nb; b++) {
+    for (u32 j = 0; j < w->blks[b].np; j++) dblk[w->bpar[w->blks[b].pa + j]] = b;
+    for (u32 i = w->blks[b].first; i < w->blks[b].last; i++) if (w->ins[i].dst != NONE) dblk[w->ins[i].dst] = b;
+  }
+  for (u32 i = 0; i < w->np; i++) dblk[w->pids[i]] = NONE;
+  for (u32 i = 0; i < nq; i++) {
+    u32 q = Q[i];
+    if (!mov[q]) continue;
+    u32 fv[KX_MAXP], nf = 0;
+    for (u32 x = w->blks[q].first; x < w->blks[q].last; x++) {
+      u32 nu = uses_of(&w->ins[x], us);
+      for (u32 j = 0; j < nu; j++) {
+        u32 v = us[j], db = dblk[v];
+        if ((w->vals[v].fl & VF_CONST) || db == NONE || db == q || db == h || !in[db]) continue;
+        u32 d = 0;
+        for (u32 f = 0; f < nf; f++) d |= fv[f] == v;
+        if (d) continue;
+        if (nf == KX_MAXP) kfail("too many values flow into one loop latch (max 64)");
+        fv[nf++] = v;
+      }
+    }
+    if (!nf) continue;
+    u32 onp = w->blks[q].np, opa = w->blks[q].pa, npa = w->nbpar, pv[KX_MAXP];
+    for (u32 j = 0; j < onp; j++) { u32 ov = w->bpar[opa + j]; *PUSH(w->bpar, w->nbpar, w->cbpar) = ov; }
+    for (u32 f = 0; f < nf; f++) { pv[f] = val_new(w->vals[fv[f]].type, 0, 0, NONE); *PUSH(w->bpar, w->nbpar, w->cbpar) = pv[f]; }
+    w->blks[q].pa = npa;
+    w->blks[q].np = (u16)(onp + nf);
+    for (u32 x = w->blks[q].first; x < w->blks[q].last; x++) for (u32 f = 0; f < nf; f++) ins_subst(&w->ins[x], fv[f], pv[f]);
+    for (u32 p = 0; p < nb; p++) {
+      if (w->blks[p].last == w->blks[p].first) continue;
+      Ins *t = &w->ins[w->blks[p].last - 1];
+      u32 es[2], n2 = 0;
+      if (t->op == O_BR) es[n2++] = t->aux;
+      else if (t->op == O_BRC) { es[n2++] = t->aux; es[n2++] = t->aux2; }
+      for (u32 e = 0; e < n2; e++) if (w->edges[es[e]].blk == q) for (u32 f = 0; f < nf; f++) kedge_append(es[e], fv[f]);
+    }
+  }
+  u32 hnp = w->blks[h].np, hpa = w->blks[h].pa, tnp = T == NONE ? 0 : w->blks[T].np, tpa = T == NONE ? 0 : w->blks[T].pa;
+  u32 B = anon_blk(), bpa = w->nbpar, bnp = hnp + (T == NONE ? 0 : 2 + tnp);
+  if (bnp > KX_MAXP) kfail("too many values flow into one loop latch (max 64)");
+  w->blks[B].np = (u16)bnp;
+  w->blks[B].pa = bpa;
+  for (u32 j = 0; j < hnp; j++) { u8 ty = w->vals[w->bpar[hpa + j]].type; *PUSH(w->bpar, w->nbpar, w->cbpar) = val_new(ty, 0, 0, NONE); }
+  if (T != NONE) {
+    *PUSH(w->bpar, w->nbpar, w->cbpar) = val_new(TB, 0, 0, NONE);
+    *PUSH(w->bpar, w->nbpar, w->cbpar) = val_new(TB, 0, 0, NONE);
+    for (u32 j = 0; j < tnp; j++) { u8 ty = w->vals[w->bpar[tpa + j]].type; *PUSH(w->bpar, w->nbpar, w->cbpar) = val_new(ty, 0, 0, NONE); }
+  }
+  u32 G = 0, gtg[KX_MAXP], ndirect = 0, args[KX_MAXP + 4];
+  for (u32 i = 0; i < nq; i++) if (mov[Q[i]]) { if (G == KX_MAXP - 1) kfail("too many back edges into one loop header"); gtg[G++] = Q[i]; } else ndirect++;
+  if (ndirect) gtg[G++] = B;
+  u8 slty[KX_MAXP];
+  u32 nsl = 0, *sof = TA(u32, (u64)G * KX_MAXP + 1);
+  for (u32 g = 0; g < G; g++) {
+    Blk *Tb = &w->blks[gtg[g]];
+    u8 used[KX_MAXP] = {0};
+    for (u32 j = 0; j < Tb->np; j++) {
+      u8 ty = w->vals[w->bpar[Tb->pa + j]].type;
+      u32 s = 0;
+      while (s < nsl && (slty[s] != ty || used[s])) s++;
+      if (s == nsl) { if (nsl + 2 > KX_MAXP) kfail("too many values flow into one loop latch (max 64)"); slty[nsl++] = ty; }
+      used[s] = 1;
+      sof[g * KX_MAXP + j] = s;
+    }
+  }
+  u32 Ls = anon_blk(), pa = w->nbpar, tmp[KX_MAXP + MAXP + 4];
+  w->blks[Ls].fl |= BF_CONT;
+  w->blks[Ls].cfor = h;
+  w->blks[Ls].np = (u16)(1 + nsl);
+  w->blks[Ls].pa = pa;
+  *PUSH(w->bpar, w->nbpar, w->cbpar) = val_new(TI32, 0, 0, NONE);
+  for (u32 s = 0; s < nsl; s++) *PUSH(w->bpar, w->nbpar, w->cbpar) = val_new(slty[s], 0, 0, NONE);
+  u32 vt = val_new(TB, VF_CONST, 1, NONE), vf = val_new(TB, VF_CONST, 0, NONE);
+  for (u32 p = 0; p < nb; p++) {
+    if (w->blks[p].last == w->blks[p].first) continue;
+    Ins *t = &w->ins[w->blks[p].last - 1];
+    u32 es[2], n2 = 0;
+    if (t->op == O_BR) es[n2++] = t->aux;
+    else if (t->op == O_BRC) { es[n2++] = t->aux; es[n2++] = t->aux2; }
+    int is_src = in[p] && k->rnum[p] != NONE && dominates(k->idom, 0, h, p);
+    if (is_src && mov[p] == 2) {
+      u32 eh = w->edges[t->aux].blk == h ? t->aux : t->aux2, ex = eh == t->aux ? t->aux2 : t->aux, n = 0;
+      for (u32 j = 0; j < w->edges[eh].na; j++) args[n++] = w->xargs[w->edges[eh].xa + j];
+      args[n++] = t->a;
+      args[n++] = eh == t->aux ? vf : vt;
+      for (u32 j = 0; j < w->edges[ex].na; j++) args[n++] = w->xargs[w->edges[ex].xa + j];
+      u32 e = kedge_new(B, args, n);
+      t = &w->ins[w->blks[p].last - 1];
+      t->op = O_BR;
+      t->a = NONE;
+      t->aux = e;
+      t->aux2 = NONE;
+      continue;
+    }
+    for (u32 e = 0; e < n2; e++) {
+      Edge *E = &w->edges[es[e]];
+      u32 to = E->blk, g = NONE, on = E->na, oxa = E->xa;
+      for (u32 j = 0; j < on; j++) tmp[j] = w->xargs[oxa + j];
+      if (to == h && is_src) {
+        if (T != NONE) { tmp[on++] = vt; tmp[on++] = vf; for (u32 j = 0; j < tnp; j++) tmp[on++] = kundef(undef, w->vals[w->bpar[tpa + j]].type); }
+        if (mov[p]) {
+          u32 ne = kedge_new(B, tmp, on);
+          w->edges[es[e]] = w->edges[ne];
+          w->nedges--;
+          continue;
+        }
+        g = G - 1;
+      } else if (to < nb && mov[to]) {
+        for (u32 x = 0; x < G; x++) if (gtg[x] == to) g = x;
+      }
+      if (g == NONE) continue;
+      u32 nxa = w->nxargs;
+      xpush(val_new(TI32, VF_CONST, g, NONE));
+      for (u32 s = 0; s < nsl; s++) {
+        u32 v = NONE;
+        for (u32 j = 0; j < on; j++) if (sof[g * KX_MAXP + j] == s) v = tmp[j];
+        xpush(v == NONE ? kundef(undef, slty[s]) : v);
+      }
+      E = &w->edges[es[e]];
+      E->blk = Ls; E->xa = nxa; E->na = 1 + nsl;
+    }
+  }
+  w->blks[B].first = w->nins;
+  for (u32 j = 0; j < hnp; j++) args[j] = w->bpar[bpa + j];
+  if (T == NONE) {
+    Ins br = mk(O_BR, TV);
+    br.aux = kedge_new(h, args, hnp);
+    ins_push(br);
+  } else {
+    u32 g2 = val_new(TB, 0, 0, NONE);
+    Ins xo = mkb(O_BIN, TB, B_XOR, w->bpar[bpa + hnp], w->bpar[bpa + hnp + 1]);
+    xo.dst = g2;
+    w->vals[g2].def = w->nins;
+    ins_push(xo);
+    Ins br = mk(O_BRC, TV);
+    br.a = g2;
+    br.sub = 128;
+    br.aux = kedge_new(h, args, hnp);
+    for (u32 j = 0; j < tnp; j++) args[j] = w->bpar[bpa + hnp + 2 + j];
+    br.aux2 = kedge_new(T, args, tnp);
+    ins_push(br);
+  }
+  w->blks[B].last = w->nins;
+  u32 *chain = TA(u32, G + 1);
+  chain[0] = Ls;
+  for (u32 g = 1; g + 1 < G; g++) chain[g] = anon_blk();
+  if (G == 1) {
+    w->blks[Ls].first = w->nins;
+    Ins br = mk(O_BR, TV);
+    u32 n = w->blks[gtg[0]].np;
+    for (u32 j = 0; j < n; j++) args[j] = w->bpar[pa + 1 + sof[j]];
+    br.aux = kedge_new(gtg[0], args, n);
+    ins_push(br);
+    w->blks[Ls].last = w->nins;
+  }
+  for (u32 g = 0; g + 1 < G; g++) {
+    u32 cb = chain[g];
+    w->blks[cb].first = w->nins;
+    u32 cv = val_new(TB, 0, 0, NONE);
+    Ins cm = mkb(O_CMP, TI32, C_EQ, w->bpar[pa], val_new(TI32, VF_CONST, g, NONE));
+    cm.dst = cv;
+    w->vals[cv].def = w->nins;
+    ins_push(cm);
+    Ins br = mk(O_BRC, TV);
+    br.a = cv;
+    br.sub = 128;
+    u32 n = w->blks[gtg[g]].np;
+    for (u32 j = 0; j < n; j++) args[j] = w->bpar[pa + 1 + sof[g * KX_MAXP + j]];
+    br.aux = kedge_new(gtg[g], args, n);
+    u32 last = g + 2 == G, nx = last ? gtg[g + 1] : chain[g + 1], ln = last ? w->blks[nx].np : 0;
+    for (u32 j = 0; j < ln; j++) args[j] = w->bpar[pa + 1 + sof[(g + 1) * KX_MAXP + j]];
+    br.aux2 = kedge_new(nx, args, ln);
+    ins_push(br);
+    w->blks[cb].last = w->nins;
+  }
+  ksplit_same();
+}
+static void kloop_body(u32 h, KG *k, u8 *in) {
+  u32 nb = w->nblks, *stk = TA(u32, nb + 1), sp = 0;
+  in[h] = 1;
+  for (u32 j = k->poff[h]; j < k->poff[h + 1]; j++) {
+    u32 q = k->padj[j];
+    if (k->rnum[q] != NONE && dominates(k->idom, 0, h, q) && !in[q]) { in[q] = 1; stk[sp++] = q; }
+  }
+  while (sp) {
+    u32 b = stk[--sp];
+    for (u32 j = k->poff[b]; j < k->poff[b + 1]; j++) { u32 q = k->padj[j]; if (k->rnum[q] != NONE && !in[q]) { in[q] = 1; stk[sp++] = q; } }
+  }
+}
+static int kloop_liveout(const u8 *in) {
+  u32 nb = w->nblks, us[2 * KX_MAXP + 8];
+  u8 *din = tz(w->nvals + 1);
+  for (u32 b = 0; b < nb; b++) {
+    if (!in[b]) continue;
+    for (u32 j = 0; j < w->blks[b].np; j++) din[w->bpar[w->blks[b].pa + j]] = 1;
+    for (u32 i = w->blks[b].first; i < w->blks[b].last; i++) if (w->ins[i].dst != NONE) din[w->ins[i].dst] = 1;
+  }
+  for (u32 b = 0; b < nb; b++) {
+    if (in[b]) continue;
+    for (u32 i = w->blks[b].first; i < w->blks[b].last; i++) {
+      u32 nu = uses_of(&w->ins[i], us);
+      for (u32 j = 0; j < nu; j++) if (din[us[j]] && !(w->vals[us[j]].fl & VF_CONST)) return 1;
+    }
+  }
+  return 0;
+}
+static void kernel_single_exits(void) {
+  for (u32 iter = 0, lim = 64 + 8 * w->nblks; iter < lim; iter++) {
+    u32 nb = w->nblks, best = NONE, bsize = 0;
+    KG k = kg_build();
+    u8 *in = tz(nb + 1);
+    for (u32 h = 0; h < nb; h++) {
+      if (k.rnum[h] == NONE) continue;
+      u32 nl = 0;
+      for (u32 j = k.poff[h]; j < k.poff[h + 1]; j++) { u32 q = k.padj[j]; if (k.rnum[q] != NONE && dominates(k.idom, 0, h, q)) nl++; }
+      if (!nl) continue;
+      memset(in, 0, nb + 1);
+      kloop_body(h, &k, in);
+      u32 size = 0, t0 = NONE, multi = 0;
+      for (u32 b = 0; b < nb; b++) {
+        if (!in[b]) continue;
+        size++;
+        for (u32 j = k.soff[b]; j < k.soff[b + 1] && !multi; j++) {
+          u32 s = k.sadj[j];
+          if (in[s]) continue;
+          if (t0 == NONE) t0 = s;
+          else if (s != t0) multi = 1;
+        }
+      }
+      if (!multi && nl >= 2 && t0 != NONE && kloop_liveout(in)) multi = 1;
+      if (multi && (best == NONE || size < bsize)) { best = h; bsize = size; }
+    }
+    if (best != NONE) {
+      memset(in, 0, nb + 1);
+      kloop_body(best, &k, in);
+      kloop_one_exit(in, &k);
+      continue;
+    }
+    int changed = 0;
+    for (u32 h = 0; h < nb && !changed; h++) {
+      if (k.rnum[h] == NONE) continue;
+      u32 nl = 0;
+      for (u32 j = k.poff[h]; j < k.poff[h + 1]; j++) { u32 q = k.padj[j]; if (k.rnum[q] != NONE && dominates(k.idom, 0, h, q)) nl++; }
+      if (nl < 2) continue;
+      kselector_latch(h, &k);
+      changed = 1;
+    }
+    if (!changed) return;
+  }
+  kfail("loop exits did not converge");
+}
 static void kernel_prep_cfg(void) {
+  kernel_single_exits();
   u32 nb = w->nblks, s2[2];
   u32 *soff = tz(4ull * (nb + 1)), *poff = tz(4ull * (nb + 1)), *sadj = TA(u32, 2 * nb + 1), *padj = TA(u32, 2 * nb + 1), *fill = tz(4ull * (nb + 1));
   for (u32 b = 0; b < nb; b++) {
@@ -5302,7 +5837,15 @@ static void kernel_prep_cfg(void) {
       }
     }
     if (q == h) continue;
+    if (kblk_is_fwd(q, h)) {
+      u32 t = idom[q];
+      while (t != h && t != NONE && !((w->blks[t].fl & BF_CONT) && w->blks[t].cfor == h)) t = idom[t];
+      if (t == h || t == NONE) { w->blks[q].fl |= BF_CONT; w->blks[q].cfor = h; }
+      continue;
+    }
     u32 ne = w->nedges, j = kblk_fwd(q, w->blks[q].np, w->blks[q].pa);
+    w->blks[j].fl |= BF_CONT;
+    w->blks[j].cfor = h;
     for (u32 e = 0; e < ne; e++) if (w->edges[e].blk == q) w->edges[e].blk = j;
   }
 }
@@ -5315,6 +5858,225 @@ static void kfix_merge(u32 z, u32 m, u32 *idom) {
     if (w->edges[t->aux].blk == m) w->edges[t->aux].blk = j;
     if (t->op == O_BRC && w->edges[t->aux2].blk == m) w->edges[t->aux2].blk = j;
   }
+}
+static int kin_loop(u32 L, u32 x, const u32 *inner, const u32 *inner2) {
+  u32 y = inner[x];
+  while (y != NONE && y != L) y = inner2[y];
+  return y == L;
+}
+static int kreach(u32 x0, u32 y, u32 L, u32 *lmerge, u32 *lcont) {
+  u32 nb = w->nblks, *stk = TA(u32, nb + 1), sp = 0, s2[2];
+  u8 *seen = tz(nb + 1);
+  stk[sp++] = x0;
+  seen[x0] = 1;
+  while (sp) {
+    u32 x = stk[--sp], ns = succs(x, s2);
+    for (u32 j = 0; j < ns; j++) {
+      u32 z = s2[j];
+      if (z == y) return 1;
+      if (L != NONE && (z == lmerge[L] || z == lcont[L] || z == L || kfwd_end(z) == lmerge[L])) continue;
+      if (!seen[z]) { seen[z] = 1; stk[sp++] = z; }
+    }
+  }
+  return 0;
+}
+static void kjoin(u32 a, u32 c, const u32 *D, u32 nd, const u32 *loc, u32 *idom, u32 *rnum) {
+  u32 tg[2] = {a, c}, nsl = 0, sof[2][KX_MAXP];
+  u8 slty[2 * KX_MAXP];
+  for (u32 q = 0; q < 2; q++) {
+    Blk *T = &w->blks[tg[q]];
+    u8 used[2 * KX_MAXP] = {0};
+    if (T->np > KX_MAXP) kfail("too many values cross one branch join (max 64)");
+    for (u32 j = 0; j < T->np; j++) {
+      u8 ty = w->vals[w->bpar[T->pa + j]].type;
+      u32 s = 0;
+      while (s < nsl && (slty[s] != ty || used[s])) s++;
+      if (s == nsl) { if (nsl + 2 > KX_MAXP) kfail("too many values cross one branch join (max 64)"); slty[nsl++] = ty; }
+      used[s] = 1;
+      sof[q][j] = s;
+    }
+  }
+  u32 nb0 = w->nblks, us[2 * KX_MAXP + 8], *dblk = TA(u32, w->nvals + 1), *lv = TA(u32, w->nvals + 1), nlv = 0, *preds = TA(u32, 2 * nb0 + 2), npr = 0;
+  u8 *reg = tz(nb0 + 1), *islv = tz(w->nvals + 1);
+  for (u32 v = 0; v < w->nvals; v++) dblk[v] = NONE;
+  for (u32 b = 0; b < nb0; b++) {
+    for (u32 j = 0; j < w->blks[b].np; j++) dblk[w->bpar[w->blks[b].pa + j]] = b;
+    for (u32 i = w->blks[b].first; i < w->blks[b].last; i++) if (w->ins[i].dst != NONE) dblk[w->ins[i].dst] = b;
+  }
+  for (u32 i = 0; i < w->np; i++) dblk[w->pids[i]] = NONE;
+  for (u32 b = 0; b < nb0; b++) if (rnum[b] != NONE && (dominates(idom, 0, a, b) || dominates(idom, 0, c, b))) reg[b] = 1;
+  for (u32 p = 0; p < nb0; p++) {
+    if (w->blks[p].last == w->blks[p].first || rnum[p] == NONE) continue;
+    Ins *t = &w->ins[w->blks[p].last - 1];
+    u32 ta = t->op == O_BR || t->op == O_BRC ? w->edges[t->aux].blk : NONE, tb = t->op == O_BRC ? w->edges[t->aux2].blk : NONE;
+    int inD = loc[p] != NONE && loc[p] < nd && D[loc[p]] == p;
+    int back = dominates(idom, 0, a, p);
+    if (((ta == a || tb == a) && !back) || (inD && (ta == c || tb == c))) preds[npr++] = p;
+  }
+  for (u32 b = 0; b < nb0; b++) {
+    if (!reg[b]) continue;
+    for (u32 i = w->blks[b].first; i < w->blks[b].last; i++) {
+      u32 nu = uses_of(&w->ins[i], us);
+      for (u32 j = 0; j < nu; j++) {
+        u32 v = us[j], dv = dblk[v];
+        if ((w->vals[v].fl & VF_CONST) || dv == NONE || reg[dv] || islv[v]) continue;
+        int all = 1;
+        for (u32 q = 0; q < npr && all; q++) all = dominates(idom, 0, dv, preds[q]);
+        if (all) continue;
+        if (1 + nsl + nlv + 1 > KX_MAXP) kfail("too many values cross one branch join (max 64)");
+        islv[v] = 1;
+        lv[nlv++] = v;
+      }
+    }
+  }
+  u32 J = anon_blk(), pa = w->nbpar, undef[32] = {0}, tmp[KX_MAXP + 1];
+  w->blks[J].fl |= BF_JOIN;
+  w->blks[J].np = (u16)(1 + nsl + nlv);
+  w->blks[J].pa = pa;
+  *PUSH(w->bpar, w->nbpar, w->cbpar) = val_new(TI32, 0, 0, NONE);
+  for (u32 s = 0; s < nsl; s++) *PUSH(w->bpar, w->nbpar, w->cbpar) = val_new(slty[s], 0, 0, NONE);
+  for (u32 l = 0; l < nlv; l++) *PUSH(w->bpar, w->nbpar, w->cbpar) = val_new(w->vals[lv[l]].type, 0, 0, NONE);
+  u32 nb = nb0;
+  for (u32 p = 0; p < nb; p++) {
+    if (p == J || w->blks[p].last == w->blks[p].first) continue;
+    Ins *t = &w->ins[w->blks[p].last - 1];
+    u32 es[2], n2 = 0;
+    if (t->op == O_BR) es[n2++] = t->aux;
+    else if (t->op == O_BRC) { es[n2++] = t->aux; es[n2++] = t->aux2; }
+    for (u32 k = 0; k < n2; k++) {
+      Edge *E = &w->edges[es[k]];
+      u32 q = (E->blk == a && !(p < nb0 && rnum[p] != NONE && dominates(idom, 0, a, p))) ? 0 : (E->blk == c && loc[p] != NONE && loc[p] < nd && D[loc[p]] == p) ? 1 : 2;
+      if (q == 2) continue;
+      u32 on = E->na, oxa = E->xa;
+      for (u32 j = 0; j < on; j++) tmp[j] = w->xargs[oxa + j];
+      u32 nxa = w->nxargs;
+      xpush(val_new(TI32, VF_CONST, q, NONE));
+      for (u32 s = 0; s < nsl; s++) {
+        u32 v = NONE;
+        for (u32 j = 0; j < on; j++) if (sof[q][j] == s) v = tmp[j];
+        if (v == NONE) { if (!undef[slty[s]]) undef[slty[s]] = val_new(slty[s], VF_CONST | VF_UNDEF, 0, NONE); v = undef[slty[s]]; }
+        xpush(v);
+      }
+      for (u32 l = 0; l < nlv; l++) {
+        u32 v = lv[l];
+        if (rnum[p] == NONE || !dominates(idom, 0, dblk[v], p)) { u8 ty = w->vals[v].type; if (!undef[ty]) undef[ty] = val_new(ty, VF_CONST | VF_UNDEF, 0, NONE); v = undef[ty]; }
+        xpush(v);
+      }
+      E = &w->edges[es[k]];
+      E->blk = J; E->xa = nxa; E->na = 1 + nsl + nlv;
+    }
+  }
+  w->blks[J].first = w->nins;
+  u32 cv = val_new(TB, 0, 0, NONE);
+  Ins cm = mkb(O_CMP, TI32, C_EQ, w->bpar[pa], val_new(TI32, VF_CONST, 0, NONE));
+  cm.dst = cv;
+  w->vals[cv].def = w->nins;
+  ins_push(cm);
+  Ins br = mk(O_BRC, TV);
+  br.a = cv;
+  br.sub = 128;
+  for (u32 q = 0; q < 2; q++) {
+    u32 tnp = w->blks[tg[q]].np;
+    *PUSH(w->edges, w->nedges, w->cedges) = (Edge){.blk = tg[q], .xa = w->nxargs, .na = tnp};
+    if (q == 0) br.aux = w->nedges - 1; else br.aux2 = w->nedges - 1;
+    for (u32 j = 0; j < tnp; j++) xpush(w->bpar[pa + 1 + sof[q][j]]);
+  }
+  ins_push(br);
+  w->blks[J].last = w->nins;
+  for (u32 b = 0; b < nb0; b++) {
+    if (!reg[b]) continue;
+    for (u32 i = w->blks[b].first; i < w->blks[b].last; i++) for (u32 l = 0; l < nlv; l++) ins_subst(&w->ins[i], lv[l], w->bpar[pa + 1 + nsl + l]);
+  }
+  ksplit_same();
+}
+static void kclone_ret(u32 y, const u32 *D, u32 nd, const u32 *loc) {
+  u32 C = anon_blk(), np = w->blks[y].np, pa = w->nbpar, n = w->blks[y].last - w->blks[y].first;
+  u32 *from = TA(u32, n + np + 1), *to = TA(u32, n + np + 1), nm = 0;
+  w->blks[C].np = (u16)np;
+  w->blks[C].pa = pa;
+  for (u32 j = 0; j < np; j++) {
+    u32 ov = w->bpar[w->blks[y].pa + j], nv = val_new(w->vals[ov].type, 0, 0, NONE);
+    *PUSH(w->bpar, w->nbpar, w->cbpar) = nv;
+    from[nm] = ov; to[nm++] = nv;
+  }
+  w->blks[C].first = w->nins;
+  for (u32 k = 0; k < n; k++) {
+    Ins x = w->ins[w->blks[y].first + k];
+    if (x.op == O_CALL || x.op == O_ICALL || x.op == O_TEX || x.op == O_SYS) {
+      u32 nxa = w->nxargs;
+      for (u32 j = 0; j < x.nx; j++) { u32 a = w->xargs[x.xa + j]; xpush(a); }
+      x.xa = nxa;
+    }
+    for (u32 m = 0; m < nm; m++) ins_subst(&x, from[m], to[m]);
+    if (x.dst != NONE) {
+      u32 nv = val_new(w->vals[x.dst].type, w->vals[x.dst].fl & ~VF_CONST, w->vals[x.dst].bits, NONE);
+      from[nm] = x.dst; to[nm++] = nv;
+      x.dst = nv;
+      w->vals[nv].def = w->nins;
+    }
+    ins_push(x);
+  }
+  w->blks[C].last = w->nins;
+  for (u32 i = 0; i < nd; i++) {
+    u32 p = D[i];
+    Ins *t = &w->ins[w->blks[p].last - 1];
+    if (t->op != O_BR && t->op != O_BRC) continue;
+    if (w->edges[t->aux].blk == y) w->edges[t->aux].blk = C;
+    if (t->op == O_BRC && w->edges[t->aux2].blk == y) w->edges[t->aux2].blk = C;
+  }
+  (void)loc;
+}
+static u32 ksel_merge(u32 b, u32 L, u32 *idom, u32 *rnum, u32 *dch_off, u32 *dch, u32 *inner, u32 *inner2, u32 *lmerge, u32 *lcont, u32 *fix) {
+  u32 nb = w->nblks, *D = TA(u32, nb + 1), nd = 0, sp = 0, *stk = TA(u32, nb + 1), *loc = TA(u32, nb + 1), s2[2], F[8], nf = 0;
+  for (u32 i = 0; i < nb; i++) loc[i] = NONE;
+  stk[sp++] = b;
+  while (sp) {
+    u32 x = stk[--sp];
+    if (rnum[x] == NONE || (L != NONE && !kin_loop(L, x, inner, inner2))) continue;
+    loc[x] = nd;
+    D[nd++] = x;
+    for (u32 j = dch_off[x]; j < dch_off[x + 1]; j++) stk[sp++] = dch[j];
+  }
+  u32 n = nd + 1, sink = nd;
+  int incont = L != NONE && lcont[L] != L && dominates(idom, 0, lcont[L], b);
+  u32 *fo = tz(4ull * (n + 1)), *ro = tz(4ull * (n + 1)), *fa = TA(u32, 2 * n + 1), *rad = TA(u32, 2 * n + 1), *ff = tz(4ull * (n + 1));
+  u32 *es = TA(u32, 2 * n + 1), *ed = TA(u32, 2 * n + 1), ne = 0;
+  for (u32 i = 0; i < nd; i++) {
+    u32 x = D[i], ns = succs(x, s2), sk = 0;
+    for (u32 j = 0; j < ns; j++) {
+      u32 y = s2[j];
+      if (loc[y] != NONE) { es[ne] = i; ed[ne++] = loc[y]; continue; }
+      if (L != NONE && (y == lmerge[L] || y == lcont[L] || y == L || kfwd_end(y) == lmerge[L])) {
+        if (incont && y != lcont[L] && !sk) { es[ne] = i; ed[ne++] = sink; sk = 1; }
+        continue;
+      }
+      if (!sk) { es[ne] = i; ed[ne++] = sink; sk = 1; }
+      { u32 dup = 0; for (u32 f = 0; f < nf; f++) dup |= F[f] == y; if (!dup) { if (nf == 8) kfail("a branch whose paths leave its region to more than 8 different blocks"); F[nf++] = y; } }
+    }
+  }
+  for (u32 e = 0; e < ne; e++) { fo[ed[e] + 1]++; ro[es[e] + 1]++; }
+  for (u32 i = 0; i < n; i++) { fo[i + 1] += fo[i]; ro[i + 1] += ro[i]; }
+  for (u32 e = 0; e < ne; e++) fa[fo[ed[e]] + ff[ed[e]]++] = es[e];
+  memset(ff, 0, 4ull * (n + 1));
+  for (u32 e = 0; e < ne; e++) rad[ro[es[e]] + ff[es[e]]++] = ed[e];
+  u32 *prn = TA(u32, n), *ipd = dom_tree(n, sink, fo, fa, ro, rad, prn);
+  if (prn[0] == NONE) return NONE;
+  u32 ip = ipd[0];
+  if (ip != sink) return D[ip];
+  if (nf == 1) { *fix = F[0]; return NONE; }
+  for (u32 f = 0; f < nf; f++) {
+    u32 s3[2];
+    if (!succs(F[f], s3) && nf + (prn[0] == NONE || ipd[0] == sink ? 0 : 1) > 1) { kclone_ret(F[f], D, nd, loc); *fix = (u32)-2; return NONE; }
+  }
+  if (nf >= 2) {
+    u32 a = F[0], c = F[1];
+    int ca = kreach(c, a, L, lmerge, lcont), ac = kreach(a, c, L, lmerge, lcont);
+    if (ca && ac) kfail("a branch whose paths leave to two blocks that reach each other");
+    if (ca || (!ac && (w->blks[c].fl & BF_JOIN) && !(w->blks[a].fl & BF_JOIN))) { a = F[1]; c = F[0]; }
+    kjoin(a, c, D, nd, loc, idom, rnum);
+    *fix = (u32)-2;
+  }
+  return NONE;
 }
 static int emit_spirv_try(u32 gi);
 static void emit_spirv_fn(u32 gi) {
@@ -5361,11 +6123,11 @@ static int emit_spirv_try(u32 gi) {
   }
   u32 *rnum = TA(u32, n), *prnum = TA(u32, n);
   u32 *idom = dom_tree(nb, 0, soff, sadj, poff, padj, rnum);
-  u32 *ipdom = dom_tree(n, VX, rsoff, rsadj, rpoff, rpadj, prnum);
+  (void)rsoff; (void)rsadj; (void)rpoff; (void)rpadj; (void)prnum;
   u32 nr = 0, *rpo = TA(u32, nb);
   for (u32 b = 0; b < nb; b++) if (rnum[b] != NONE) nr++;
   for (u32 b = 0; b < nb; b++) if (rnum[b] != NONE) rpo[rnum[b]] = b;
-  u32 *dblk = TA(u32, nvals + 1), us[40];
+  u32 *dblk = TA(u32, nvals + 1), us[2 * KX_MAXP + 8];
   for (u32 v = 0; v < nvals; v++) dblk[v] = NONE;
   for (u32 i = 0; i < np_; i++) dblk[w->pids[i]] = 0;
   for (u32 b = 0; b < nb; b++) {
@@ -5383,10 +6145,10 @@ static int emit_spirv_try(u32 gi) {
       }
     }
   }
-  u32 *lmerge = TA(u32, nb), *lcont = TA(u32, nb), *inner = TA(u32, nb);
+  u32 *lmerge = TA(u32, nb), *lcont = TA(u32, nb), *inner = TA(u32, nb), *inner2 = TA(u32, nb);
   u32 *lsize = tz(4ull * nb), *mark2 = tz(4ull * nb), *stk = TA(u32, nb);
   u32 *smerge = TA(u32, nb), *mused = tz(4ull * (nb + 1));
-  for (u32 b = 0; b < nb; b++) { lmerge[b] = lcont[b] = inner[b] = smerge[b] = NONE; }
+  for (u32 b = 0; b < nb; b++) { lmerge[b] = lcont[b] = inner[b] = inner2[b] = smerge[b] = NONE; }
   for (u32 k = 0; k < nr; k++) {
     u32 h = rpo[k], latch = NONE, nl = 0;
     for (u32 j = poff[h]; j < poff[h + 1]; j++) {
@@ -5408,33 +6170,51 @@ static int emit_spirv_try(u32 gi) {
         if (rnum[q] != NONE && mark2[q] != stamp) { mark2[q] = stamp; stk[sp++] = q; size++; }
       }
     }
-    u32 exitb = NONE;
+    u32 exitb = NONE, rawb = NONE, mixed = 0;
     for (u32 b = 0; b < nb; b++) {
       if (mark2[b] != stamp) continue;
       for (u32 j = soff[b]; j < soff[b + 1]; j++)
         if (mark2[sadj[j]] != stamp) {
-          if (exitb != NONE && exitb != sadj[j]) kfail("loop with more than one exit block; route exits through one block");
-          exitb = sadj[j];
+          u32 t = kfwd_end(sadj[j]);
+          if (exitb != NONE && exitb != t) kfail("loop with more than one exit block; route exits through one block");
+          if (rawb != NONE && rawb != sadj[j]) mixed = 1;
+          exitb = t;
+          rawb = sadj[j];
         }
     }
+    if (!mixed) exitb = rawb;
+    if (exitb != NONE && !dominates(idom, 0, h, exitb)) { kfix_merge(h, exitb, idom); return 0; }
     if (exitb == NONE) kfail("loop without an exit");
     lmerge[h] = exitb;
-    lcont[h] = latch;
+    {
+      u32 t = latch;
+      while (t != h && t != NONE && !((blks[t].fl & BF_CONT) && blks[t].cfor == h)) t = idom[t];
+      lcont[h] = (t != h && t != NONE) ? t : latch;
+    }
     lsize[h] = size;
     if (mused[exitb]) { u32 o = mused[exitb] - 1; kfix_merge(dominates(idom, 0, o, h) ? h : o, exitb, idom); return 0; }
     mused[exitb] = h + 1;
-    for (u32 b = 0; b < nb; b++)
-      if (mark2[b] == stamp && (inner[b] == NONE || lsize[inner[b]] > size)) inner[b] = h;
+    if (lcont[h] != h && !mused[lcont[h]]) mused[lcont[h]] = h + 1;
+    for (u32 b = 0; b < nb; b++) {
+      if (mark2[b] != stamp) continue;
+      if (inner[b] == NONE || lsize[inner[b]] > size) { inner2[b] = inner[b]; inner[b] = h; }
+      else if (inner2[b] == NONE || lsize[inner2[b]] > size) inner2[b] = h;
+    }
   }
-  u32 nunr = 0;
+  u32 nunr = 0, *dch_off = tz(4ull * (nb + 2)), *dch = TA(u32, nb + 1), *dfill = tz(4ull * (nb + 1));
+  for (u32 b = 1; b < nb; b++) if (rnum[b] != NONE && idom[b] != NONE) dch_off[idom[b] + 1]++;
+  for (u32 b = 0; b < nb; b++) dch_off[b + 1] += dch_off[b];
+  for (u32 b = 1; b < nb; b++) if (rnum[b] != NONE && idom[b] != NONE) dch[dch_off[idom[b]] + dfill[idom[b]]++] = b;
   for (u32 k = 0; k < nr; k++) {
     u32 b = rpo[k];
     Ins *t = &ins[blks[b].last - 1];
     if (t->op != O_BRC || lmerge[b] != NONE) continue;
     u32 A = edges[t->aux].blk, B = edges[t->aux2].blk, L = inner[b];
     if (L != NONE && (A == lmerge[L] || B == lmerge[L] || A == lcont[L] || B == lcont[L] || A == L || B == L)) continue;
-    u32 m = ipdom[b];
-    if (m == VX || m == NONE) m = nb + nunr++;
+    u32 fix = NONE, m = ksel_merge(b, L, idom, rnum, dch_off, dch, inner, inner2, lmerge, lcont, &fix);
+    if (fix == (u32)-2) return 0;
+    if (fix != NONE) { kfix_merge(b, fix, idom); return 0; }
+    if (m == NONE) m = nb + nunr++;
     else if (mused[m]) { u32 o = mused[m] - 1; kfix_merge(dominates(idom, 0, o, b) ? b : o, m, idom); return 0; }
     else mused[m] = b + 1;
     smerge[b] = m;
@@ -5485,13 +6265,13 @@ static int emit_spirv_try(u32 gi) {
         st_psb[TI32] = st_psb32;
       } else if (x->op == O_LOAD || x->op == O_STORE) sptr(st_psb, 5349, x->t);
       u32 nu = uses_of(x, us);
-      for (u32 j = 0; j < nu; j++) if (vals[us[j]].fl & VF_CONST) sconst(vals[us[j]].type, vals[us[j]].bits);
+      for (u32 j = 0; j < nu; j++) if ((vals[us[j]].fl & (VF_CONST | VF_UNDEF)) == VF_CONST) sconst(vals[us[j]].type, vals[us[j]].bits);
       if (x->op == O_CAST && x->sub == K_ZEXT) { sconst(TI, 0); sconst(TI, 1); }
       if (x->op == O_GID) sconst_raw(st_u32, 0, 0, 0);
     }
   }
   if (!helper) for (u32 i = 0; i < np_; i++) sconst_raw(st_u32, i, 0, 0);
-#define VOP(v) ((vals[v].fl & VF_CONST) ? sconst(vals[v].type, vals[v].bits) : vid[v])
+#define VOP(v) ((vals[v].fl & VF_UNDEF) ? sundef(vals[v].type) : (vals[v].fl & VF_CONST) ? sconst(vals[v].type, vals[v].bits) : vid[v])
 #define F0 SB_FNS
   sop(F0, 54, 5); spw(F0, w->ret == TV ? st_void : sty(w->ret)); spw(F0, fnid); spw(F0, 0); spw(F0, ftype);
   if (helper) for (u32 i = 0; i < np_; i++) { sop(F0, 55, 3); spw(F0, sty(w->pt[i])); spw(F0, vid[w->pids[i]]); }
@@ -5809,6 +6589,7 @@ static int emit_spirv_try(u32 gi) {
       case O_GID: {
         u32 v3 = sid(), c = sid();
         sop(F0, 61, 4); spw(F0, st_v3); spw(F0, v3); spw(F0, x->sub == 1 ? st_lid : x->sub == 2 ? st_wid : st_gid);
+        if (x->t == TI32) { sop(F0, 81, 5); spw(F0, st_u32); spw(F0, d); spw(F0, v3); spw(F0, x->aux); break; }
         sop(F0, 81, 5); spw(F0, st_u32); spw(F0, c); spw(F0, v3); spw(F0, x->aux);
         sop(F0, 113, 4); spw(F0, st_u64); spw(F0, d); spw(F0, c);
         break;
