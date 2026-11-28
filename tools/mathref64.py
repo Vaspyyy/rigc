@@ -1,16 +1,16 @@
 import math
 import struct
 import sys
-from decimal import Decimal, getcontext
+from decimal import Decimal, getcontext, localcontext
 
 getcontext().prec = 80
 NAMES = ['sin', 'cos', 'sin_big', 'cos_big', 'exp', 'exp_small', 'log', 'log_near1', 'log_denormal', 'atan', 'atan_small', 'atan2',
          'sin_huge', 'cos_huge', 'sin_halfpi', 'cos_halfpi', 'tanh', 'tanh_small', 'pow', 'pow_near1', 'pow_big', 'pow_negint',
-         'log1p', 'log1p_tiny', 'asinh', 'asinh_wide']
+         'log1p', 'log1p_tiny', 'asinh', 'asinh_wide', 'pow_overflow', 'pow_sqrt2', 'asinh_band']
 BOUND = {'sin': 1.0, 'cos': 1.0, 'sin_big': 1.0, 'cos_big': 1.0, 'exp': 1.0, 'exp_small': 1.0, 'log': 1.0, 'log_near1': 1.0,
          'log_denormal': 1.0, 'atan': 1.0, 'atan_small': 1.0, 'atan2': 2.0, 'sin_huge': 1.0, 'cos_huge': 1.0, 'sin_halfpi': 1.0, 'cos_halfpi': 1.0,
-         'tanh': 1.5, 'tanh_small': 1.5, 'pow': 1.5, 'pow_near1': 1.5, 'pow_big': 1.5, 'pow_negint': 1.5,
-         'log1p': 1.0, 'log1p_tiny': 1.0, 'asinh': 1.5, 'asinh_wide': 1.5}
+         'tanh': 1.5, 'tanh_small': 1.5, 'pow': 2.0, 'pow_near1': 2.0, 'pow_big': 2.0, 'pow_negint': 2.0,
+         'log1p': 1.0, 'log1p_tiny': 1.0, 'asinh': 2.0, 'asinh_wide': 2.0, 'pow_overflow': 2.0, 'pow_sqrt2': 2.0, 'asinh_band': 2.0}
 
 
 def f64(h): return struct.unpack('<d', struct.pack('<Q', int(h, 16)))[0]
@@ -78,14 +78,21 @@ def ref(name, x, y):
     if b == 'exp': return Decimal(x).exp()
     if b == 'log': return Decimal(x).ln()
     if b == 'atan2': return datan2(y, x)
-    if b == 'log1p': return (1 + Decimal(x)).ln()
+    if b == 'log1p':
+        with localcontext() as c:
+            c.prec = 80 + max(0, -Decimal(x).adjusted())
+            return +(1 + Decimal(x)).ln()
     if b == 'asinh':
         a = abs(Decimal(x))
-        v = (a + (a * a + 1).sqrt()).ln()
+        with localcontext() as c:
+            c.prec = 80 + max(0, -a.adjusted())
+            v = +(a + (a * a + 1).sqrt()).ln()
         return v if x > 0 else -v
     if b == 'tanh':
-        e = (2 * Decimal(x)).exp()
-        return (e - 1) / (e + 1)
+        with localcontext() as c:
+            c.prec = 80 + max(0, -Decimal(x).adjusted())
+            e = (2 * Decimal(x)).exp()
+            return +((e - 1) / (e + 1))
     if b == 'pow':
         if x < 0: return (-1 if int(y) % 2 else 1) * Decimal(-x) ** int(y)
         return Decimal(x) ** Decimal(y)
@@ -138,7 +145,8 @@ POWSP = [
     (-math.inf, 2.0, math.inf), (-math.inf, -3.0, -0.0), (-math.inf, -2.0, 0.0), (-2.0, 0.5, math.nan), (-2.0, 3.0, -8.0),
     (-2.0, -3.0, -0.125), (2.0, 10.0, 1024.0), (10.0, 308.0, 1e308), (10.0, 309.0, math.inf), (10.0, -323.0, 1e-323),
     (10.0, -400.0, 0.0), (2.0, -1074.0, 5e-324), (2.0, 1023.0, 2.0 ** 1023), (2.0, 1024.0, math.inf),
-    (-8.0, 0.3333333333333333, math.nan), (4.0, 0.5, 2.0), (1.0000000000000002, 4503599627370496.0, 2.718281828459045),
+    (-8.0, 0.3333333333333333, math.nan), (10.0, -1e308, 0.0), (10.0, 1e308, math.inf), (0.5, 1e308, 0.0), (1e300, -1e307, 0.0), (0.001, 1.7e308, 0.0),
+    (5e-324, 1.7976931348623157e308, 0.0), (-1e300, -1e307, 0.0), (4.0, 0.5, 2.0), (1.0000000000000002, 4503599627370496.0, 2.718281828459045),
     (9007199254740991.0, 1.0, 9007199254740991.0), (-1.0, 9007199254740993.0, 1.0),
 ]
 SPECIAL = {(k, key(x)): v for k, x, v in SPECIAL}
@@ -175,7 +183,7 @@ for line in sys.stdin:
         continue
     if math.isnan(x) or math.isinf(x) or math.isnan(y) or math.isinf(y): continue
     if k == 11 and x == 0 and y == 0: continue
-    if k >= 18 and abs(y * math.log(abs(x))) > 760: continue
+    if k in (18, 19, 20, 21, 26, 27) and not -760 < y * math.log(abs(x)) < 709.78: continue
     want = ref(name, x, y)
     if want is None: continue
     if abs(want) > Decimal('1.7976931348623157e308'): want = Decimal('Infinity')

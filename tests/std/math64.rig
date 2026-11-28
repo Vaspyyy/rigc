@@ -164,11 +164,34 @@ c23:
   %e23: bool = eq.i64 %id, 23:i64
   br %e23, r23, c24
 r23:
-  %x23: f64 = call lerp(%u, -1.0e-8:f64, 1.0e-8:f64)
+  %l23: f64 = call lerp(%u, -690.7755278982137:f64, -18.420680743952367:f64)
+  %m23: f64 = call exp_f64(%l23)
+  %sg23: i64 = and.i64 %i, 1:i64
+  %odd23: bool = ne.i64 %sg23, 0:i64
+  %n23: f64 = mul.f64 %m23, -1.0:f64
+  %x23: f64 = select.f64 %odd23, %n23, %m23
   ret %x23
 c24:
   %e24: bool = eq.i64 %id, 24:i64
-  br %e24, r24, r25
+  br %e24, r24, c25
+c25:
+  %e25: bool = eq.i64 %id, 25:i64
+  br %e25, r25, r26
+r26:
+  %e26x: bool = eq.i64 %id, 26:i64
+  br %e26x, r26a, c27
+r26a:
+  %x26: f64 = call lerp(%u, 1.3:f64, 1.5:f64)
+  ret %x26
+c27:
+  %e27: bool = eq.i64 %id, 27:i64
+  br %e27, r27, r28
+r27:
+  %x27: f64 = call lerp(%u, 1.40:f64, 1.4285:f64)
+  ret %x27
+r28:
+  %x28: f64 = call lerp(%u, 0.25:f64, 0.6:f64)
+  ret %x28
 r24:
   %x24: f64 = call lerp(%u, -10.0:f64, 10.0:f64)
   ret %x24
@@ -198,11 +221,22 @@ r20:
   ret %y20
 c21:
   %e21: bool = eq.i64 %id, 21:i64
-  br %e21, r21, rd
+  br %e21, r21, c26
 r21:
   %y21a: f64 = call lerp(%u, -40.0:f64, 40.0:f64)
   %y21: f64 = round.f64 %y21a
   ret %y21
+c26:
+  %e26: bool = eq.i64 %id, 26:i64
+  %e27: bool = eq.i64 %id, 27:i64
+  %e2627: bool = or.bool %e26, %e27
+  br %e2627, r26, rd
+r26:
+  %t26: f64 = call lerp(%u, 704.0:f64, 709.78:f64)
+  %x26: f64 = call sweep_x(%id, %i)
+  %l26: f64 = call log_f64(%x26)
+  %y26: f64 = div.f64 %t26, %l26
+  ret %y26
 rd:
   %yd: f64 = call lerp(%u, -10.0:f64, 10.0:f64)
   ret %yd
@@ -269,13 +303,23 @@ dl1p:
   %r22: f64 = call log1p_f64(%x)
   ret %r22
 s24:
-  %ash: bool = ge.i64 %k, 24:i64
+  %ash0: bool = ge.i64 %k, 24:i64
+  %ash1: bool = le.i64 %k, 25:i64
+  %ash2: bool = and.bool %ash0, %ash1
+  %ash3: bool = eq.i64 %k, 28:i64
+  %ash: bool = or.bool %ash2, %ash3
   br %ash, dasinh, s18b
 dasinh:
   %r24: f64 = call asinh_f64(%x)
   ret %r24
 s18b:
-  %pw: bool = ge.i64 %k, 18:i64
+  %pw0: bool = ge.i64 %k, 18:i64
+  %pw1: bool = eq.i64 %k, 26:i64
+  %pw2: bool = eq.i64 %k, 27:i64
+  %pw3: bool = or.bool %pw1, %pw2
+  %pwa: bool = le.i64 %k, 21:i64
+  %pwb: bool = and.bool %pw0, %pwa
+  %pw: bool = or.bool %pwb, %pw3
   br %pw, dpow, s10
 dpow:
   %r18: f64 = call pow_f64(%x, %y)
@@ -346,7 +390,7 @@ entry:
   %w: ptr = call w_new(1:i64, 1048576:i64)
   br outer(0:i64)
 outer(%id: i64):
-  %more: bool = lt.i64 %id, 26:i64
+  %more: bool = lt.i64 %id, 29:i64
   br %more, inner(%id, 0:i64), specials
 inner(%k: i64, %i: i64):
   %x: f64 = call sweep_x(%k, %i)
@@ -461,6 +505,13 @@ specials:
   call special(%w, 18:i64, -2.0:f64, 3.0:f64)
   call special(%w, 18:i64, -2.0:f64, -3.0:f64)
   call special(%w, 18:i64, 2.0:f64, 10.0:f64)
+  call special(%w, 18:i64, 10.0:f64, -1.0e308:f64)
+  call special(%w, 18:i64, 10.0:f64, 1.0e308:f64)
+  call special(%w, 18:i64, 0.5:f64, 1.0e308:f64)
+  call special(%w, 18:i64, 1.0e300:f64, -1.0e307:f64)
+  call special(%w, 18:i64, 0.001:f64, 1.7e308:f64)
+  call special(%w, 18:i64, 5.0e-324:f64, 1.7976931348623157e308:f64)
+  call special(%w, 18:i64, -1.0e300:f64, -1.0e307:f64)
   call special(%w, 18:i64, 10.0:f64, 308.0:f64)
   call special(%w, 18:i64, 10.0:f64, 309.0:f64)
   call special(%w, 18:i64, 10.0:f64, -323.0:f64)

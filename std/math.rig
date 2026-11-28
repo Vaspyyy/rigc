@@ -996,7 +996,8 @@ entry:
   %sm0: f64 = add.f64 %s2l, %l1e
   %sm1: f64 = add.f64 %sm0, %t2
   %zsl: f64 = mul.f64 %z, %s2l
-  %sm2: f64 = add.f64 %sm1, %zsl
+  %z2sl: f64 = fma.f64 %z, %zsl, %zsl
+  %sm2: f64 = add.f64 %sm1, %z2sl
   %small: f64 = add.f64 %sm2, %rest
   %lh: f64 = add.f64 %s2h, %l1h
   %lb: f64 = sub.f64 %lh, %s2h
@@ -1024,7 +1025,9 @@ entry:
   %pl: f64 = fma.f64 %y, %lgl, %pe
   %ex: f64 = call exp_f64(%ph)
   %r0: f64 = fma.f64 %ex, %pl, %ex
-  %fin: bool = lt.f64 %ex, inf:f64
+  %fin0: bool = lt.f64 %ex, inf:f64
+  %fin1: bool = gt.f64 %ex, 0.0:f64
+  %fin: bool = and.bool %fin0, %fin1
   %r1: f64 = select.f64 %fin, %r0, %ex
   %yf: f64 = floor.f64 %y
   %yint: bool = eq.f64 %yf, %y
