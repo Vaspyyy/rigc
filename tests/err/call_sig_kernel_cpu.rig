@@ -1,0 +1,12 @@
+import "std/kcpu.rig"
+kernel fn k(%p: ptr) -> void {
+entry:
+  ret
+}
+fn main() -> i64 {
+entry:
+  %pc: ptr = alloca 128:i64
+  %r: i64 = cpu_dispatch k, %pc, 1:i64, 1:i64, 1:i64
+  call k(%pc)
+  ret %r
+}

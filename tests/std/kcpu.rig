@@ -1,0 +1,182 @@
+import "std/math.rig"
+import "std/tex.rig"
+import "std/kcpu.rig"
+
+kernel fn fill(%out: ptr, %w: i64, %a: i32, %b: f32, %c1: i64, %c2: i64, %c3: i64, %c4: i64, %c5: i64) -> void
+  workgroup [4, 2, 1]
+{
+entry:
+  %x: i64 = global_id 0:i64
+  %y: i64 = global_id 1:i64
+  %row: i64 = mul.i64 %y, %w
+  %i: i64 = add.i64 %row, %x
+  %o: i64 = mul.i64 %i, 8:i64
+  %p: ptr = ptradd.ptr %out, %o
+  %ae: i64 = sext.i64 %a
+  %s1: i64 = add.i64 %i, %ae
+  %s2: i64 = add.i64 %s1, %c5
+  store.i64 %p, %s2
+  ret
+}
+
+kernel fn red(%in: ptr, %out: ptr) -> void
+  workgroup [8, 1, 1]
+  shared [32]
+{
+entry:
+  %l: i64 = local_id 0:i64
+  %g: i64 = global_id 0:i64
+  %wg: i64 = group_id 0:i64
+  %go: i64 = mul.i64 %g, 4:i64
+  %pi: ptr = ptradd.ptr %in, %go
+  %v: i32 = load.i32 %pi
+  %l32: i32 = trunc.i32 %l
+  %off: i32 = mul.i32 %l32, 4:i32
+  lds_store.i32 %off, %v
+  barrier
+  br loop(4:i32)
+loop(%s: i32):
+  %act: bool = lt.i32 %l32, %s
+  br %act, add, sync
+add:
+  %so: i32 = add.i32 %l32, %s
+  %so4: i32 = mul.i32 %so, 4:i32
+  %a: i32 = lds_load.i32 %off
+  %b: i32 = lds_load.i32 %so4
+  %c: i32 = add.i32 %a, %b
+  lds_store.i32 %off, %c
+  br sync
+sync:
+  barrier
+  %s2: i32 = shr.i32 %s, 1:i32
+  %more: bool = gt.i32 %s2, 0:i32
+  br %more, loop(%s2), done
+done:
+  %z: bool = eq.i64 %l, 0:i64
+  br %z, wr, end
+wr:
+  %t: i32 = lds_load.i32 0:i32
+  %wo: i64 = mul.i64 %wg, 4:i64
+  %po: ptr = ptradd.ptr %out, %wo
+  store.i32 %po, %t
+  br end
+end:
+  ret
+}
+
+kernel fn tk(%out: ptr) -> void
+  workgroup [2, 2, 1]
+{
+entry:
+  %x: i64 = global_id 0:i64
+  %y: i64 = global_id 1:i64
+  %xi: i32 = trunc.i32 %x
+  %yi: i32 = trunc.i32 %y
+  %t: f32x4 = imgload2d.f32x4 0:i32, %xi, %yi
+  %r: f32 = extract.f32 %t, 0:i64
+  %s: f32 = sin.f32 %r
+  %row: i64 = mul.i64 %y, 4:i64
+  %i: i64 = add.i64 %row, %x
+  %o: i64 = mul.i64 %i, 4:i64
+  %p: ptr = ptradd.ptr %out, %o
+  store.f32 %p, %s
+  ret
+}
+
+fn main() -> i64 {
+entry:
+  %buf: ptr = alloca 4096:i64
+  %pc: ptr = alloca 128:i64
+  store.ptr %pc, %buf
+  %p1: ptr = ptradd.ptr %pc, 8:i64
+  store.i64 %p1, 8:i64
+  %p2: ptr = ptradd.ptr %pc, 16:i64
+  store.i32 %p2, -3:i32
+  %p8: ptr = ptradd.ptr %pc, 64:i64
+  store.i64 %p8, 1000:i64
+  %r: i64 = cpu_dispatch fill, %pc, 2:i64, 2:i64, 1:i64
+  %q: ptr = ptradd.ptr %buf, 232:i64
+  %v: i64 = load.i64 %q
+  %b1: bool = ne.i64 %v, 1026:i64
+  %q2: ptr = ptradd.ptr %buf, 0:i64
+  %v2: i64 = load.i64 %q2
+  %b2: bool = ne.i64 %v2, 997:i64
+  %bad1: bool = or.bool %b1, %b2
+  br %bad1, f1, red0
+f1:
+  ret 1:i64
+red0:
+  %in: ptr = alloca 1024:i64
+  br f(0:i64)
+f(%i: i64):
+  %io: i64 = mul.i64 %i, 4:i64
+  %ip: ptr = ptradd.ptr %in, %io
+  %i32: i32 = trunc.i32 %i
+  store.i32 %ip, %i32
+  %i2: i64 = add.i64 %i, 1:i64
+  %fm: bool = lt.i64 %i2, 32:i64
+  br %fm, f(%i2), go
+go:
+  %out: ptr = alloca 64:i64
+  store.ptr %pc, %in
+  store.ptr %p1, %out
+  %r2: i64 = cpu_dispatch red, %pc, 4:i64, 1:i64, 1:i64
+  br sums(0:i64)
+sums(%k: i64):
+  %ko: i64 = mul.i64 %k, 4:i64
+  %kp: ptr = ptradd.ptr %out, %ko
+  %got: i32 = load.i32 %kp
+  %ge: i64 = sext.i64 %got
+  %w0: i64 = mul.i64 %k, 64:i64
+  %want: i64 = add.i64 %w0, 28:i64
+  %e: bool = eq.i64 %ge, %want
+  %k2: i64 = add.i64 %k, 1:i64
+  %km: bool = lt.i64 %k2, 4:i64
+  br %e, nk(%k2, %km), f2
+nk(%k3: i64, %km2: bool):
+  br %km2, sums(%k3), tex
+f2:
+  ret 2:i64
+tex:
+  %ini: i64 = call tex_cpu_init()
+  %td: ptr = alloca 64:i64
+  br tf(0:i64)
+tf(%j: i64):
+  %jf: f32 = sitofp.f32 %j
+  %jv: f32 = mul.f32 %jf, 0.375:f32
+  %jo: i64 = mul.i64 %j, 4:i64
+  %jp: ptr = ptradd.ptr %td, %jo
+  store.f32 %jp, %jv
+  %j2: i64 = add.i64 %j, 1:i64
+  %jm: bool = lt.i64 %j2, 16:i64
+  br %jm, tf(%j2), bind
+bind:
+  %op: i64 = call tex_options(3:i64, 1:i64, 0:i64, 0:i64)
+  call tex_cpu_bind(128:i64, 4:i64, 4:i64, 1:i64, %op)
+  call tex_cpu_mip(128:i64, 0:i64, %td)
+  %to: ptr = alloca 64:i64
+  store.ptr %pc, %to
+  %r3: i64 = cpu_dispatch tk, %pc, 2:i64, 2:i64, 1:i64
+  br tc(0:i64)
+tc(%m: i64):
+  %mo: i64 = mul.i64 %m, 4:i64
+  %mp: ptr = ptradd.ptr %to, %mo
+  %gv: f32 = load.f32 %mp
+  %mi: ptr = ptradd.ptr %td, %mo
+  %iv: f32 = load.f32 %mi
+  %wv: f32 = call sin_f32(%iv)
+  %gb: i32 = bitcast.i32 %gv
+  %wb: i32 = bitcast.i32 %wv
+  %te: bool = eq.i32 %gb, %wb
+  %m2: i64 = add.i64 %m, 1:i64
+  %mm: bool = lt.i64 %m2, 16:i64
+  br %te, tn(%m2, %mm), f3
+tn(%m3: i64, %mm2: bool):
+  br %mm2, tc(%m3), rets
+f3:
+  ret 3:i64
+rets:
+  %rs: i64 = or.i64 %r, %r2
+  %rs2: i64 = or.i64 %rs, %r3
+  ret %rs2
+}

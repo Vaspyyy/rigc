@@ -239,7 +239,7 @@ err effect_violation
 err effect_violation_pure effect_violation
 err unknown_effect
 
-GPU_E2E="e2e_texture_heap e2e_calls e2e_vram stencil e2e_fpops e2e_math e2e_cfg e2e_i32 e2e_trans e2e_vec4 e2e_vec4ops e2e_i32x4 e2e_uns e2e_atomics e2e_atomicf e2e_shared e2e_tex"
+GPU_E2E="e2e_texture_heap e2e_calls e2e_vram stencil e2e_fpops e2e_math e2e_cfg e2e_i32 e2e_trans e2e_vec4 e2e_vec4ops e2e_i32x4 e2e_uns e2e_atomics e2e_atomicf e2e_shared e2e_tex e2e_kcpu"
 GPU_VAL="dup_types tex_ops"
 for k in kernels e2e $GPU_E2E $GPU_VAL; do
   if $R "tests/gpu/$k.rig" -o "$T/gpu_$k" --spirv "$T/$k.spv" 2>"$T/$k.err" && [ "$(head -c 4 "$T/$k.spv" | od -An -tx1 | tr -d ' ')" = "03022307" ]; then ok "spirv:$k:magic"
@@ -301,6 +301,10 @@ err const_overflow_f32 const_overflow
 err bad_op_type_const bad_op_type
 err type_mismatch_const type_mismatch
 err syntax_const syntax
+err undef_fn_kcpu undef_fn
+err undef_fn_cpud undef_fn
+err call_sig_kernel_cpu call_sig
+err not_in_kernel_cpud not_in_kernel
 err kernel_cfg
 err call_sig_kernel call_sig
 
@@ -416,6 +420,7 @@ $R "$T/constcache.rig" -o "$T/constcache" --cache "$T/constcache.cache" 2>/dev/n
 python3 -c "print('\\n'.join(['const C%d: i64 = add.i64 \$C%d, 1:i64' % (i, i + 1) for i in range(5000)] + ['const C5000: i64 = 0:i64', 'fn main() -> i64 {', 'entry:', '  ret 0:i64', '}']))" > "$T/constdeep.rig"
 $R "$T/constdeep.rig" -o "$T/constdeep" 2>&1 | grep -q '"err":"limit_exceeded"' && ok consts:deep_chain || bad consts:deep_chain "no limit_exceeded"
 run ret_lit 127
+run fold_fused 77
 run reduce_dirty4 16
 run reduce_dirty8 8
 run div_self 1

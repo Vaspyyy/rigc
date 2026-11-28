@@ -1,0 +1,315 @@
+const KCPU_GID: i64 = 0:i64
+const KCPU_LID: i64 = 24:i64
+const KCPU_WID: i64 = 48:i64
+const KCPU_LDS: i64 = 72:i64
+const KCPU_BAR: i64 = 80:i64
+const KCPU_F: i64 = 96:i64
+const KCPU_PC: i64 = 104:i64
+const KCPU_GX: i64 = 112:i64
+const KCPU_GY: i64 = 120:i64
+const KCPU_GZ: i64 = 128:i64
+const KCPU_WGX: i64 = 136:i64
+const KCPU_WGY: i64 = 144:i64
+const KCPU_WGZ: i64 = 152:i64
+const KCPU_GO: i64 = 160:i64
+const KCPU_TID: i64 = 168:i64
+const KCPU_LI: i64 = 176:i64
+const KCPU_REC: i64 = 256:i64
+const KCPU_STACK: i64 = 262144:i64
+const KCPU_SLOT: i64 = add.i64 $KCPU_REC, $KCPU_STACK
+const KCPU_LDS_MAX: i64 = 49152:i64
+
+fn kcpu_put3(%ctx: ptr, %off: i64, %i: i64, %nx: i64, %ny: i64) -> void
+  effects [leaf]
+{
+entry:
+  %x: i64 = rem.i64 %i, %nx
+  %q: i64 = div.i64 %i, %nx
+  %y: i64 = rem.i64 %q, %ny
+  %z: i64 = div.i64 %q, %ny
+  %p: ptr = ptradd.ptr %ctx, %off
+  store.i64 %p, %x
+  %p1: ptr = ptradd.ptr %p, 8:i64
+  store.i64 %p1, %y
+  %p2: ptr = ptradd.ptr %p, 16:i64
+  store.i64 %p2, %z
+  ret
+}
+
+fn kcpu_ids(%ctx: ptr, %gi: i64, %li: i64) -> void {
+entry:
+  %gxp: ptr = ptradd.ptr %ctx, $KCPU_GX
+  %gx: i64 = load.i64 %gxp
+  %gyp: ptr = ptradd.ptr %ctx, $KCPU_GY
+  %gy: i64 = load.i64 %gyp
+  %wxp: ptr = ptradd.ptr %ctx, $KCPU_WGX
+  %wgx: i64 = load.i64 %wxp
+  %wyp: ptr = ptradd.ptr %ctx, $KCPU_WGY
+  %wgy: i64 = load.i64 %wyp
+  %wzp: ptr = ptradd.ptr %ctx, $KCPU_WGZ
+  %wgz: i64 = load.i64 %wzp
+  call kcpu_put3(%ctx, $KCPU_WID, %gi, %gx, %gy)
+  call kcpu_put3(%ctx, $KCPU_LID, %li, %wgx, %wgy)
+  %pw: ptr = ptradd.ptr %ctx, $KCPU_WID
+  %pl: ptr = ptradd.ptr %ctx, $KCPU_LID
+  br dim(0:i64, %wgx)
+dim(%k: i64, %wsz: i64):
+  %o: i64 = mul.i64 %k, 8:i64
+  %w: ptr = ptradd.ptr %pw, %o
+  %l: ptr = ptradd.ptr %pl, %o
+  %gp: ptr = ptradd.ptr %ctx, %o
+  %wv: i64 = load.i64 %w
+  %lv: i64 = load.i64 %l
+  %base: i64 = mul.i64 %wv, %wsz
+  %gv: i64 = add.i64 %base, %lv
+  store.i64 %gp, %gv
+  %k2: i64 = add.i64 %k, 1:i64
+  %is1: bool = eq.i64 %k2, 1:i64
+  %nsz: i64 = select.i64 %is1, %wgy, %wgz
+  %more: bool = lt.i64 %k2, 3:i64
+  br %more, dim(%k2, %nsz), done
+done:
+  ret
+}
+
+fn kcpu_barrier(%ctx: ptr) -> void {
+entry:
+  %bp: ptr = ptradd.ptr %ctx, $KCPU_BAR
+  %b: ptr = load.ptr %bp
+  %genp: ptr = ptradd.ptr %b, 8:i64
+  %np: ptr = ptradd.ptr %b, 16:i64
+  %gen: i64 = atomic_load.i64 %genp
+  %n: i64 = load.i64 %np
+  %old: i64 = atomic_add.i64 %b, 1:i64
+  %cnt: i64 = add.i64 %old, 1:i64
+  %last: bool = eq.i64 %cnt, %n
+  br %last, release, wait
+release:
+  atomic_store.i64 %b, 0:i64
+  %g2: i64 = atomic_add.i64 %genp, 1:i64
+  %wk: i64 = syscall 202:i64, %genp, 129:i64, 2147483647:i64
+  ret
+wait:
+  %cur: i64 = atomic_load.i64 %genp
+  %same: bool = eq.i64 %cur, %gen
+  br %same, sleep, done
+sleep:
+  %g32: i64 = and.i64 %gen, 0xffffffff:i64
+  %r: i64 = syscall 202:i64, %genp, 128:i64, %g32, 0:i64
+  br wait
+done:
+  ret
+}
+
+fn kcpu_thread(%rec: ptr) -> void {
+entry:
+  %gop: ptr = ptradd.ptr %rec, $KCPU_GO
+  %go: ptr = load.ptr %gop
+  br gate
+gate:
+  %v: i64 = atomic_load.i64 %go
+  %zero: bool = eq.i64 %v, 0:i64
+  br %zero, sleep, opened(%v)
+sleep:
+  %r: i64 = syscall 202:i64, %go, 128:i64, 0:i64, 0:i64
+  br gate
+opened(%gv: i64):
+  %fail: bool = ne.i64 %gv, 1:i64
+  br %fail, quit, run
+run:
+  %fp: ptr = ptradd.ptr %rec, $KCPU_F
+  %f: ptr = load.ptr %fp
+  %pcp: ptr = ptradd.ptr %rec, $KCPU_PC
+  %pc: ptr = load.ptr %pcp
+  %gxp: ptr = ptradd.ptr %rec, $KCPU_GX
+  %gx: i64 = load.i64 %gxp
+  %gyp: ptr = ptradd.ptr %rec, $KCPU_GY
+  %gy: i64 = load.i64 %gyp
+  %gzp: ptr = ptradd.ptr %rec, $KCPU_GZ
+  %gz: i64 = load.i64 %gzp
+  %wxp: ptr = ptradd.ptr %rec, $KCPU_WGX
+  %wgx: i64 = load.i64 %wxp
+  %wyp: ptr = ptradd.ptr %rec, $KCPU_WGY
+  %wgy: i64 = load.i64 %wyp
+  %wzp: ptr = ptradd.ptr %rec, $KCPU_WGZ
+  %wgz: i64 = load.i64 %wzp
+  %lip: ptr = ptradd.ptr %rec, $KCPU_LI
+  %li: i64 = load.i64 %lip
+  %gxy: i64 = mul.i64 %gx, %gy
+  %ng: i64 = mul.i64 %gxy, %gz
+  br grp(0:i64)
+grp(%gi: i64):
+  call kcpu_ids(%rec, %gi, %li)
+  icall %f(%pc, %rec)
+  call kcpu_barrier(%rec)
+  %gi2: i64 = add.i64 %gi, 1:i64
+  %more: bool = lt.i64 %gi2, %ng
+  br %more, grp(%gi2), quit
+quit:
+  ret
+}
+
+fn kcpu_threads(%f: ptr, %pc: ptr, %gx: i64, %gy: i64, %gz: i64, %wg: ptr) -> i64 {
+entry:
+  %wgx: i64 = load.i64 %wg
+  %wyp: ptr = ptradd.ptr %wg, 8:i64
+  %wgy: i64 = load.i64 %wyp
+  %wzp: ptr = ptradd.ptr %wg, 16:i64
+  %wgz: i64 = load.i64 %wzp
+  %wxy: i64 = mul.i64 %wgx, %wgy
+  %n: i64 = mul.i64 %wxy, %wgz
+  %bytes: i64 = mul.i64 %n, $KCPU_SLOT
+  %m: i64 = syscall 9:i64, 0:i64, %bytes, 3:i64, 0x4022:i64, -1:i64, 0:i64
+  %bad: bool = lt.i64 %m, 0:i64
+  br %bad, nomem(%m), mapped
+nomem(%err: i64):
+  ret %err
+mapped:
+  %mem: ptr = inttoptr.ptr %m
+  %shared: ptr = alloca 128:i64
+  %lds: ptr = alloca $KCPU_LDS_MAX
+  store.i64 %shared, 0:i64
+  %genp: ptr = ptradd.ptr %shared, 8:i64
+  store.i64 %genp, 0:i64
+  %np: ptr = ptradd.ptr %shared, 16:i64
+  store.i64 %np, %n
+  %go: ptr = ptradd.ptr %shared, 64:i64
+  store.i64 %go, 0:i64
+  %recs: i64 = mul.i64 %n, $KCPU_REC
+  %stk0: ptr = ptradd.ptr %mem, %recs
+  br spawn(0:i64)
+spawn(%i: i64):
+  %more: bool = lt.i64 %i, %n
+  br %more, one(%i), started(%n, 1:i64)
+one(%j: i64):
+  %ro: i64 = mul.i64 %j, $KCPU_REC
+  %rec: ptr = ptradd.ptr %mem, %ro
+  %p0: ptr = ptradd.ptr %rec, $KCPU_LDS
+  store.ptr %p0, %lds
+  %p1: ptr = ptradd.ptr %rec, $KCPU_BAR
+  store.ptr %p1, %shared
+  %p2: ptr = ptradd.ptr %rec, $KCPU_F
+  store.ptr %p2, %f
+  %p3: ptr = ptradd.ptr %rec, $KCPU_PC
+  store.ptr %p3, %pc
+  %p4: ptr = ptradd.ptr %rec, $KCPU_GX
+  store.i64 %p4, %gx
+  %p5: ptr = ptradd.ptr %rec, $KCPU_GY
+  store.i64 %p5, %gy
+  %p6: ptr = ptradd.ptr %rec, $KCPU_GZ
+  store.i64 %p6, %gz
+  %p7: ptr = ptradd.ptr %rec, $KCPU_WGX
+  store.i64 %p7, %wgx
+  %p8: ptr = ptradd.ptr %rec, $KCPU_WGY
+  store.i64 %p8, %wgy
+  %p9: ptr = ptradd.ptr %rec, $KCPU_WGZ
+  store.i64 %p9, %wgz
+  %pa: ptr = ptradd.ptr %rec, $KCPU_GO
+  store.ptr %pa, %go
+  %pb: ptr = ptradd.ptr %rec, $KCPU_LI
+  store.i64 %pb, %j
+  %tidp: ptr = ptradd.ptr %rec, $KCPU_TID
+  store.i64 %tidp, 0:i64
+  %j1: i64 = add.i64 %j, 1:i64
+  %so: i64 = mul.i64 %j1, $KCPU_STACK
+  %top: ptr = ptradd.ptr %stk0, %so
+  %t: i64 = spawn kcpu_thread, %top, %rec, %tidp
+  %tbad: bool = lt.i64 %t, 0:i64
+  br %tbad, started(%j, %t), spawn(%j1)
+started(%ns: i64, %st: i64):
+  %ok: bool = eq.i64 %st, 1:i64
+  %gov: i64 = select.i64 %ok, 1:i64, 2:i64
+  atomic_store.i64 %go, %gov
+  %wk: i64 = syscall 202:i64, %go, 129:i64, 2147483647:i64
+  br join(0:i64)
+join(%k: i64):
+  %jm: bool = lt.i64 %k, %ns
+  br %jm, jwait(%k), fin
+jwait(%k1: i64):
+  %jo: i64 = mul.i64 %k1, $KCPU_REC
+  %jr: ptr = ptradd.ptr %mem, %jo
+  %jt: ptr = ptradd.ptr %jr, $KCPU_TID
+  %tv: i64 = atomic_load.i64 %jt
+  %t32: i64 = and.i64 %tv, 0xffffffff:i64
+  %alive: bool = ne.i64 %t32, 0:i64
+  br %alive, jsleep(%k1, %jt, %t32), jnext(%k1)
+jsleep(%k2: i64, %jt2: ptr, %tv2: i64):
+  %fw: i64 = syscall 202:i64, %jt2, 0:i64, %tv2, 0:i64
+  br jwait(%k2)
+jnext(%k3: i64):
+  %k4: i64 = add.i64 %k3, 1:i64
+  br join(%k4)
+fin:
+  %u: i64 = syscall 11:i64, %mem, %bytes
+  %rv: i64 = select.i64 %ok, 0:i64, %st
+  ret %rv
+}
+
+fn kcpu_dispatch(%f: ptr, %pc: ptr, %gx: i64, %gy: i64, %gz: i64, %meta: i64) -> i64 {
+entry:
+  %wgx: i64 = and.i64 %meta, 2047:i64
+  %m1: i64 = shr.i64 %meta, 11:i64
+  %wgy: i64 = and.i64 %m1, 2047:i64
+  %m2: i64 = shr.i64 %meta, 22:i64
+  %wgz: i64 = and.i64 %m2, 2047:i64
+  %m4: i64 = shr.i64 %meta, 49:i64
+  %bar: i64 = and.i64 %m4, 1:i64
+  %b1: bool = le.i64 %gx, 0:i64
+  %b2: bool = le.i64 %gy, 0:i64
+  %b3: bool = le.i64 %gz, 0:i64
+  %b12: bool = or.bool %b1, %b2
+  %none: bool = or.bool %b12, %b3
+  br %none, empty, go
+empty:
+  ret 0:i64
+go:
+  %wg: ptr = alloca 24:i64
+  store.i64 %wg, %wgx
+  %wy: ptr = ptradd.ptr %wg, 8:i64
+  store.i64 %wy, %wgy
+  %wz: ptr = ptradd.ptr %wg, 16:i64
+  store.i64 %wz, %wgz
+  %threaded: bool = ne.i64 %bar, 0:i64
+  br %threaded, thr, serial
+thr:
+  %tr: i64 = call kcpu_threads(%f, %pc, %gx, %gy, %gz, %wg)
+  ret %tr
+serial:
+  %ctx: ptr = alloca $KCPU_REC
+  %lds: ptr = alloca $KCPU_LDS_MAX
+  %lp: ptr = ptradd.ptr %ctx, $KCPU_LDS
+  store.ptr %lp, %lds
+  %bp: ptr = ptradd.ptr %ctx, $KCPU_BAR
+  store.ptr %bp, 0:ptr
+  %c1: ptr = ptradd.ptr %ctx, $KCPU_GX
+  store.i64 %c1, %gx
+  %c2: ptr = ptradd.ptr %ctx, $KCPU_GY
+  store.i64 %c2, %gy
+  %c3: ptr = ptradd.ptr %ctx, $KCPU_GZ
+  store.i64 %c3, %gz
+  %c4: ptr = ptradd.ptr %ctx, $KCPU_WGX
+  store.i64 %c4, %wgx
+  %c5: ptr = ptradd.ptr %ctx, $KCPU_WGY
+  store.i64 %c5, %wgy
+  %c6: ptr = ptradd.ptr %ctx, $KCPU_WGZ
+  store.i64 %c6, %wgz
+  %wxy: i64 = mul.i64 %wgx, %wgy
+  %n: i64 = mul.i64 %wxy, %wgz
+  %gxy: i64 = mul.i64 %gx, %gy
+  %ng: i64 = mul.i64 %gxy, %gz
+  br grp(0:i64)
+grp(%gi: i64):
+  br inv(%gi, 0:i64)
+inv(%g: i64, %li: i64):
+  call kcpu_ids(%ctx, %g, %li)
+  icall %f(%pc, %ctx)
+  %li2: i64 = add.i64 %li, 1:i64
+  %lm: bool = lt.i64 %li2, %n
+  br %lm, inv(%g, %li2), nextg(%g)
+nextg(%g1: i64):
+  %g2: i64 = add.i64 %g1, 1:i64
+  %gm: bool = lt.i64 %g2, %ng
+  br %gm, grp(%g2), done
+done:
+  ret 0:i64
+}

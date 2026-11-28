@@ -1,0 +1,14 @@
+import "std/kcpu.rig"
+kernel fn k(%p: ptr) -> void {
+entry:
+  ret
+}
+kernel fn k2(%p: ptr) -> void {
+entry:
+  %r: i64 = cpu_dispatch k, %p, 1:i64, 1:i64, 1:i64
+  ret
+}
+fn main() -> i64 {
+entry:
+  ret 0:i64
+}
