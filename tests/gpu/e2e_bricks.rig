@@ -424,11 +424,12 @@ entry:
   %uz: bool = ugt.i32 %z, 31:i32
   %o1: bool = or.bool %ux, %uy
   %out: bool = or.bool %o1, %uz
-  br %out, edge, inside
-inside:
-  %nx: i32 = shr.i32 %x, 3:i32
-  %ny: i32 = shr.i32 %y, 3:i32
-  %nz: i32 = shr.i32 %z, 3:i32
+  %sx: i32 = select.i32 %out, 0:i32, %x
+  %sy: i32 = select.i32 %out, 0:i32, %y
+  %sz: i32 = select.i32 %out, 0:i32, %z
+  %nx: i32 = shr.i32 %sx, 3:i32
+  %ny: i32 = shr.i32 %sy, 3:i32
+  %nz: i32 = shr.i32 %sz, 3:i32
   %nz4: i32 = shl.i32 %nz, 4:i32
   %ny4: i32 = shl.i32 %ny, 2:i32
   %n1: i32 = add.i32 %nz4, %ny4
@@ -438,17 +439,19 @@ inside:
   %tb: ptr = ptradd.ptr %base, $OFF_TAB
   %tp: ptr = ptradd.ptr %tb, %to
   %slot: i32 = load.i32 %tp
-  %none: bool = lt.i32 %slot, 0:i32
-  br %none, edge, pooled(%slot)
-pooled(%s: i32):
-  %cx: i32 = and.i32 %x, 7:i32
-  %cy: i32 = and.i32 %y, 7:i32
-  %cz: i32 = and.i32 %z, 7:i32
+  %have: bool = ge.i32 %slot, 0:i32
+  %in: bool = xor.bool %out, 1:bool
+  %use: bool = and.bool %in, %have
+  br %use, pooled, edge
+pooled:
+  %cx: i32 = and.i32 %sx, 7:i32
+  %cy: i32 = and.i32 %sy, 7:i32
+  %cz: i32 = and.i32 %sz, 7:i32
   %cy8: i32 = shl.i32 %cy, 3:i32
   %cz64: i32 = shl.i32 %cz, 6:i32
   %c1: i32 = add.i32 %cx, %cy8
   %c: i32 = add.i32 %c1, %cz64
-  %pp: ptr = call pool_ptr(%base, %s, %c)
+  %pp: ptr = call pool_ptr(%base, %slot, %c)
   %pv: f32 = load.f32 %pp
   br res(%pv)
 edge:
