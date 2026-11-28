@@ -14,6 +14,10 @@ const KCPU_WGZ: i64 = 152:i64
 const KCPU_GO: i64 = 160:i64
 const KCPU_TID: i64 = 168:i64
 const KCPU_LI: i64 = 176:i64
+const KCPU_SGS: i64 = 184:i64
+const KCPU_SGB: i64 = 192:i64
+const KCPU_SG_SLOTS: i64 = 8192:i64
+const KCPU_SG_BARS: i64 = 2048:i64
 const KCPU_REC: i64 = 256:i64
 const KCPU_STACK: i64 = 262144:i64
 const KCPU_SLOT: i64 = add.i64 $KCPU_REC, $KCPU_STACK
@@ -76,6 +80,120 @@ fn kcpu_barrier(%ctx: ptr) -> void {
 entry:
   %bp: ptr = ptradd.ptr %ctx, $KCPU_BAR
   %b: ptr = load.ptr %bp
+  call kcpu_bar(%b)
+  ret
+}
+
+fn kcpu_sg(%ctx: ptr, %op: i64, %v: i64, %lane: i64) -> i64 {
+entry:
+  %lip: ptr = ptradd.ptr %ctx, $KCPU_LI
+  %li: i64 = load.i64 %lip
+  %sg: i64 = shr.i64 %li, 5:i64
+  %ln: i64 = and.i64 %li, 31:i64
+  %code: i64 = and.i64 %op, 255:i64
+  %fl: bool = gt.i64 %op, 255:i64
+  %ex: bool = gt.i64 %code, 3:i64
+  br %ex, xchg, local
+local:
+  %el: bool = eq.i64 %ln, 0:i64
+  %elv: i64 = zext.i64 %el
+  %c0: bool = eq.i64 %code, 0:i64
+  %c1: bool = eq.i64 %code, 1:i64
+  %c2: bool = eq.i64 %code, 2:i64
+  %r2: i64 = select.i64 %c2, %sg, %elv
+  %r1: i64 = select.i64 %c1, %ln, %r2
+  %r0: i64 = select.i64 %c0, 32:i64, %r1
+  ret %r0
+xchg:
+  %slp: ptr = ptradd.ptr %ctx, $KCPU_SGS
+  %slots: ptr = load.ptr %slp
+  %bo: i64 = shl.i64 %sg, 8:i64
+  %base: ptr = ptradd.ptr %slots, %bo
+  %mo: i64 = shl.i64 %ln, 3:i64
+  %mine: ptr = ptradd.ptr %base, %mo
+  store.i64 %mine, %v
+  %bbp: ptr = ptradd.ptr %ctx, $KCPU_SGB
+  %bars: ptr = load.ptr %bbp
+  %bao: i64 = shl.i64 %sg, 6:i64
+  %bar: ptr = ptradd.ptr %bars, %bao
+  call kcpu_bar(%bar)
+  %np: ptr = ptradd.ptr %bar, 16:i64
+  %n: i64 = load.i64 %np
+  br l(0:i64, 0:bool, 1:bool, 0:i64, 0:i32, 0.0:f32, 2147483647:i32, -2147483648:i32, inf:f32, -inf:f32, 0:i32, 0.0:f32)
+l(%k: i64, %any: bool, %all: bool, %bal: i64, %isum: i32, %fsum: f32, %imin: i32, %imax: i32, %fmin: f32, %fmax: f32, %pi: i32, %pf: f32):
+  %more: bool = lt.i64 %k, %n
+  br %more, body(%k, %any, %all, %bal, %isum, %fsum, %imin, %imax, %fmin, %fmax, %pi, %pf), fin(%any, %all, %bal, %isum, %fsum, %imin, %imax, %fmin, %fmax, %pi, %pf)
+body(%bk: i64, %bany: bool, %ball: bool, %bbal: i64, %bisum: i32, %bfsum: f32, %bimin: i32, %bimax: i32, %bfmin: f32, %bfmax: f32, %bpi: i32, %bpf: f32):
+  %ko: i64 = shl.i64 %bk, 3:i64
+  %kp: ptr = ptradd.ptr %base, %ko
+  %sk: i64 = load.i64 %kp
+  %nz: bool = ne.i64 %sk, 0:i64
+  %any2: bool = or.bool %bany, %nz
+  %all2: bool = and.bool %ball, %nz
+  %bit: i64 = shl.i64 1:i64, %bk
+  %balo: i64 = or.i64 %bbal, %bit
+  %bal2: i64 = select.i64 %nz, %balo, %bbal
+  %si: i32 = trunc.i32 %sk
+  %sf: f32 = bitcast.f32 %sk
+  %isum2: i32 = add.i32 %bisum, %si
+  %fsum2: f32 = add.f32 %bfsum, %sf
+  %lt: bool = lt.i32 %si, %bimin
+  %imin2: i32 = select.i32 %lt, %si, %bimin
+  %gt: bool = gt.i32 %si, %bimax
+  %imax2: i32 = select.i32 %gt, %si, %bimax
+  %fmin2: f32 = min.f32 %bfmin, %sf
+  %fmax2: f32 = max.f32 %bfmax, %sf
+  %before: bool = lt.i64 %bk, %ln
+  %pia: i32 = add.i32 %bpi, %si
+  %pfa: f32 = add.f32 %bpf, %sf
+  %pi2: i32 = select.i32 %before, %pia, %bpi
+  %pf2: f32 = select.f32 %before, %pfa, %bpf
+  %k2: i64 = add.i64 %bk, 1:i64
+  br l(%k2, %any2, %all2, %bal2, %isum2, %fsum2, %imin2, %imax2, %fmin2, %fmax2, %pi2, %pf2)
+fin(%fany: bool, %fall: bool, %fbal: i64, %fisum: i32, %ffsum: f32, %fimin: i32, %fimax: i32, %ffmin: f32, %ffmax: f32, %fpi: i32, %fpf: f32):
+  %s0: i64 = load.i64 %base
+  %lok: bool = lt.i64 %lane, %n
+  %lsafe: i64 = select.i64 %lok, %lane, 0:i64
+  %lo: i64 = shl.i64 %lsafe, 3:i64
+  %lp: ptr = ptradd.ptr %base, %lo
+  %lv: i64 = load.i64 %lp
+  %shuf: i64 = select.i64 %lok, %lv, 0:i64
+  %vany: i64 = zext.i64 %fany
+  %vall: i64 = zext.i64 %fall
+  %vis: i64 = zext.i64 %fisum
+  %vfs: i64 = bitcast.i64 %ffsum
+  %vin: i64 = zext.i64 %fimin
+  %vfn: i64 = bitcast.i64 %ffmin
+  %vix: i64 = zext.i64 %fimax
+  %vfx: i64 = bitcast.i64 %ffmax
+  %vip: i64 = zext.i64 %fpi
+  %vfp: i64 = bitcast.i64 %fpf
+  %add: i64 = select.i64 %fl, %vfs, %vis
+  %mn: i64 = select.i64 %fl, %vfn, %vin
+  %mx: i64 = select.i64 %fl, %vfx, %vix
+  %pre: i64 = select.i64 %fl, %vfp, %vip
+  %q11: bool = eq.i64 %code, 11:i64
+  %q10: bool = eq.i64 %code, 10:i64
+  %q9: bool = eq.i64 %code, 9:i64
+  %q8: bool = eq.i64 %code, 8:i64
+  %q7: bool = eq.i64 %code, 7:i64
+  %q6: bool = eq.i64 %code, 6:i64
+  %q5: bool = eq.i64 %code, 5:i64
+  %t11: i64 = select.i64 %q11, %mx, %pre
+  %t10: i64 = select.i64 %q10, %mn, %t11
+  %t9: i64 = select.i64 %q9, %add, %t10
+  %t8: i64 = select.i64 %q8, %shuf, %t9
+  %t7: i64 = select.i64 %q7, %s0, %t8
+  %t6: i64 = select.i64 %q6, %fbal, %t7
+  %t5: i64 = select.i64 %q5, %vall, %t6
+  %q4: bool = eq.i64 %code, 4:i64
+  %t4: i64 = select.i64 %q4, %vany, %t5
+  call kcpu_bar(%bar)
+  ret %t4
+}
+
+fn kcpu_bar(%b: ptr) -> void {
+entry:
   %genp: ptr = ptradd.ptr %b, 8:i64
   %np: ptr = ptradd.ptr %b, 16:i64
   %gen: i64 = atomic_load.i64 %genp
@@ -169,6 +287,27 @@ mapped:
   %shared: ptr = alloca 128:i64
   %lds: ptr = alloca $KCPU_LDS_MAX
   store.i64 %shared, 0:i64
+  %sgs: ptr = alloca $KCPU_SG_SLOTS
+  %sgb: ptr = alloca $KCPU_SG_BARS
+  br sginit(0:i64)
+sginit(%si: i64):
+  %sio: i64 = shl.i64 %si, 5:i64
+  %sim: bool = lt.i64 %sio, %n
+  br %sim, sgone(%si, %sio), sgdone
+sgone(%sj: i64, %sjo: i64):
+  %sbo: i64 = shl.i64 %sj, 6:i64
+  %sbp: ptr = ptradd.ptr %sgb, %sbo
+  store.i64 %sbp, 0:i64
+  %sbg: ptr = ptradd.ptr %sbp, 8:i64
+  store.i64 %sbg, 0:i64
+  %sbn: ptr = ptradd.ptr %sbp, 16:i64
+  %left: i64 = sub.i64 %n, %sjo
+  %full: bool = gt.i64 %left, 32:i64
+  %cnt: i64 = select.i64 %full, 32:i64, %left
+  store.i64 %sbn, %cnt
+  %sj2: i64 = add.i64 %sj, 1:i64
+  br sginit(%sj2)
+sgdone:
   %genp: ptr = ptradd.ptr %shared, 8:i64
   store.i64 %genp, 0:i64
   %np: ptr = ptradd.ptr %shared, 16:i64
@@ -208,6 +347,10 @@ one(%j: i64):
   store.ptr %pa, %go
   %pb: ptr = ptradd.ptr %rec, $KCPU_LI
   store.i64 %pb, %j
+  %pc2: ptr = ptradd.ptr %rec, $KCPU_SGS
+  store.ptr %pc2, %sgs
+  %pd2: ptr = ptradd.ptr %rec, $KCPU_SGB
+  store.ptr %pd2, %sgb
   %tidp: ptr = ptradd.ptr %rec, $KCPU_TID
   store.i64 %tidp, 0:i64
   %j1: i64 = add.i64 %j, 1:i64

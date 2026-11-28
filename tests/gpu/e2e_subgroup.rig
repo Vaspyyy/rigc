@@ -1,0 +1,231 @@
+import "std/gpu.rig"
+import "std/kcpu.rig"
+import "std/mem.rig"
+
+fn put(%p: ptr, %k: i64, %v: i64) -> void {
+entry:
+  %o: i64 = mul.i64 %k, 8:i64
+  %q: ptr = ptradd.ptr %p, %o
+  store.i64 %q, %v
+  ret
+}
+
+kernel fn sg64(%out: ptr, %seed: i32) -> void
+  workgroup [64, 1, 1]
+{
+entry:
+  %gi: i32 = global_id.i32 0:i64
+  %g: i64 = zext.i64 %gi
+  %rec: i64 = mul.i64 %g, 160:i64
+  %p: ptr = ptradd.ptr %out, %rec
+  %m: i32 = mul.i32 %gi, 1103515245:i32
+  %m2: i32 = add.i32 %m, %seed
+  %h: i32 = shr.i32 %m2, 16:i32
+  %v: i32 = and.i32 %h, 1023:i32
+  %vs: i32 = sub.i32 %v, 500:i32
+  %f: f32 = sitofp.f32 %vs
+  %sz: i32 = sg_size
+  %ln: i32 = sg_lane
+  %id: i32 = sg_id
+  %el: bool = sg_elect
+  %r7: i32 = and.i32 %v, 7:i32
+  %c7: bool = eq.i32 %r7, 0:i32
+  %any: bool = sg_any %c7
+  %pos: bool = ge.i32 %v, 0:i32
+  %all: bool = sg_all %pos
+  %odd0: i32 = and.i32 %v, 1:i32
+  %odd: bool = ne.i32 %odd0, 0:i32
+  %bal: i64 = sg_ballot.i64 %odd
+  %bi: i32 = sg_bcast.i32 %vs
+  %bf: f32 = sg_bcast.f32 %f
+  %ol: i32 = xor.i32 %ln, 1:i32
+  %si: i32 = sg_shuffle.i32 %vs, %ol
+  %sf: f32 = sg_shuffle.f32 %f, %ol
+  %ai: i32 = sg_add.i32 %vs
+  %af: f32 = sg_add.f32 %f
+  %mi: i32 = sg_min.i32 %vs
+  %mf: f32 = sg_min.f32 %f
+  %xi: i32 = sg_max.i32 %vs
+  %xf: f32 = sg_max.f32 %f
+  %pi: i32 = sg_prefix.i32 %vs
+  %pf: f32 = sg_prefix.f32 %f
+  %w0: i64 = zext.i64 %sz
+  call put(%p, 0:i64, %w0)
+  %w1: i64 = zext.i64 %ln
+  call put(%p, 1:i64, %w1)
+  %w2: i64 = zext.i64 %id
+  call put(%p, 2:i64, %w2)
+  %w3: i64 = zext.i64 %el
+  call put(%p, 3:i64, %w3)
+  %w4: i64 = zext.i64 %any
+  call put(%p, 4:i64, %w4)
+  %w5: i64 = zext.i64 %all
+  call put(%p, 5:i64, %w5)
+  %w6: i64 = add.i64 %bal, 0:i64
+  call put(%p, 6:i64, %w6)
+  %w7: i64 = zext.i64 %bi
+  call put(%p, 7:i64, %w7)
+  %w8: i64 = bitcast.i64 %bf
+  call put(%p, 8:i64, %w8)
+  %w9: i64 = zext.i64 %si
+  call put(%p, 9:i64, %w9)
+  %w10: i64 = bitcast.i64 %sf
+  call put(%p, 10:i64, %w10)
+  %w11: i64 = zext.i64 %ai
+  call put(%p, 11:i64, %w11)
+  %w12: i64 = bitcast.i64 %af
+  call put(%p, 12:i64, %w12)
+  %w13: i64 = zext.i64 %mi
+  call put(%p, 13:i64, %w13)
+  %w14: i64 = bitcast.i64 %mf
+  call put(%p, 14:i64, %w14)
+  %w15: i64 = zext.i64 %xi
+  call put(%p, 15:i64, %w15)
+  %w16: i64 = bitcast.i64 %xf
+  call put(%p, 16:i64, %w16)
+  %w17: i64 = zext.i64 %pi
+  call put(%p, 17:i64, %w17)
+  %w18: i64 = bitcast.i64 %pf
+  call put(%p, 18:i64, %w18)
+  ret
+}
+
+kernel fn sg48(%out: ptr, %seed: i32) -> void
+  workgroup [48, 1, 1]
+{
+entry:
+  %gi: i32 = global_id.i32 0:i64
+  %g: i64 = zext.i64 %gi
+  %rec: i64 = mul.i64 %g, 160:i64
+  %p: ptr = ptradd.ptr %out, %rec
+  %m: i32 = mul.i32 %gi, 1103515245:i32
+  %m2: i32 = add.i32 %m, %seed
+  %h: i32 = shr.i32 %m2, 16:i32
+  %v: i32 = and.i32 %h, 1023:i32
+  %vs: i32 = sub.i32 %v, 500:i32
+  %f: f32 = sitofp.f32 %vs
+  %sz: i32 = sg_size
+  %ln: i32 = sg_lane
+  %id: i32 = sg_id
+  %el: bool = sg_elect
+  %r7: i32 = and.i32 %v, 7:i32
+  %c7: bool = eq.i32 %r7, 0:i32
+  %any: bool = sg_any %c7
+  %pos: bool = ge.i32 %v, 0:i32
+  %all: bool = sg_all %pos
+  %odd0: i32 = and.i32 %v, 1:i32
+  %odd: bool = ne.i32 %odd0, 0:i32
+  %bal: i64 = sg_ballot.i64 %odd
+  %bi: i32 = sg_bcast.i32 %vs
+  %bf: f32 = sg_bcast.f32 %f
+  %ol: i32 = xor.i32 %ln, 1:i32
+  %si: i32 = sg_shuffle.i32 %vs, %ol
+  %sf: f32 = sg_shuffle.f32 %f, %ol
+  %ai: i32 = sg_add.i32 %vs
+  %af: f32 = sg_add.f32 %f
+  %mi: i32 = sg_min.i32 %vs
+  %mf: f32 = sg_min.f32 %f
+  %xi: i32 = sg_max.i32 %vs
+  %xf: f32 = sg_max.f32 %f
+  %pi: i32 = sg_prefix.i32 %vs
+  %pf: f32 = sg_prefix.f32 %f
+  %w0: i64 = zext.i64 %sz
+  call put(%p, 0:i64, %w0)
+  %w1: i64 = zext.i64 %ln
+  call put(%p, 1:i64, %w1)
+  %w2: i64 = zext.i64 %id
+  call put(%p, 2:i64, %w2)
+  %w3: i64 = zext.i64 %el
+  call put(%p, 3:i64, %w3)
+  %w4: i64 = zext.i64 %any
+  call put(%p, 4:i64, %w4)
+  %w5: i64 = zext.i64 %all
+  call put(%p, 5:i64, %w5)
+  %w6: i64 = add.i64 %bal, 0:i64
+  call put(%p, 6:i64, %w6)
+  %w7: i64 = zext.i64 %bi
+  call put(%p, 7:i64, %w7)
+  %w8: i64 = bitcast.i64 %bf
+  call put(%p, 8:i64, %w8)
+  %w9: i64 = zext.i64 %si
+  call put(%p, 9:i64, %w9)
+  %w10: i64 = bitcast.i64 %sf
+  call put(%p, 10:i64, %w10)
+  %w11: i64 = zext.i64 %ai
+  call put(%p, 11:i64, %w11)
+  %w12: i64 = bitcast.i64 %af
+  call put(%p, 12:i64, %w12)
+  %w13: i64 = zext.i64 %mi
+  call put(%p, 13:i64, %w13)
+  %w14: i64 = bitcast.i64 %mf
+  call put(%p, 14:i64, %w14)
+  %w15: i64 = zext.i64 %xi
+  call put(%p, 15:i64, %w15)
+  %w16: i64 = bitcast.i64 %xf
+  call put(%p, 16:i64, %w16)
+  %w17: i64 = zext.i64 %pi
+  call put(%p, 17:i64, %w17)
+  %w18: i64 = bitcast.i64 %pf
+  call put(%p, 18:i64, %w18)
+  ret
+}
+
+fn run(%g: ptr, %name: ptr, %heap: ptr, %dh: ptr, %pc: ptr, %groups: i64) -> i64 {
+entry:
+  store.ptr %pc, %dh
+  %p1: ptr = ptradd.ptr %pc, 8:i64
+  store.i32 %p1, 12345:i32
+  %st: i64 = call gpu_dispatch(%g, %name, %groups, 1:i64, 1:i64)
+  ret %st
+}
+
+fn main() -> i64 {
+entry:
+  %helper: ptr = str "build/rigvk\0"
+  %g: ptr = call gpu_open(%helper, 1048576:i64, 0:i64)
+  %null: bool = eq.ptr %g, 0:ptr
+  br %null, e10, opened
+opened:
+  %sgs: i64 = call gpu_subgroup_size(%g)
+  %is32: bool = eq.i64 %sgs, 32:i64
+  br %is32, go, skip
+skip:
+  call gpu_close(%g)
+  ret 0:i64
+go:
+  %mod: ptr = spirv_module
+  %lr: i64 = call gpu_load(%g, %mod)
+  %heap: ptr = call gpu_heap(%g)
+  %pc: ptr = call gpu_pc(%g)
+  %dh: ptr = call gpu_addr(%g, %heap)
+  %cpu: ptr = alloca 65536:i64
+  %cpc: ptr = alloca 128:i64
+  store.ptr %cpc, %cpu
+  %cs: ptr = ptradd.ptr %cpc, 8:i64
+  store.i32 %cs, 12345:i32
+  %n64: ptr = str "sg64\0"
+  %s1: i64 = call run(%g, %n64, %heap, %dh, %pc, 3:i64)
+  %r1: i64 = cpu_dispatch sg64, %cpc, 3:i64, 1:i64, 1:i64
+  %e1: bool = call mem_eq(%heap, %cpu, 30720:i64)
+  %ok1a: bool = eq.i64 %s1, 0:i64
+  %ok1: bool = and.bool %ok1a, %e1
+  br %ok1, t48, e11
+t48:
+  %n48: ptr = str "sg48\0"
+  %s2: i64 = call run(%g, %n48, %heap, %dh, %pc, 4:i64)
+  %r2: i64 = cpu_dispatch sg48, %cpc, 4:i64, 1:i64, 1:i64
+  %e2: bool = call mem_eq(%heap, %cpu, 30720:i64)
+  %ok2a: bool = eq.i64 %s2, 0:i64
+  %ok2: bool = and.bool %ok2a, %e2
+  call gpu_close(%g)
+  br %ok2, done, e12
+done:
+  ret 0:i64
+e10:
+  ret 10:i64
+e11:
+  call gpu_close(%g)
+  ret 11:i64
+e12:
+  ret 12:i64
+}

@@ -1,0 +1,219 @@
+import "std/kcpu.rig"
+
+kernel fn sgk(%out: ptr) -> void
+  workgroup [48, 1, 1]
+{
+entry:
+  %li: i32 = local_id.i32 0:i64
+  %wg: i32 = group_id.i32 0:i64
+  %g: i32 = global_id.i32 0:i64
+  %m: i32 = mul.i32 %li, 7:i32
+  %v0: i32 = urem.i32 %m, 13:i32
+  %v1: i32 = add.i32 %v0, %wg
+  %v: i32 = sub.i32 %v1, 6:i32
+  %f: f32 = sitofp.f32 %v
+  %odd0: i32 = and.i32 %v, 1:i32
+  %odd: bool = ne.i32 %odd0, 0:i32
+  %ln: i32 = sg_lane
+  %ol: i32 = xor.i32 %ln, 3:i32
+  %a: i32 = sg_add.i32 %v
+  %p: i32 = sg_prefix.i32 %v
+  %mn: i32 = sg_min.i32 %v
+  %mx: i32 = sg_max.i32 %v
+  %sh: i32 = sg_shuffle.i32 %v, %ol
+  %bc: i32 = sg_bcast.i32 %v
+  %bl: i64 = sg_ballot.i64 %odd
+  %fa: f32 = sg_add.f32 %f
+  %fp: f32 = sg_prefix.f32 %f
+  %el: bool = sg_elect
+  %an: bool = sg_any %odd
+  %al: bool = sg_all %odd
+  %id: i32 = sg_id
+  %sz: i32 = sg_size
+  %g64: i64 = zext.i64 %g
+  %ro: i64 = mul.i64 %g64, 128:i64
+  %r: ptr = ptradd.ptr %out, %ro
+  store.i32 %r, %a
+  %r1: ptr = ptradd.ptr %r, 4:i64
+  store.i32 %r1, %p
+  %r2: ptr = ptradd.ptr %r, 8:i64
+  store.i32 %r2, %mn
+  %r3: ptr = ptradd.ptr %r, 12:i64
+  store.i32 %r3, %mx
+  %r4: ptr = ptradd.ptr %r, 16:i64
+  store.i32 %r4, %sh
+  %r5: ptr = ptradd.ptr %r, 20:i64
+  store.i32 %r5, %bc
+  %r6: ptr = ptradd.ptr %r, 24:i64
+  store.i64 %r6, %bl
+  %r7: ptr = ptradd.ptr %r, 32:i64
+  store.f32 %r7, %fa
+  %r8: ptr = ptradd.ptr %r, 36:i64
+  store.f32 %r8, %fp
+  %e: i32 = select.i32 %el, 1:i32, 0:i32
+  %ay: i32 = select.i32 %an, 1:i32, 0:i32
+  %aa: i32 = select.i32 %al, 1:i32, 0:i32
+  %r9: ptr = ptradd.ptr %r, 40:i64
+  store.i32 %r9, %e
+  %ra: ptr = ptradd.ptr %r, 44:i64
+  store.i32 %ra, %ay
+  %rb: ptr = ptradd.ptr %r, 48:i64
+  store.i32 %rb, %aa
+  %rc: ptr = ptradd.ptr %r, 52:i64
+  store.i32 %rc, %id
+  %rd: ptr = ptradd.ptr %r, 56:i64
+  store.i32 %rd, %sz
+  %re: ptr = ptradd.ptr %r, 60:i64
+  store.i32 %re, %ln
+  ret
+}
+
+fn val(%g: i64) -> i64 {
+entry:
+  %wg: i64 = div.i64 %g, 48:i64
+  %li: i64 = rem.i64 %g, 48:i64
+  %m: i64 = mul.i64 %li, 7:i64
+  %v0: i64 = rem.i64 %m, 13:i64
+  %v1: i64 = add.i64 %v0, %wg
+  %v: i64 = sub.i64 %v1, 6:i64
+  ret %v
+}
+
+fn ld32s(%p: ptr) -> i64 {
+entry:
+  %u: i64 = load32.i64 %p
+  %s: i64 = shl.i64 %u, 32:i64
+  %r: i64 = sar.i64 %s, 32:i64
+  ret %r
+}
+
+fn check(%out: ptr, %g: i64) -> bool {
+entry:
+  %wg: i64 = div.i64 %g, 48:i64
+  %li: i64 = rem.i64 %g, 48:i64
+  %sg: i64 = div.i64 %li, 32:i64
+  %ln: i64 = rem.i64 %li, 32:i64
+  %b0: i64 = mul.i64 %wg, 48:i64
+  %sg32: i64 = mul.i64 %sg, 32:i64
+  %first: i64 = add.i64 %b0, %sg32
+  %left: i64 = sub.i64 48:i64, %sg32
+  %big: bool = gt.i64 %left, 32:i64
+  %n: i64 = select.i64 %big, 32:i64, %left
+  br l(0:i64, 0:i64, 0:i64, 1000:i64, -1000:i64, 0:i64, 0:i64, 0:i64)
+l(%k: i64, %sum: i64, %pre: i64, %mn: i64, %mx: i64, %bal: i64, %any: i64, %cnt: i64):
+  %more: bool = lt.i64 %k, %n
+  br %more, b(%k, %sum, %pre, %mn, %mx, %bal, %any, %cnt), fin(%sum, %pre, %mn, %mx, %bal, %any, %cnt)
+b(%bk: i64, %bsum: i64, %bpre: i64, %bmn: i64, %bmx: i64, %bbal: i64, %bany: i64, %bcnt: i64):
+  %gk: i64 = add.i64 %first, %bk
+  %v: i64 = call val(%gk)
+  %sum2: i64 = add.i64 %bsum, %v
+  %bef: bool = lt.i64 %bk, %ln
+  %pv: i64 = select.i64 %bef, %v, 0:i64
+  %pre2: i64 = add.i64 %bpre, %pv
+  %lt: bool = lt.i64 %v, %bmn
+  %mn2: i64 = select.i64 %lt, %v, %bmn
+  %gt: bool = gt.i64 %v, %bmx
+  %mx2: i64 = select.i64 %gt, %v, %bmx
+  %o: i64 = and.i64 %v, 1:i64
+  %isodd: bool = ne.i64 %o, 0:i64
+  %bit: i64 = shl.i64 1:i64, %bk
+  %bo: i64 = or.i64 %bbal, %bit
+  %bal2: i64 = select.i64 %isodd, %bo, %bbal
+  %any2: i64 = or.i64 %bany, %o
+  %cnt2: i64 = add.i64 %bcnt, %o
+  %k2: i64 = add.i64 %bk, 1:i64
+  br l(%k2, %sum2, %pre2, %mn2, %mx2, %bal2, %any2, %cnt2)
+fin(%fsum: i64, %fpre: i64, %fmn: i64, %fmx: i64, %fbal: i64, %fany: i64, %fcnt: i64):
+  %ro: i64 = mul.i64 %g, 128:i64
+  %r: ptr = ptradd.ptr %out, %ro
+  %ga: i64 = call ld32s(%r)
+  %r1: ptr = ptradd.ptr %r, 4:i64
+  %gp: i64 = call ld32s(%r1)
+  %r2: ptr = ptradd.ptr %r, 8:i64
+  %gmn: i64 = call ld32s(%r2)
+  %r3: ptr = ptradd.ptr %r, 12:i64
+  %gmx: i64 = call ld32s(%r3)
+  %r4: ptr = ptradd.ptr %r, 16:i64
+  %gsh: i64 = call ld32s(%r4)
+  %r5: ptr = ptradd.ptr %r, 20:i64
+  %gbc: i64 = call ld32s(%r5)
+  %r6: ptr = ptradd.ptr %r, 24:i64
+  %gbl: i64 = load.i64 %r6
+  %r7: ptr = ptradd.ptr %r, 32:i64
+  %gfa: f32 = load.f32 %r7
+  %r8: ptr = ptradd.ptr %r, 36:i64
+  %gfp: f32 = load.f32 %r8
+  %r9: ptr = ptradd.ptr %r, 40:i64
+  %ge: i64 = load32.i64 %r9
+  %ra: ptr = ptradd.ptr %r, 44:i64
+  %gay: i64 = load32.i64 %ra
+  %rb: ptr = ptradd.ptr %r, 48:i64
+  %gaa: i64 = load32.i64 %rb
+  %rc: ptr = ptradd.ptr %r, 52:i64
+  %gid: i64 = load32.i64 %rc
+  %rd: ptr = ptradd.ptr %r, 56:i64
+  %gsz: i64 = load32.i64 %rd
+  %re: ptr = ptradd.ptr %r, 60:i64
+  %lnv: i64 = load32.i64 %re
+  %ol: i64 = xor.i64 %ln, 3:i64
+  %gs: i64 = add.i64 %first, %ol
+  %wsh: i64 = call val(%gs)
+  %wbc: i64 = call val(%first)
+  %fs: f32 = sitofp.f32 %fsum
+  %fpv: f32 = sitofp.f32 %fpre
+  %wel: bool = eq.i64 %ln, 0:i64
+  %wele: i64 = zext.i64 %wel
+  %wall: bool = eq.i64 %fcnt, %n
+  %walle: i64 = zext.i64 %wall
+  %c1: bool = eq.i64 %ga, %fsum
+  %c2: bool = eq.i64 %gp, %fpre
+  %c3: bool = eq.i64 %gmn, %fmn
+  %c4: bool = eq.i64 %gmx, %fmx
+  %c5: bool = eq.i64 %gsh, %wsh
+  %c6: bool = eq.i64 %gbc, %wbc
+  %c7: bool = eq.i64 %gbl, %fbal
+  %c8: bool = eq.f32 %gfa, %fs
+  %c9: bool = eq.f32 %gfp, %fpv
+  %c10: bool = eq.i64 %ge, %wele
+  %c11: bool = eq.i64 %gay, %fany
+  %c12: bool = eq.i64 %gaa, %walle
+  %c13: bool = eq.i64 %gid, %sg
+  %c14: bool = eq.i64 %gsz, 32:i64
+  %c15: bool = eq.i64 %lnv, %ln
+  %d1: bool = and.bool %c1, %c2
+  %d2: bool = and.bool %c3, %c4
+  %d3: bool = and.bool %c5, %c6
+  %d4: bool = and.bool %c7, %c8
+  %d5: bool = and.bool %c9, %c10
+  %d6: bool = and.bool %c11, %c12
+  %d7: bool = and.bool %c13, %c14
+  %e1: bool = and.bool %d1, %d2
+  %e2: bool = and.bool %d3, %d4
+  %e3: bool = and.bool %d5, %d6
+  %e4: bool = and.bool %d7, %c15
+  %f1: bool = and.bool %e1, %e2
+  %f2: bool = and.bool %e3, %e4
+  %ok: bool = and.bool %f1, %f2
+  ret %ok
+}
+
+fn main() -> i64 {
+entry:
+  %out: ptr = alloca 24576:i64
+  %pc: ptr = alloca 128:i64
+  store.ptr %pc, %out
+  %r: i64 = cpu_dispatch sgk, %pc, 4:i64, 1:i64, 1:i64
+  br l(0:i64, 0:i64)
+l(%g: i64, %bad: i64):
+  %more: bool = lt.i64 %g, 192:i64
+  br %more, c(%g, %bad), d(%bad)
+c(%cg: i64, %cbad: i64):
+  %ok: bool = call check(%out, %cg)
+  %one: i64 = select.i64 %ok, 0:i64, 1:i64
+  %bad2: i64 = add.i64 %cbad, %one
+  %g2: i64 = add.i64 %cg, 1:i64
+  br l(%g2, %bad2)
+d(%nb: i64):
+  %rr: i64 = add.i64 %nb, %r
+  ret %rr
+}

@@ -1,0 +1,487 @@
+import "std/gpu.rig"
+import "std/kcpu.rig"
+import "std/mem.rig"
+
+const NB: i64 = 4:i64
+const NBRICK: i64 = 64:i64
+const N: i64 = 32:i64
+const NCELL: i64 = 32768:i64
+const OFF_A: i64 = 0:i64
+const OFF_B: i64 = 131072:i64
+const OFF_HOT: i64 = 262144:i64
+const OFF_ACT: i64 = 262400:i64
+const OFF_LIST: i64 = 262656:i64
+const OFF_COUNT: i64 = 262912:i64
+const OFF_ARGS: i64 = 262976:i64
+const AREA: i64 = 263168:i64
+const ZERO_FROM: i64 = 262144:i64
+const ZERO_BYTES: i64 = 1024:i64
+
+fn cell_off(%x: i32, %y: i32, %z: i32) -> i64 {
+entry:
+  %zy: i32 = mul.i32 %z, 32:i32
+  %zyy: i32 = add.i32 %zy, %y
+  %r: i32 = mul.i32 %zyy, 32:i32
+  %i: i32 = add.i32 %r, %x
+  %i64: i64 = zext.i64 %i
+  %o: i64 = mul.i64 %i64, 4:i64
+  ret %o
+}
+
+fn ld(%base: ptr, %x: i32, %y: i32, %z: i32) -> f32 {
+entry:
+  %x0: bool = lt.i32 %x, 0:i32
+  %x1: bool = gt.i32 %x, 31:i32
+  %y0: bool = lt.i32 %y, 0:i32
+  %y1: bool = gt.i32 %y, 31:i32
+  %z0: bool = lt.i32 %z, 0:i32
+  %z1: bool = gt.i32 %z, 31:i32
+  %xa: i32 = select.i32 %x0, 0:i32, %x
+  %xc: i32 = select.i32 %x1, 31:i32, %xa
+  %ya: i32 = select.i32 %y0, 0:i32, %y
+  %yc: i32 = select.i32 %y1, 31:i32, %ya
+  %za: i32 = select.i32 %z0, 0:i32, %z
+  %zc: i32 = select.i32 %z1, 31:i32, %za
+  %o: i64 = call cell_off(%xc, %yc, %zc)
+  %p: ptr = ptradd.ptr %base, %o
+  %v: f32 = load.f32 %p
+  ret %v
+}
+
+fn blob(%x: i32, %y: i32, %z: i32, %cx: f32, %cy: f32, %cz: f32, %r: f32) -> f32 {
+entry:
+  %fx: f32 = sitofp.f32 %x
+  %fy: f32 = sitofp.f32 %y
+  %fz: f32 = sitofp.f32 %z
+  %dx: f32 = sub.f32 %fx, %cx
+  %dy: f32 = sub.f32 %fy, %cy
+  %dz: f32 = sub.f32 %fz, %cz
+  %dx2: f32 = mul.f32 %dx, %dx
+  %dy2: f32 = mul.f32 %dy, %dy
+  %dz2: f32 = mul.f32 %dz, %dz
+  %s1: f32 = add.f32 %dx2, %dy2
+  %d2: f32 = add.f32 %s1, %dz2
+  %r2: f32 = mul.f32 %r, %r
+  %q: f32 = sub.f32 %r2, %d2
+  %pos: f32 = max.f32 %q, 0.0:f32
+  %v: f32 = mul.f32 %pos, 0.0625:f32
+  ret %v
+}
+
+kernel fn seed(%base: ptr) -> void
+  workgroup [8, 8, 1]
+{
+entry:
+  %x: i32 = global_id.i32 0:i64
+  %y: i32 = global_id.i32 1:i64
+  %z: i32 = global_id.i32 2:i64
+  %a: f32 = call blob(%x, %y, %z, 5.0:f32, 6.0:f32, 4.0:f32, 3.0:f32)
+  %b: f32 = call blob(%x, %y, %z, 25.0:f32, 20.0:f32, 27.0:f32, 4.0:f32)
+  %v: f32 = add.f32 %a, %b
+  %o: i64 = call cell_off(%x, %y, %z)
+  %p: ptr = ptradd.ptr %base, %o
+  store.f32 %p, %v
+  ret
+}
+
+kernel fn mark(%base: ptr) -> void
+  workgroup [8, 8, 1]
+{
+entry:
+  %lx: i32 = local_id.i32 0:i64
+  %ly: i32 = local_id.i32 1:i64
+  %bx: i32 = group_id.i32 0:i64
+  %by: i32 = group_id.i32 1:i64
+  %bz: i32 = group_id.i32 2:i64
+  %x0: i32 = mul.i32 %bx, 8:i32
+  %y0: i32 = mul.i32 %by, 8:i32
+  %z0: i32 = mul.i32 %bz, 8:i32
+  %x: i32 = add.i32 %x0, %lx
+  %y: i32 = add.i32 %y0, %ly
+  br col(0:i32, 0.0:f32)
+col(%k: i32, %mx: f32):
+  %z: i32 = add.i32 %z0, %k
+  %v: f32 = call ld(%base, %x, %y, %z)
+  %mx2: f32 = max.f32 %mx, %v
+  %k2: i32 = add.i32 %k, 1:i32
+  %more: bool = lt.i32 %k2, 8:i32
+  br %more, col(%k2, %mx2), test(%mx2)
+test(%m: f32):
+  %hot: bool = gt.f32 %m, 0.05:f32
+  %anyhot: bool = sg_any %hot
+  %first: bool = sg_elect
+  %flag: bool = and.bool %anyhot, %first
+  br %flag, set, done
+set:
+  %bzy: i32 = mul.i32 %bz, 4:i32
+  %bzy2: i32 = add.i32 %bzy, %by
+  %bzyx: i32 = mul.i32 %bzy2, 4:i32
+  %bi: i32 = add.i32 %bzyx, %bx
+  %bi64: i64 = zext.i64 %bi
+  %ho: i64 = mul.i64 %bi64, 4:i64
+  %hb: ptr = ptradd.ptr %base, $OFF_HOT
+  %hp: ptr = ptradd.ptr %hb, %ho
+  %old: i32 = atomic_max.i32 %hp, 1:i32
+  br done
+done:
+  ret
+}
+
+fn hot_at(%base: ptr, %x: i32, %y: i32, %z: i32) -> i32 {
+entry:
+  %x0: bool = lt.i32 %x, 0:i32
+  %x1: bool = gt.i32 %x, 3:i32
+  %y0: bool = lt.i32 %y, 0:i32
+  %y1: bool = gt.i32 %y, 3:i32
+  %z0: bool = lt.i32 %z, 0:i32
+  %z1: bool = gt.i32 %z, 3:i32
+  %o1: bool = or.bool %x0, %x1
+  %o2: bool = or.bool %y0, %y1
+  %o3: bool = or.bool %z0, %z1
+  %o12: bool = or.bool %o1, %o2
+  %out: bool = or.bool %o12, %o3
+  %xs: i32 = select.i32 %out, 0:i32, %x
+  %ys: i32 = select.i32 %out, 0:i32, %y
+  %zs: i32 = select.i32 %out, 0:i32, %z
+  %zy: i32 = mul.i32 %zs, 4:i32
+  %zyy: i32 = add.i32 %zy, %ys
+  %zyx: i32 = mul.i32 %zyy, 4:i32
+  %i: i32 = add.i32 %zyx, %xs
+  %i64: i64 = zext.i64 %i
+  %o: i64 = mul.i64 %i64, 4:i64
+  %hb: ptr = ptradd.ptr %base, $OFF_HOT
+  %p: ptr = ptradd.ptr %hb, %o
+  %h: i32 = load.i32 %p
+  %r: i32 = select.i32 %out, 0:i32, %h
+  ret %r
+}
+
+kernel fn halo(%base: ptr) -> void
+  workgroup [64, 1, 1]
+{
+entry:
+  %b: i32 = global_id.i32 0:i64
+  %bx: i32 = and.i32 %b, 3:i32
+  %b4: i32 = shr.i32 %b, 2:i32
+  %by: i32 = and.i32 %b4, 3:i32
+  %bz: i32 = shr.i32 %b, 4:i32
+  br l(0:i32, 0:i32)
+l(%k: i32, %acc: i32):
+  %more: bool = lt.i32 %k, 27:i32
+  br %more, c(%k, %acc), fin(%acc)
+c(%ck: i32, %cacc: i32):
+  %dx0: i32 = urem.i32 %ck, 3:i32
+  %k3: i32 = udiv.i32 %ck, 3:i32
+  %dy0: i32 = urem.i32 %k3, 3:i32
+  %dz0: i32 = udiv.i32 %k3, 3:i32
+  %nx0: i32 = add.i32 %bx, %dx0
+  %ny0: i32 = add.i32 %by, %dy0
+  %nz0: i32 = add.i32 %bz, %dz0
+  %nx: i32 = sub.i32 %nx0, 1:i32
+  %ny: i32 = sub.i32 %ny0, 1:i32
+  %nz: i32 = sub.i32 %nz0, 1:i32
+  %h: i32 = call hot_at(%base, %nx, %ny, %nz)
+  %acc2: i32 = or.i32 %cacc, %h
+  %k2: i32 = add.i32 %ck, 1:i32
+  br l(%k2, %acc2)
+fin(%a: i32):
+  %b64: i64 = zext.i64 %b
+  %o: i64 = mul.i64 %b64, 4:i64
+  %ab: ptr = ptradd.ptr %base, $OFF_ACT
+  %p: ptr = ptradd.ptr %ab, %o
+  store.i32 %p, %a
+  ret
+}
+
+kernel fn compact(%base: ptr) -> void
+  workgroup [64, 1, 1]
+{
+entry:
+  %b: i32 = global_id.i32 0:i64
+  %b64: i64 = zext.i64 %b
+  %foff: i64 = mul.i64 %b64, 4:i64
+  %ab: ptr = ptradd.ptr %base, $OFF_ACT
+  %fp: ptr = ptradd.ptr %ab, %foff
+  %f: i32 = load.i32 %fp
+  %before: i32 = sg_prefix.i32 %f
+  %total: i32 = sg_add.i32 %f
+  %first: bool = sg_elect
+  br %first, reserve, joined(0:i32)
+reserve:
+  %cp: ptr = ptradd.ptr %base, $OFF_COUNT
+  %start: i32 = atomic_add.i32 %cp, %total
+  br joined(%start)
+joined(%mine: i32):
+  %start_all: i32 = sg_bcast.i32 %mine
+  %keep: bool = ne.i32 %f, 0:i32
+  br %keep, write, done
+write:
+  %slot: i32 = add.i32 %start_all, %before
+  %s64: i64 = zext.i64 %slot
+  %soff: i64 = mul.i64 %s64, 4:i64
+  %list: ptr = ptradd.ptr %base, $OFF_LIST
+  %lp: ptr = ptradd.ptr %list, %soff
+  store.i32 %lp, %b
+  br done
+done:
+  ret
+}
+
+kernel fn args(%base: ptr) -> void
+  workgroup [1, 1, 1]
+{
+entry:
+  %cp: ptr = ptradd.ptr %base, $OFF_COUNT
+  %n: i32 = load.i32 %cp
+  %ap: ptr = ptradd.ptr %base, $OFF_ARGS
+  store.i32 %ap, %n
+  %ay: ptr = ptradd.ptr %ap, 4:i64
+  store.i32 %ay, 1:i32
+  %az: ptr = ptradd.ptr %ap, 8:i64
+  store.i32 %az, 1:i32
+  ret
+}
+
+fn brick_xyz(%base: ptr, %k: i32) -> i32 {
+entry:
+  %k64: i64 = zext.i64 %k
+  %ko: i64 = mul.i64 %k64, 4:i64
+  %list: ptr = ptradd.ptr %base, $OFF_LIST
+  %lp: ptr = ptradd.ptr %list, %ko
+  %b: i32 = load.i32 %lp
+  ret %b
+}
+
+kernel fn diffuse(%base: ptr) -> void
+  workgroup [8, 8, 1]
+{
+entry:
+  %k: i32 = group_id.i32 0:i64
+  %b: i32 = call brick_xyz(%base, %k)
+  %bx: i32 = and.i32 %b, 3:i32
+  %b4: i32 = shr.i32 %b, 2:i32
+  %by: i32 = and.i32 %b4, 3:i32
+  %bz: i32 = shr.i32 %b, 4:i32
+  %lx: i32 = local_id.i32 0:i64
+  %ly: i32 = local_id.i32 1:i64
+  %x8: i32 = mul.i32 %bx, 8:i32
+  %y8: i32 = mul.i32 %by, 8:i32
+  %z0: i32 = mul.i32 %bz, 8:i32
+  %x: i32 = add.i32 %x8, %lx
+  %y: i32 = add.i32 %y8, %ly
+  %src: ptr = ptradd.ptr %base, $OFF_A
+  %dst: ptr = ptradd.ptr %base, $OFF_B
+  br col(0:i32)
+col(%kk: i32):
+  %z: i32 = add.i32 %z0, %kk
+  %c: f32 = call ld(%src, %x, %y, %z)
+  %xm: i32 = sub.i32 %x, 1:i32
+  %xp: i32 = add.i32 %x, 1:i32
+  %ym: i32 = sub.i32 %y, 1:i32
+  %yp: i32 = add.i32 %y, 1:i32
+  %zm: i32 = sub.i32 %z, 1:i32
+  %zp: i32 = add.i32 %z, 1:i32
+  %n1: f32 = call ld(%src, %xm, %y, %z)
+  %n2: f32 = call ld(%src, %xp, %y, %z)
+  %n3: f32 = call ld(%src, %x, %ym, %z)
+  %n4: f32 = call ld(%src, %x, %yp, %z)
+  %n5: f32 = call ld(%src, %x, %y, %zm)
+  %n6: f32 = call ld(%src, %x, %y, %zp)
+  %s12: f32 = add.f32 %n1, %n2
+  %s34: f32 = add.f32 %n3, %n4
+  %s56: f32 = add.f32 %n5, %n6
+  %s1234: f32 = add.f32 %s12, %s34
+  %s: f32 = add.f32 %s1234, %s56
+  %avg: f32 = mul.f32 %s, 0.16666667:f32
+  %half: f32 = mul.f32 %c, 0.5:f32
+  %v: f32 = fma.f32 %avg, 0.5:f32, %half
+  %o: i64 = call cell_off(%x, %y, %z)
+  %p: ptr = ptradd.ptr %dst, %o
+  store.f32 %p, %v
+  %kk2: i32 = add.i32 %kk, 1:i32
+  %more: bool = lt.i32 %kk2, 8:i32
+  br %more, col(%kk2), done
+done:
+  ret
+}
+
+kernel fn settle(%base: ptr) -> void
+  workgroup [8, 8, 1]
+{
+entry:
+  %k: i32 = group_id.i32 0:i64
+  %b: i32 = call brick_xyz(%base, %k)
+  %bx: i32 = and.i32 %b, 3:i32
+  %b4: i32 = shr.i32 %b, 2:i32
+  %by: i32 = and.i32 %b4, 3:i32
+  %bz: i32 = shr.i32 %b, 4:i32
+  %lx: i32 = local_id.i32 0:i64
+  %ly: i32 = local_id.i32 1:i64
+  %x8: i32 = mul.i32 %bx, 8:i32
+  %y8: i32 = mul.i32 %by, 8:i32
+  %z0: i32 = mul.i32 %bz, 8:i32
+  %x: i32 = add.i32 %x8, %lx
+  %y: i32 = add.i32 %y8, %ly
+  %src: ptr = ptradd.ptr %base, $OFF_B
+  %dst: ptr = ptradd.ptr %base, $OFF_A
+  br col(0:i32)
+col(%kk: i32):
+  %z: i32 = add.i32 %z0, %kk
+  %o: i64 = call cell_off(%x, %y, %z)
+  %sp: ptr = ptradd.ptr %src, %o
+  %v: f32 = load.f32 %sp
+  %w: f32 = mul.f32 %v, 0.98:f32
+  %dp: ptr = ptradd.ptr %dst, %o
+  store.f32 %dp, %w
+  %kk2: i32 = add.i32 %kk, 1:i32
+  %more: bool = lt.i32 %kk2, 8:i32
+  br %more, col(%kk2), done
+done:
+  ret
+}
+
+fn gpu_run(%g: ptr, %heap: ptr) -> i64 {
+entry:
+  %dh: ptr = call gpu_addr(%g, %heap)
+  %pc: ptr = call gpu_pc(%g)
+  store.ptr %pc, %dh
+  call gpu_begin(%g)
+  %zp: ptr = ptradd.ptr %dh, $ZERO_FROM
+  %f0: i64 = call gpu_add_fill(%g, %zp, 0:i64, $ZERO_BYTES)
+  %ns: ptr = str "seed\0"
+  %d0: i64 = call gpu_add_dispatch(%g, %ns, 4:i64, 4:i64, 32:i64)
+  %nm: ptr = str "mark\0"
+  %d1: i64 = call gpu_add_dispatch(%g, %nm, 4:i64, 4:i64, 4:i64)
+  %nh: ptr = str "halo\0"
+  %d2: i64 = call gpu_add_dispatch(%g, %nh, 1:i64, 1:i64, 1:i64)
+  %nc: ptr = str "compact\0"
+  %d3: i64 = call gpu_add_dispatch(%g, %nc, 1:i64, 1:i64, 1:i64)
+  %na: ptr = str "args\0"
+  %d4: i64 = call gpu_add_dispatch(%g, %na, 1:i64, 1:i64, 1:i64)
+  %e0: i64 = or.i64 %f0, %d0
+  %e1: i64 = or.i64 %d1, %d2
+  %e2: i64 = or.i64 %d3, %d4
+  %e01: i64 = or.i64 %e0, %e1
+  %e: i64 = or.i64 %e01, %e2
+  %ag: ptr = ptradd.ptr %dh, $OFF_ARGS
+  %nd: ptr = str "diffuse\0"
+  %nt: ptr = str "settle\0"
+  %i0: i64 = call gpu_add_dispatch_indirect(%g, %nd, %ag)
+  %i0b: i64 = call gpu_add_dispatch_indirect_reuse(%g, %nt, %ag)
+  %e3: i64 = or.i64 %e, %i0
+  %e4: i64 = or.i64 %e3, %i0b
+  br sub(1:i64, %e4)
+sub(%s: i64, %acc: i64):
+  %i1: i64 = call gpu_add_dispatch_indirect_reuse(%g, %nd, %ag)
+  %i2: i64 = call gpu_add_dispatch_indirect_reuse(%g, %nt, %ag)
+  %a1: i64 = or.i64 %acc, %i1
+  %a2: i64 = or.i64 %a1, %i2
+  %s2: i64 = add.i64 %s, 1:i64
+  %more: bool = lt.i64 %s2, 3:i64
+  br %more, sub(%s2, %a2), go(%a2)
+go(%all: i64):
+  %bad: bool = ne.i64 %all, 0:i64
+  br %bad, fail, submit
+fail:
+  ret -100:i64
+submit:
+  %st: i64 = call gpu_submit(%g)
+  ret %st
+}
+
+fn cpu_run(%cpu: ptr) -> void {
+entry:
+  %z: ptr = ptradd.ptr %cpu, $ZERO_FROM
+  call mem_set(%z, 0:i64, $ZERO_BYTES)
+  %pc: ptr = alloca 128:i64
+  store.ptr %pc, %cpu
+  %r0: i64 = cpu_dispatch seed, %pc, 4:i64, 4:i64, 32:i64
+  %r1: i64 = cpu_dispatch mark, %pc, 4:i64, 4:i64, 4:i64
+  %r2: i64 = cpu_dispatch halo, %pc, 1:i64, 1:i64, 1:i64
+  %r3: i64 = cpu_dispatch compact, %pc, 1:i64, 1:i64, 1:i64
+  %r4: i64 = cpu_dispatch args, %pc, 1:i64, 1:i64, 1:i64
+  %ap: ptr = ptradd.ptr %cpu, $OFF_ARGS
+  %gx: i64 = load32.i64 %ap
+  br sub(0:i64)
+sub(%s: i64):
+  %rd: i64 = cpu_dispatch diffuse, %pc, %gx, 1:i64, 1:i64
+  %rs: i64 = cpu_dispatch settle, %pc, %gx, 1:i64, 1:i64
+  %s2: i64 = add.i64 %s, 1:i64
+  %more: bool = lt.i64 %s2, 3:i64
+  br %more, sub(%s2), done
+done:
+  ret
+}
+
+fn main() -> i64 {
+entry:
+  %helper: ptr = str "build/rigvk\0"
+  %g: ptr = call gpu_open(%helper, 1048576:i64, 0:i64)
+  %null: bool = eq.ptr %g, 0:ptr
+  br %null, e10, opened
+opened:
+  %sgs: i64 = call gpu_subgroup_size(%g)
+  %has: bool = eq.i64 %sgs, 32:i64
+  br %has, go, skip
+skip:
+  call gpu_close(%g)
+  ret 0:i64
+go:
+  %mod: ptr = spirv_module
+  %lr: i64 = call gpu_load(%g, %mod)
+  %heap: ptr = call gpu_heap(%g)
+  %st: i64 = call gpu_run(%g, %heap)
+  %stok: bool = eq.i64 %st, 0:i64
+  br %stok, cpu, e11
+cpu:
+  %cpu: ptr = alloca $AREA
+  call cpu_run(%cpu)
+  %gcp: ptr = ptradd.ptr %heap, $OFF_COUNT
+  %gc: i64 = load32.i64 %gcp
+  %ccp: ptr = ptradd.ptr %cpu, $OFF_COUNT
+  %cc: i64 = load32.i64 %ccp
+  %c1: bool = eq.i64 %gc, %cc
+  %c2: bool = gt.i64 %gc, 4:i64
+  %c3: bool = lt.i64 %gc, 40:i64
+  %c12: bool = and.bool %c1, %c2
+  %cok: bool = and.bool %c12, %c3
+  br %cok, field, e12
+field:
+  %same: bool = call mem_eq(%heap, %cpu, 131072:i64)
+  %ga: ptr = ptradd.ptr %heap, $OFF_ACT
+  %ca: ptr = ptradd.ptr %cpu, $OFF_ACT
+  %asame: bool = call mem_eq(%ga, %ca, 256:i64)
+  %fok: bool = and.bool %same, %asame
+  br %fok, refuse, e13
+refuse:
+  %dh: ptr = call gpu_addr(%g, %heap)
+  %ag: ptr = ptradd.ptr %dh, $OFF_ARGS
+  %nd: ptr = str "diffuse\0"
+  call gpu_begin(%g)
+  %q1: i64 = call gpu_add_dispatch_indirect_reuse(%g, %nd, %ag)
+  %s1: i64 = call gpu_submit(%g)
+  call gpu_begin(%g)
+  %mis: ptr = ptradd.ptr %ag, 2:i64
+  %q2: i64 = call gpu_add_dispatch_indirect(%g, %nd, %mis)
+  %s2: i64 = call gpu_submit(%g)
+  %r1: bool = eq.i64 %s1, -1:i64
+  %r2: bool = eq.i64 %s2, -1:i64
+  %rok: bool = and.bool %r1, %r2
+  call gpu_close(%g)
+  br %rok, done, e14
+done:
+  ret 0:i64
+e10:
+  ret 10:i64
+e11:
+  call gpu_close(%g)
+  ret 11:i64
+e12:
+  call gpu_close(%g)
+  ret 12:i64
+e13:
+  call gpu_close(%g)
+  ret 13:i64
+e14:
+  ret 14:i64
+}

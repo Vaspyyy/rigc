@@ -45,6 +45,7 @@ const GPU_GC_KEEP: i64 = 16:i64
 const GPU_CONTRACT: i64 = -7:i64
 const GPU_DRIVER_CRASH: i64 = -8:i64
 const GPU_COMPILE_LIMIT: i64 = -9:i64
+const GPU_SUBGROUP: i64 = 848:i64
 const GPU_PCACHE: i64 = 776:i64
 const GPU_PCACHE_BYTES: i64 = 784:i64
 const GPU_PCACHE_OFF: i64 = 0:i64
@@ -108,6 +109,8 @@ const GPU_STEP_TEX_DOWNLOAD: i64 = 5:i64
 const GPU_STEP_TEX_CLEAR: i64 = 6:i64
 const GPU_STEP_TEX_MIPS: i64 = 7:i64
 const GPU_STEP_TEX_COPY: i64 = 8:i64
+const GPU_STEP_DISPATCH_INDIRECT: i64 = 11:i64
+const GPU_STEP_DISPATCH_INDIRECT_REUSE: i64 = 12:i64
 
 fn gpu_wait_word(%g: ptr, %off: i64, %want: i64) -> i64 {
 entry:
@@ -580,6 +583,42 @@ snapshot:
   %dst: ptr = ptradd.ptr %s, $GPU_REC_PC
   call mem_copy(%dst, %pc, $GPU_PC_BYTES)
   ret 0:i64
+}
+
+fn gpu_add_dispatch_indirect(%g: ptr, %entry: ptr, %args: ptr) -> i64 {
+entry:
+  %r: i64 = call gpu_add_indirect_kind(%g, %entry, %args, $GPU_STEP_DISPATCH_INDIRECT)
+  ret %r
+}
+
+fn gpu_add_dispatch_indirect_reuse(%g: ptr, %entry: ptr, %args: ptr) -> i64 {
+entry:
+  %r: i64 = call gpu_add_indirect_kind(%g, %entry, %args, $GPU_STEP_DISPATCH_INDIRECT_REUSE)
+  ret %r
+}
+
+fn gpu_add_indirect_kind(%g: ptr, %entry: ptr, %args: ptr, %kind: i64) -> i64 {
+entry:
+  %a: i64 = ptrtoint.i64 %args
+  %s: ptr = call gpu_step(%g, %kind, %a, 0:i64, 0:i64)
+  %full: bool = eq.ptr %s, 0:ptr
+  br %full, fail, snapshot
+fail:
+  ret -1:i64
+snapshot:
+  %name: ptr = ptradd.ptr %s, $GPU_REC_NAME
+  call gpu_name(%name, %entry)
+  %pc: ptr = call gpu_pc(%g)
+  %dst: ptr = ptradd.ptr %s, $GPU_REC_PC
+  call mem_copy(%dst, %pc, $GPU_PC_BYTES)
+  ret 0:i64
+}
+
+fn gpu_subgroup_size(%g: ptr) -> i64 {
+entry:
+  %p: ptr = ptradd.ptr %g, $GPU_SUBGROUP
+  %v: i64 = load.i64 %p
+  ret %v
 }
 
 fn gpu_add_copy(%g: ptr, %dst: ptr, %src: ptr, %bytes: i64) -> i64 {

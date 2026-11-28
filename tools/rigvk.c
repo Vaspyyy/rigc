@@ -28,6 +28,7 @@ enum {
   C_DEV_BASE = 64, C_HEAP_OFF = 72, C_READY = 80, C_MODE = 88, C_FORCE_COPY = 96, C_PC = 128, C_NAME = 256, PC_BYTES = 128
 };
 enum { CMD_DISPATCH = 1, CMD_QUIT = 2, CMD_SUBMIT, CMD_PREPARE, CMD_TEX_CREATE, CMD_TEX_DESTROY, CMD_TEX_EXPORT, CMD_TEX_INFO };
+enum { C_SUBGROUP = 848, STEP_INDIRECT = 11, STEP_INDIRECT_REUSE = 12, MAX_PUBLISHED = 16 };
 enum { C_GC_COUNT = 816, C_GC_ON = 824, C_GC_REC = 2048, GC_MAX = 256, GC_REC = 32, GC_COPY = 16, GC_PRINT = 8, PC_RING = 128 };
 enum { CMD_TIMELINE = 9, C_SIGNAL = 792, C_TL_FD = 800, C_TL_MODE = 808, TL_SYNC_FILE = 1, TL_CPU = 2 };
 enum { C_PCACHE = 776, C_PCACHE_BYTES = 784, PC_OFF = 0, PC_LOADED = 1, PC_EMPTY = 2, PC_REJECTED = 3, PC_MAX_FILE = 256 << 20 };
@@ -749,6 +750,13 @@ static void init_vulkan(void) {
   if (qf != UINT32_MAX) timestamp_bits = qp[qf].timestampValidBits;
   free(qp);
   vkGetPhysicalDeviceProperties(pd, &props);
+  {
+    VkPhysicalDeviceSubgroupProperties sg = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES};
+    VkPhysicalDeviceProperties2 p2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &sg};
+    vkGetPhysicalDeviceProperties2(pd, &p2);
+    VkSubgroupFeatureFlags need = VK_SUBGROUP_FEATURE_BASIC_BIT | VK_SUBGROUP_FEATURE_VOTE_BIT | VK_SUBGROUP_FEATURE_ARITHMETIC_BIT | VK_SUBGROUP_FEATURE_BALLOT_BIT | VK_SUBGROUP_FEATURE_SHUFFLE_BIT;
+    *ctl(C_SUBGROUP) = (sg.supportedStages & VK_SHADER_STAGE_COMPUTE_BIT) && (sg.supportedOperations & need) == need ? sg.subgroupSize : 0;
+  }
   if (qf == UINT32_MAX) vkfail("no_compute_queue", VK_ERROR_INITIALIZATION_FAILED);
 
   int host_import = has_ext(VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME) && !*ctl(C_FORCE_COPY);
@@ -873,7 +881,7 @@ static void init_vulkan(void) {
   VkExternalMemoryBufferCreateInfo ext_buf = {.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO,
                                               .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT};
   VkBufferCreateInfo bci = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .pNext = host_import ? &ext_buf : 0, .size = heap_size,
-                            .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+                            .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
                             .sharingMode = VK_SHARING_MODE_EXCLUSIVE};
   VK(vkCreateBuffer(dev, &bci, 0, &buf));
   VkMemoryRequirements req;
@@ -2003,14 +2011,17 @@ static int gc_report(void) {
 }
 
 static int record_compute_step(Step *s, uint64_t *hash, VkPipeline *bound) {
-  if (s->kind == 1) {
+  if (s->kind == 1 || s->kind == STEP_INDIRECT || s->kind == STEP_INDIRECT_REUSE) {
     const uint32_t *max = props.limits.maxComputeWorkGroupCount;
-    if (!memchr(s->name, 0, sizeof s->name) || s->a > max[0] || s->b > max[1] || s->c > max[2]) return invalid();
+    if (!memchr(s->name, 0, sizeof s->name) || (s->kind == 1 && (s->a > max[0] || s->b > max[1] || s->c > max[2]))) return invalid();
+    Region args = {0};
+    if (s->kind != 1) { args = region(s->a, 12); if (!args.buffer || (args.offset & 3)) return invalid(); }
     if (!*hash) { *hash = module_hash(); if (gc_refuse()) return invalid(); }
     VkPipeline p = get_pipeline(s->name, *hash);
     if (p != *bound) { vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p); *bound = p; }
     vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, PC_BYTES, s->pc);
-    vkCmdDispatch(cmd, s->a, s->b, s->c);
+    if (s->kind == 1) vkCmdDispatch(cmd, s->a, s->b, s->c);
+    else vkCmdDispatchIndirect(cmd, args.buffer, args.offset);
   } else if (s->kind == STEP_VCOPY) {
     if (vcopy_step(s)) return -1;
   } else if (s->kind >= 4) {
@@ -2129,6 +2140,7 @@ static int submit(Step *steps, uint64_t count) {
   if (count > MAX_STEPS) return invalid();
   int video = 0;
   for (uint64_t i = 0; i < count; ++i) video |= steps[i].kind == STEP_DECODE;
+  if (video) for (uint64_t i = 0; i < count; ++i) if (steps[i].kind == STEP_INDIRECT || steps[i].kind == STEP_INDIRECT_REUSE) return invalid();
   vlist_begin();
   int r = video ? submit_video(steps, count) : submit_plain(steps, count);
   vlist_end(r != -1);
@@ -2151,7 +2163,8 @@ static int submit_plain(Step *steps, uint64_t count) {
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &descriptors, 0, NULL);
   }
   if (gc_ok) vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_COMPUTE_BIT, PC_RING, 8, &gc_addr);
-  uint64_t hash = 0;
+  uint64_t hash = 0, published[MAX_PUBLISHED];
+  uint32_t npublished = 0;
   VkPipeline bound = VK_NULL_HANDLE;
   const VkPipelineStageFlags list_stages = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT;
   const VkMemoryBarrier first = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT,
@@ -2160,8 +2173,22 @@ static int submit_plain(Step *steps, uint64_t count) {
                                    .dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT};
   for (uint64_t i = 0; i < count; ++i) {
     Step *s = &steps[i];
+    if (s->kind == STEP_INDIRECT_REUSE) {
+      uint32_t k = 0;
+      while (k < npublished && published[k] != s->a) k++;
+      if (k == npublished) return invalid();
+    }
+    if (s->kind == STEP_INDIRECT && npublished < MAX_PUBLISHED) {
+      uint32_t k = 0;
+      while (k < npublished && published[k] != s->a) k++;
+      if (k == npublished) published[npublished++] = s->a;
+    }
     if (!i) vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &first, 0, NULL, 0, NULL);
-    else vkCmdPipelineBarrier(cmd, list_stages, list_stages, 0, 1, &between, 0, NULL, 0, NULL);
+    else if (s->kind == STEP_INDIRECT) {
+      VkMemoryBarrier ind = between;
+      ind.dstAccessMask |= VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
+      vkCmdPipelineBarrier(cmd, list_stages, list_stages | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT, 0, 1, &ind, 0, NULL, 0, NULL);
+    } else vkCmdPipelineBarrier(cmd, list_stages, list_stages, 0, 1, &between, 0, NULL, 0, NULL);
     if (record_compute_step(s, &hash, &bound)) return -1;
     if (queries) vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, queries, i+1);
   }

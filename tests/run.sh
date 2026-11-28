@@ -231,6 +231,7 @@ for t in contract_req_fail:require:safe_div contract_ens_fail:ensure:bad_abs; do
   done
 done
 run check_body 23
+run kcpu_subgroup 0
 for t in check_body_fail:check:f:1 kcpu_contract_fail:require:kreq:0; do
   n=${t%%:*}; rest=${t#*:}; kind=${rest%%:*}; rest=${rest#*:}; fn=${rest%%:*}; k=${rest#*:}
   for regs in 99 0 2; do
@@ -272,7 +273,7 @@ if [ -d /usr/include/vk_video ]; then
   python3 tools/vkstd_gen.py > "$T/vkstd_gen.c" && cc -std=c11 -O0 -Wall -Wextra -Werror -o "$T/vkstd_gen" "$T/vkstd_gen.c" && "$T/vkstd_gen" > "$T/vkvideo.rig" && cmp -s "$T/vkvideo.rig" std/vkvideo.rig \
     && ok vkstd:regen || bad vkstd:regen "std/vkvideo.rig differs from the headers in /usr/include/vk_video"
 else echo '{"test":"vkstd:regen","skipped":"no /usr/include/vk_video"}'; fi
-GPU_E2E="e2e_texture_heap e2e_calls e2e_vram stencil e2e_fpops e2e_math e2e_cfg e2e_i32 e2e_trans e2e_vec4 e2e_vec4ops e2e_i32x4 e2e_uns e2e_atomics e2e_atomicf e2e_shared e2e_tex e2e_kcpu e2e_async e2e_export e2e_cfg2 e2e_noinline e2e_nestloop"
+GPU_E2E="e2e_texture_heap e2e_calls e2e_vram stencil e2e_fpops e2e_math e2e_cfg e2e_i32 e2e_trans e2e_vec4 e2e_vec4ops e2e_i32x4 e2e_uns e2e_atomics e2e_atomicf e2e_shared e2e_tex e2e_kcpu e2e_async e2e_export e2e_cfg2 e2e_noinline e2e_nestloop e2e_subgroup e2e_bricks"
 GPU_VAL="dup_types tex_ops e2e_pcache e2e_signal e2e_listcost e2e_contract video"
 export RIGVK_PIPELINE_CACHE="$T/pcache_suite"
 export RIGVK_VRAM_WAIT_MS="${RIGVK_VRAM_WAIT_MS:-20000}"
@@ -282,6 +283,10 @@ for k in kernels e2e $GPU_E2E $GPU_VAL; do
   else bad "spirv:$k:magic" "$(head -3 "$T/$k.err")"; fi
   $R "tests/gpu/$k.rig" -o "$T/gpu2_$k" --spirv "$T/${k}2.spv" --threads 3 --chunk 1 2>/dev/null && cmp -s "$T/$k.spv" "$T/${k}2.spv" && ok "spirv:$k:deterministic" || bad "spirv:$k:deterministic" differs
 done
+if command -v spirv-dis >/dev/null; then
+  u=$(spirv-dis "$T/e2e_bricks.spv" 2>/dev/null | grep -c OpUnreachable)
+  [ "$u" = 0 ] && ok spirv:e2e_bricks:real_merges || bad spirv:e2e_bricks:real_merges "$u OpUnreachable"
+fi
 python3 - "$T/gpu_e2e" "$T/e2e.spv" <<'PY' && ok spirv:e2e:embedded || bad spirv:e2e:embedded "blob not in binary"
 import sys
 b = open(sys.argv[1], "rb").read(); s = open(sys.argv[2], "rb").read()
