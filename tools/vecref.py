@@ -362,6 +362,50 @@ def u32ops():
     out.append('%016x' % (acc | cnt << 32))
     print('\n'.join(out))
 
+def i32x4():
+    M = 0xffffffff
+    def s(x): return x - 2**32 if x >> 31 else x
+    def f(b): return struct.unpack('<f', struct.pack('<I', b))[0]
+    def fb(x): return struct.unpack('<I', struct.pack('<f', x))[0]
+    out = []
+    pv = lambda l: out.append(' '.join('%08x' % (v & M) for v in l))
+    def shl(x, c): return 0 if c > 31 else (x << c) & M
+    def shr(x, c): return 0 if c > 31 else x >> c
+    def sar(x, c): return (s(x) >> min(c, 31)) & M
+    def bins(A, B):
+        z = list(zip(A, B))
+        pv([a + b for a, b in z]); pv([a - b for a, b in z]); pv([s(a) * s(b) for a, b in z])
+        pv([a & b for a, b in z]); pv([a | b for a, b in z]); pv([a ^ b for a, b in z]); pv([~a & b for a, b in z])
+        pv([M if a == b else 0 for a, b in z]); gt = [M if s(a) > s(b) else 0 for a, b in z]; pv(gt)
+        pv([a if s(a) < s(b) else b for a, b in z]); pv([a if s(a) > s(b) else b for a, b in z])
+        pv([shl(a, 5) for a in A]); pv([shr(a, 31) for a in A]); pv([sar(a, 40) for a in A]); pv([0] * 4)
+        pv([shl(a, b) for a, b in z]); pv([shr(a, b) for a, b in z]); pv([sar(a, b) for a, b in z])
+        pv([a if g else b for (a, b), g in zip(z, gt)])
+    u = lambda l: [x & M for x in l]
+    A = u([7, -3, 0x7fffffff, 0x80000000]); B = u([7, 5, -1, 33]); C = u([0x12345678, -100, 1, 31]); D = u([-2, 2, 40, -1])
+    bins(A, B); bins(C, D)
+    out.append('%08x' % (((C[0] + C[3]) ^ C[2]) & M))
+    pv([C[0], 99, C[2], C[3]]); pv(C[:3] + [77]); pv([99] * 4); pv([(-5) & M] * 4)
+    pv(C[::-1]); pv([C[0], 99, C[2], 99])
+    def cvtt(x):
+        if math.isnan(x) or not (-2**31 <= math.trunc(x) < 2**31): return 0x80000000
+        return math.trunc(x) & M
+    pv([cvtt(x) for x in (2.75, -2.75, math.nan, f(fb(3e9)))])
+    pv([fb(float(s(a))) for a in A])
+    def add(b):
+        x = f(b)
+        if math.isnan(x): return b | 0x400000
+        return fb(x + x)
+    pv([add(a) for a in A])
+    def h(ix, iy):
+        h0 = ((ix * 0x27D4EB2D) ^ (iy * 0x165667B1)) & M
+        h1 = h0 ^ (h0 >> 15); h2 = (h1 * 0x1B873593) & M; h3 = h2 ^ (h2 >> 13)
+        return fb((h3 & 0xFFFFFF) * 2.0 ** -24)
+    pv([h(x & M, y & M) for x, y in [(3, -7), (4, -7), (3, -6), (4, -6)]])
+    W = [C[3], C[0], C[1], C[2]]
+    pv([(w + c) & M for w, c in zip(W, C)])
+    print('\n'.join(out))
+
 
 def tex():
     M = 2**64 - 1
@@ -435,4 +479,4 @@ def tex():
     print('\n'.join(out))
 
 
-{'u32ops': u32ops, 'vec4ops': vec4ops, 'tex': tex, 'f32x4': f32x4, 'i32': i32, 'fpops': fpops, 'vecfp': vecfp, 'vecshift': vecshift, 'scalarfp': scalarfp}[sys.argv[1]]()
+{'i32x4': i32x4, 'u32ops': u32ops, 'vec4ops': vec4ops, 'tex': tex, 'f32x4': f32x4, 'i32': i32, 'fpops': fpops, 'vecfp': vecfp, 'vecshift': vecshift, 'scalarfp': scalarfp}[sys.argv[1]]()

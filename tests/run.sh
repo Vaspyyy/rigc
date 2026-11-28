@@ -239,7 +239,7 @@ err effect_violation
 err effect_violation_pure effect_violation
 err unknown_effect
 
-GPU_E2E="e2e_calls e2e_vram stencil e2e_fpops e2e_math e2e_cfg e2e_i32 e2e_trans e2e_vec4 e2e_vec4ops e2e_uns e2e_atomics e2e_atomicf e2e_shared"
+GPU_E2E="e2e_calls e2e_vram stencil e2e_fpops e2e_math e2e_cfg e2e_i32 e2e_trans e2e_vec4 e2e_vec4ops e2e_i32x4 e2e_uns e2e_atomics e2e_atomicf e2e_shared"
 GPU_VAL="dup_types tex_ops"
 grep -q "^fn gpu_tex_create" std/gpu.rig && GPU_E2E="$GPU_E2E e2e_tex"
 for k in kernels e2e $GPU_E2E $GPU_VAL; do
@@ -287,6 +287,8 @@ err bad_lane bad_literal
 err bad_swizzle bad_literal
 err bad_shuffle bad_literal
 err vec4_type type_mismatch
+err kernel_sig_i32x4 kernel_sig
+err shift_i32x4 bad_literal
 err kernel_cfg
 err call_sig_kernel call_sig
 
@@ -386,6 +388,12 @@ run u32ops 6 "$(python3 tools/vecref.py u32ops)"
 ops u32ops '41 0f 92 c2 +\ssetb +r10b' '41 0f 96 c1 +\ssetbe +r9b' '41 0f 97 c0 +\sseta +r8b' '40 0f 93 c7 +\ssetae +dil' '31 d2 +\sxor +edx,edx' \
   'f7 f5 +\sdiv +ebp' '48 f7 f5 +\sdiv +rbp' '76 01 +\sjbe ' '73 01 +\sjae ' '46 03 0c 97 +\sadd +r9d,DWORD PTR \[rdi\+r10\*4\]' \
   '46 33 0c 97 +\sxor +r9d,DWORD PTR \[rdi\+r10\*4\]' '42 39 14 97 +\scmp +DWORD PTR \[rdi\+r10\*4\],edx' '46 2b 0c 97 +\ssub +r9d,DWORD PTR \[rdi\+r10\*4\]'
+run i32x4 7 "$(python3 tools/vecref.py i32x4)"
+ops i32x4 'c5 f9 7f 03 +\svmovdqa +XMMWORD PTR \[rbx\],xmm0' 'c4 c2 19 40 c5 +\svpmulld +xmm0,xmm12,xmm13' 'c4 c1 19 df c5 +\svpandn +xmm0,xmm12,xmm13' \
+  'c4 41 19 66 f5 +\svpcmpgtd +xmm14,xmm12,xmm13' 'c4 c2 19 39 c5 +\svpminsd +xmm0,xmm12,xmm13' 'c4 c1 79 72 f4 05 +\svpslld +xmm0,xmm12,0x5' \
+  'c4 c2 19 46 c5 +\svpsravd +xmm0,xmm12,xmm13' 'c4 c3 11 4a c4 e0 +\svblendvps +xmm0,xmm13,xmm12,xmm14' 'c4 43 79 16 e1 03 +\svpextrd +r9d,xmm12,0x3' \
+  'c4 e3 19 22 c3 01 +\svpinsrd +xmm0,xmm12,ebx,0x1' 'c4 42 79 58 ed +\svpbroadcastd +xmm13,xmm13' 'c5 fa 5b c0 +\svcvttps2dq +xmm0,xmm0' \
+  'c4 c1 78 5b c4 +\svcvtdq2ps +xmm0,xmm12' 'c5 fa 7f 47 10 +\svmovdqu +XMMWORD PTR \[rdi\+0x10\],xmm0' 'c5 fa 6f 47 0c +\svmovdqu +xmm0,XMMWORD PTR \[rdi\+0xc\]'
 run reduce_dirty4 16
 run reduce_dirty8 8
 run div_self 1

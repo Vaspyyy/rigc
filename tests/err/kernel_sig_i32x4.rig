@@ -1,0 +1,4 @@
+kernel fn k(%v: i32x4) -> void {
+entry:
+  ret
+}
