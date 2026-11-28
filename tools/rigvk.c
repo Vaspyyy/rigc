@@ -2346,24 +2346,42 @@ static int slot_file(int dfd, const char *name, const char *body) {
   if (write(fd, body, n) != (ssize_t)n) slot_fail("create", "");
   return fd;
 }
-static void slot_take(uint64_t parent) {
-  long total = 0, weight = 0, limit = -1, maxc = 0, clients = -1;
-  int ht = env_long("RIGVK_GPU_SLOTS", &total);
-  if (!ht) return;
-  char x[256];
-  if (ht < 0 || total <= 0) slot_fail("bad_slots", "");
-  int hw = env_long("RIGVK_GPU_SLOT_WEIGHT", &weight);
-  if (hw < 0 || (hw && weight <= 0)) slot_fail("bad_weight", "");
-  if (!hw) {
-    uint64_t v = *ctl(C_VRAM_SIZE);
-    weight = v ? (long)((v + ((uint64_t)1 << 28) - 1) >> 28) : 1;
+static void slot_config(int dfd, long *total, long *unit, long *maxc, long *limit) {
+  int cf = openat(dfd, "config", O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+  if (cf < 0) return;
+  char b[2048];
+  ssize_t r = read(cf, b, sizeof b - 1);
+  close(cf);
+  if (r <= 0) return;
+  b[r] = 0;
+  for (char *l = b, *nx; l && *l; l = nx) {
+    nx = strchr(l, '\n');
+    if (nx) *nx++ = 0;
+    if (!*l || *l == '#') continue;
+    char *eq = strchr(l, '='), *end;
+    if (!eq) slot_fail("bad_config", "");
+    *eq = 0;
+    errno = 0;
+    long v = strtol(eq + 1, &end, 10);
+    if (end == eq + 1 || *end || errno) slot_fail("bad_config", "");
+    if (!strcmp(l, "slots")) *total = v;
+    else if (!strcmp(l, "unit_mb")) *unit = v;
+    else if (!strcmp(l, "max_clients")) *maxc = v;
+    else if (!strcmp(l, "wait_ms")) *limit = v;
+    else slot_fail("bad_config", "");
   }
-  if (env_long("RIGVK_GPU_SLOT_WAIT_MS", &limit) < 0 || (getenv("RIGVK_GPU_SLOT_WAIT_MS") && *getenv("RIGVK_GPU_SLOT_WAIT_MS") && limit < 0)) slot_fail("bad_wait", "");
-  int hm = env_long("RIGVK_GPU_MAX_CLIENTS", &maxc);
-  if (hm < 0 || (hm && maxc <= 0)) slot_fail("bad_max_clients", "");
-  if (weight > total) {
-    snprintf(x, sizeof x, ",\"weight\":%ld,\"total\":%ld", weight, total);
-    slot_fail("weight", x);
+}
+static void slot_take(uint64_t parent) {
+  const char *se = getenv("RIGVK_GPU_SLOTS");
+  if (!se || !*se) return;
+  long total = 0, weight = 0, limit = -1, maxc = 0, clients = -1, unit = 256, v;
+  char x[256];
+  int machine = !strcmp(se, "machine");
+  if (!machine) {
+    char *end;
+    errno = 0;
+    total = strtol(se, &end, 10);
+    if (*end || errno || total <= 0) slot_fail("bad_slots", "");
   }
   char dir[4096];
   const char *sd = getenv("RIGVK_GPU_SLOT_DIR"), *rt = getenv("XDG_RUNTIME_DIR");
@@ -2374,6 +2392,30 @@ static void slot_take(uint64_t parent) {
   int dfd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
   struct stat st;
   if (dfd < 0 || fstat(dfd, &st) || st.st_uid != getuid()) slot_fail("dir", "");
+  if (machine) {
+    total = 8, unit = 768;
+    slot_config(dfd, &total, &unit, &maxc, &limit);
+    if (total <= 0 || unit <= 0 || maxc < 0 || limit < -1) slot_fail("bad_config", "");
+  }
+  int h = env_long("RIGVK_GPU_SLOT_UNIT_MB", &v);
+  if (h < 0 || (h && v <= 0)) slot_fail("bad_unit", "");
+  if (h) unit = v;
+  h = env_long("RIGVK_GPU_SLOT_WAIT_MS", &v);
+  if (h < 0 || (h && v < 0)) slot_fail("bad_wait", "");
+  if (h) limit = v;
+  h = env_long("RIGVK_GPU_MAX_CLIENTS", &v);
+  if (h < 0 || (h && v <= 0)) slot_fail("bad_max_clients", "");
+  if (h) maxc = v;
+  h = env_long("RIGVK_GPU_SLOT_WEIGHT", &weight);
+  if (h < 0 || (h && weight <= 0)) slot_fail("bad_weight", "");
+  if (!h) {
+    uint64_t vb = *ctl(C_VRAM_SIZE), ub = (uint64_t)unit << 20;
+    weight = vb ? (long)((vb + ub - 1) / ub) : 1;
+  }
+  if (weight > total) {
+    snprintf(x, sizeof x, ",\"weight\":%ld,\"total\":%ld", weight, total);
+    slot_fail("weight", x);
+  }
   char key[512];
   const char *ek = getenv("RIGVK_GPU_SLOT_KEY");
   if (ek && *ek) snprintf(key, sizeof key, "%s", ek);
