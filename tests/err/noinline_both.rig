@@ -1,0 +1,10 @@
+fn f(%x: i64) -> i64 @inline @noinline {
+entry:
+  ret %x
+}
+
+fn main() -> i64 {
+entry:
+  %v: i64 = call f(1:i64)
+  ret %v
+}

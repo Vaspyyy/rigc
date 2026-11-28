@@ -1,0 +1,33 @@
+import "std/gpu.rig"
+import "std/fmt.rig"
+
+kernel fn crashme(%out: ptr) -> void {
+entry:
+  %g: i64 = global_id 0:i64
+  store.i64 %out, %g
+  ret
+}
+
+fn main(%argc: i64, %argv: ptr, %envp: ptr) -> i64 {
+entry:
+  %a1: ptr = ptradd.ptr %argv, 8:i64
+  %helper: ptr = load.ptr %a1
+  %g: ptr = call gpu_open(%helper, 1048576:i64, 0:i64)
+  %null: bool = eq.ptr %g, 0:ptr
+  br %null, e10, opened
+opened:
+  %mod: ptr = spirv_module
+  %lr: i64 = call gpu_load(%g, %mod)
+  %n: ptr = str "crashme\0"
+  %st: i64 = call gpu_prepare(%g, %n)
+  %w: ptr = call w_new(1:i64, 256:i64)
+  %s: ptr = str "status=\0"
+  call w_cstr(%w, %s)
+  call w_i64(%w, %st)
+  call w_char(%w, 10:i64)
+  %f: i64 = call w_flush(%w)
+  call gpu_close(%g)
+  ret 0:i64
+e10:
+  ret 10:i64
+}

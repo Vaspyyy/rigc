@@ -1,0 +1,85 @@
+import "std/gpu.rig"
+import "std/kcpu.rig"
+import "std/mem.rig"
+
+fn far(%x: f32, %y: f32, %z: f32) -> f32 @noinline
+  require {
+    %fin: bool = eq.f32 %x, %x
+    check %fin
+  }
+{
+entry:
+  br l(0:i32, 1000.0:f32)
+l(%i: i32, %m: f32):
+  %fi: f32 = sitofp.f32 %i
+  %cx: f32 = mul.f32 %fi, 0.75:f32
+  %dx: f32 = sub.f32 %x, %cx
+  %dy: f32 = sub.f32 %y, %fi
+  %q: f32 = mul.f32 %dx, %dx
+  %w: f32 = fma.f32 %dy, %dy, %q
+  %e: f32 = fma.f32 %z, %z, %w
+  %m2: f32 = min.f32 %m, %e
+  %i2: i32 = add.i32 %i, 1:i32
+  %more: bool = lt.i32 %i2, 24:i32
+  br %more, l(%i2, %m2), done(%m2)
+done(%r: f32):
+  ret %r
+}
+
+fn near(%a: f32, %b: f32) -> f32 {
+entry:
+  %s: f32 = mul.f32 %a, %b
+  ret %s
+}
+
+kernel fn k(%out: ptr) -> void {
+entry:
+  %gi: i32 = global_id.i32 0:i64
+  %g: f32 = sitofp.f32 %gi
+  %px: f32 = mul.f32 %g, 0.125:f32
+  %h1: f32 = call far(%px, 1.0:f32, 0.5:f32)
+  %h2: f32 = call far(%px, 2.5:f32, %h1)
+  %h3: f32 = call far(%h2, %px, 0.25:f32)
+  %h4: f32 = call far(%h3, %h1, %px)
+  %n: f32 = call near(%h4, 0.5:f32)
+  %s1: f32 = add.f32 %h1, %h2
+  %s2: f32 = add.f32 %s1, %h3
+  %s3: f32 = add.f32 %s2, %n
+  %gi64: i64 = zext.i64 %gi
+  %off: i64 = mul.i64 %gi64, 4:i64
+  %p: ptr = ptradd.ptr %out, %off
+  store.f32 %p, %s3
+  ret
+}
+
+fn main() -> i64 {
+entry:
+  %helper: ptr = str "build/rigvk\0"
+  %g: ptr = call gpu_open(%helper, 1048576:i64, 0:i64)
+  %null: bool = eq.ptr %g, 0:ptr
+  br %null, e10, opened
+opened:
+  %mod: ptr = spirv_module
+  %lr: i64 = call gpu_load(%g, %mod)
+  %heap: ptr = call gpu_heap(%g)
+  %pc: ptr = call gpu_pc(%g)
+  %dh: ptr = call gpu_addr(%g, %heap)
+  store.ptr %pc, %dh
+  %n: ptr = str "k\0"
+  %st: i64 = call gpu_dispatch(%g, %n, 4:i64, 1:i64, 1:i64)
+  %cpu: ptr = alloca 1024:i64
+  %cpc: ptr = alloca 128:i64
+  store.ptr %cpc, %cpu
+  %r: i64 = cpu_dispatch k, %cpc, 4:i64, 1:i64, 1:i64
+  %same: bool = call mem_eq(%heap, %cpu, 1024:i64)
+  call gpu_close(%g)
+  %ok: bool = eq.i64 %st, 0:i64
+  %all: bool = and.bool %ok, %same
+  br %all, done, e11
+done:
+  ret 0:i64
+e10:
+  ret 10:i64
+e11:
+  ret 11:i64
+}

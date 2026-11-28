@@ -201,7 +201,7 @@ typedef struct W {
   u8 has_mem, has_hint, np, ret, is_worker, inl, inl_depth, noframe, eff, eff_decl, kernel, first_user;
   u16 nreq, nens;
   u32 eff_s, eff_e, post_blk, pend_edge, wg[3], lds_bytes, kctx, klds;
-  u8 has_bar, gcr;
+  u8 has_bar, gcr, noinl;
   u16 nchk;
   u8 pt[MAXP];
   u32 pids[MAXP];
@@ -4369,6 +4369,13 @@ static void parse_item(u32 s, u32 e) {
       expect(')');
     }
   }
+  w->noinl = 0;
+  if (TKE - TKS == 9 && !memcmp(src + TKS, "@noinline", 9)) {
+    if (w->inl) fail("syntax", TKS, TKE, "@inline or @noinline, not both");
+    tp += 2;
+    w->noinl = 1;
+  }
+  if (UNLIKELY(TKE - TKS == 7 && !memcmp(src + TKS, "@inline", 7))) fail("syntax", TKS, TKE, "@inline or @noinline, not both");
   w->eff = w->eff_decl = 0;
   w->eff_s = w->eff_e = 0;
   w->nreq = w->nens = w->nchk = 0;
@@ -6023,6 +6030,17 @@ static void kernel_prep_cfg(void) {
       if (t == h || t == NONE) { w->blks[q].fl |= BF_CONT; w->blks[q].cfor = h; }
       continue;
     }
+    int qhdr = 0;
+    for (u32 k = poff[q]; k < poff[q + 1]; k++) if (rnum[padj[k]] != NONE && dominates(idom, 0, q, padj[k])) qhdr = 1;
+    if (qhdr) {
+      u32 c = kblk_fwd(h, w->blks[h].np, w->blks[h].pa);
+      w->blks[c].fl |= BF_CONT;
+      w->blks[c].cfor = h;
+      Ins *t = &w->ins[w->blks[q].last - 1];
+      if (w->edges[t->aux].blk == h) w->edges[t->aux].blk = c;
+      if (t->op == O_BRC && w->edges[t->aux2].blk == h) w->edges[t->aux2].blk = c;
+      continue;
+    }
     u32 ne = w->nedges, j = kblk_fwd(q, w->blks[q].np, w->blks[q].pa);
     w->blks[j].fl |= BF_CONT;
     w->blks[j].cfor = h;
@@ -6456,7 +6474,7 @@ static int emit_spirv_try(u32 gi) {
   if (!helper) for (u32 i = 0; i < np_; i++) sconst_raw(st_u32, i, 0, 0);
 #define VOP(v) ((vals[v].fl & VF_UNDEF) ? sundef(vals[v].type) : (vals[v].fl & VF_CONST) ? sconst(vals[v].type, vals[v].bits) : vid[v])
 #define F0 SB_FNS
-  sop(F0, 54, 5); spw(F0, w->ret == TV ? st_void : sty(w->ret)); spw(F0, fnid); spw(F0, 0); spw(F0, ftype);
+  sop(F0, 54, 5); spw(F0, w->ret == TV ? st_void : sty(w->ret)); spw(F0, fnid); spw(F0, helper && w->noinl ? 2 : 0); spw(F0, ftype);
   if (helper) for (u32 i = 0; i < np_; i++) { sop(F0, 55, 3); spw(F0, sty(w->pt[i])); spw(F0, vid[w->pids[i]]); }
   for (u32 k = 0; k < nr; k++) {
     u32 b = rpo[k];

@@ -1,0 +1,181 @@
+import "std/gpu.rig"
+import "std/kcpu.rig"
+
+fn nested(%cell: ptr) -> i32
+  effects [pure]
+{
+entry:
+  br words(0:i32, 0:i32)
+words(%w: i32, %acc: i32):
+  %more: bool = lt.i32 %w, 3:i32
+  br %more, word, done
+word:
+  %w64: i64 = sext.i64 %w
+  %wo: i64 = mul.i64 %w64, 4:i64
+  %wp: ptr = ptradd.ptr %cell, %wo
+  %m0: i32 = load.i32 %wp
+  br bits(%m0, %acc)
+bits(%m: i32, %a: i32):
+  %any: bool = ne.i32 %m, 0:i32
+  %wn: i32 = add.i32 %w, 1:i32
+  br %any, one, words(%wn, %a)
+one:
+  %neg: i32 = sub.i32 0:i32, %m
+  %low: i32 = and.i32 %m, %neg
+  %a2: i32 = add.i32 %a, %low
+  %mn: i32 = xor.i32 %m, %low
+  br bits(%mn, %a2)
+done:
+  ret %acc
+}
+
+fn nested2(%cell: ptr, %lim: i32) -> i32 {
+entry:
+  br words(0:i32, 0:i32)
+words(%w: i32, %acc: i32):
+  %more: bool = lt.i32 %w, 3:i32
+  br %more, word, done(%acc)
+word:
+  %w64: i64 = sext.i64 %w
+  %wo: i64 = mul.i64 %w64, 4:i64
+  %wp: ptr = ptradd.ptr %cell, %wo
+  %m0: i32 = load.i32 %wp
+  br bits(%m0, %acc)
+bits(%m: i32, %a: i32):
+  %any: bool = ne.i32 %m, 0:i32
+  %wn: i32 = add.i32 %w, 1:i32
+  br %any, one, words(%wn, %a)
+one:
+  %neg: i32 = sub.i32 0:i32, %m
+  %low: i32 = and.i32 %m, %neg
+  %a2: i32 = add.i32 %a, 1:i32
+  %mn: i32 = xor.i32 %m, %low
+  %over: bool = gt.i32 %a2, %lim
+  br %over, done(%a2), bits(%mn, %a2)
+done(%r: i32):
+  %r2: i32 = mul.i32 %r, 7:i32
+  ret %r2
+}
+
+fn nested3(%cell: ptr) -> i32 {
+entry:
+  br outer(0:i32, 0:i32)
+outer(%w: i32, %acc: i32):
+  %more: bool = lt.i32 %w, 3:i32
+  br %more, word, done
+word:
+  %w64: i64 = sext.i64 %w
+  %wo: i64 = mul.i64 %w64, 4:i64
+  %wp: ptr = ptradd.ptr %cell, %wo
+  %m0: i32 = load.i32 %wp
+  %wn: i32 = add.i32 %w, 1:i32
+  br mid(0:i32, %acc)
+mid(%s: i32, %b: i32):
+  %ms: bool = lt.i32 %s, 4:i32
+  br %ms, mbody, outer(%wn, %b)
+mbody:
+  %sh: i32 = shl.i32 %s, 3:i32
+  %mm: i32 = shr.i32 %m0, %sh
+  %m1: i32 = and.i32 %mm, 255:i32
+  br bits(%m1, %b)
+bits(%m: i32, %c: i32):
+  %any: bool = ne.i32 %m, 0:i32
+  br %any, one, leave
+leave:
+  %odd0: i32 = and.i32 %c, 1:i32
+  %odd: bool = ne.i32 %odd0, 0:i32
+  %s2: i32 = add.i32 %s, 1:i32
+  %c3: i32 = add.i32 %c, %s2
+  br %odd, outer(%wn, %c3), mid(%s2, %c)
+one:
+  %m2: i32 = sub.i32 %m, 1:i32
+  %mn: i32 = and.i32 %m, %m2
+  %c2: i32 = add.i32 %c, 3:i32
+  br bits(%mn, %c2)
+done:
+  ret %acc
+}
+
+kernel fn k(%in: ptr, %out: ptr) -> void {
+entry:
+  %gi: i32 = global_id.i32 0:i64
+  %g: i64 = zext.i64 %gi
+  %io: i64 = mul.i64 %g, 16:i64
+  %cell: ptr = ptradd.ptr %in, %io
+  %r1: i32 = call nested(%cell)
+  %r2: i32 = call nested2(%cell, 9:i32)
+  %r3: i32 = call nested3(%cell)
+  %oo: i64 = mul.i64 %g, 12:i64
+  %p1: ptr = ptradd.ptr %out, %oo
+  store.i32 %p1, %r1
+  %p2: ptr = ptradd.ptr %p1, 4:i64
+  store.i32 %p2, %r2
+  %p3: ptr = ptradd.ptr %p1, 8:i64
+  store.i32 %p3, %r3
+  ret
+}
+
+fn fill(%in: ptr, %n: i64) -> void {
+entry:
+  br l(0:i64, 88172645463325252:i64)
+l(%i: i64, %s: i64):
+  %a: i64 = shl.i64 %s, 13:i64
+  %s1: i64 = xor.i64 %s, %a
+  %b: i64 = shr.i64 %s1, 7:i64
+  %s2: i64 = xor.i64 %s1, %b
+  %c: i64 = shl.i64 %s2, 17:i64
+  %s3: i64 = xor.i64 %s2, %c
+  %r: i64 = rem.i64 %i, 5:i64
+  %sp: bool = eq.i64 %r, 0:i64
+  %v: i64 = select.i64 %sp, 0:i64, %s3
+  %o: i64 = mul.i64 %i, 4:i64
+  %p: ptr = ptradd.ptr %in, %o
+  store32.i64 %p, %v
+  %i2: i64 = add.i64 %i, 1:i64
+  %m: bool = lt.i64 %i2, %n
+  br %m, l(%i2, %s3), done
+done:
+  ret
+}
+
+fn main() -> i64 {
+entry:
+  %helper: ptr = str "build/rigvk\0"
+  %g: ptr = call gpu_open(%helper, 1048576:i64, 0:i64)
+  %null: bool = eq.ptr %g, 0:ptr
+  br %null, e10, opened
+opened:
+  %mod: ptr = spirv_module
+  %lr: i64 = call gpu_load(%g, %mod)
+  %heap: ptr = call gpu_heap(%g)
+  %pc: ptr = call gpu_pc(%g)
+  call fill(%heap, 1024:i64)
+  %dh: ptr = call gpu_addr(%g, %heap)
+  store.ptr %pc, %dh
+  %out: ptr = ptradd.ptr %heap, 65536:i64
+  %dout: ptr = call gpu_addr(%g, %out)
+  %pc1: ptr = ptradd.ptr %pc, 8:i64
+  store.ptr %pc1, %dout
+  %n: ptr = str "k\0"
+  %st: i64 = call gpu_dispatch(%g, %n, 4:i64, 1:i64, 1:i64)
+  %cpu: ptr = alloca 4096:i64
+  %cpc: ptr = alloca 128:i64
+  store.ptr %cpc, %heap
+  %cpc1: ptr = ptradd.ptr %cpc, 8:i64
+  store.ptr %cpc1, %cpu
+  %r: i64 = cpu_dispatch k, %cpc, 4:i64, 1:i64, 1:i64
+  %same: bool = call mem_eq(%out, %cpu, 3072:i64)
+  call gpu_close(%g)
+  %ok: bool = eq.i64 %st, 0:i64
+  br %ok, cmp, e11
+cmp:
+  br %same, done, e12
+done:
+  ret 0:i64
+e10:
+  ret 10:i64
+e11:
+  ret 11:i64
+e12:
+  ret 12:i64
+}

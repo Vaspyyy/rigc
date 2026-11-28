@@ -91,6 +91,38 @@ static void import_env(uint64_t parent) {
   for (size_t i = 0; i < n; i += strlen(b + i) + 1)
     if (strchr(b + i, '=')) putenv(b + i);
 }
+static __thread const char *building;
+static void put_s(char *b, size_t *n, size_t cap, const char *t) { while (*t && *n + 1 < cap) b[(*n)++] = *t++; }
+static void crash_handler(int sig) {
+  char b[512];
+  size_t n = 0;
+  char d[4] = {(char)('0' + sig / 10 % 10), (char)('0' + sig % 10), 0, 0};
+  put_s(b, &n, sizeof b, "{\"err\":\"rigvk_driver_crash\",\"signal\":");
+  put_s(b, &n, sizeof b, sig >= 10 ? d : d + 1);
+  put_s(b, &n, sizeof b, ",\"entry\":");
+  if (building) { put_s(b, &n, sizeof b, "\""); for (const char *p = building; *p && n + 8 < sizeof b; p++) if (*p != '"' && *p != '\\') b[n++] = *p; put_s(b, &n, sizeof b, "\""); }
+  else put_s(b, &n, sizeof b, "null");
+  put_s(b, &n, sizeof b, "}\n");
+  if (write(2, b, n) < 0) {}
+  if (shm) {
+    __atomic_store_n((uint64_t *)(shm + C_STATUS), (uint64_t)-8, __ATOMIC_RELEASE);
+    __atomic_store_n((uint64_t *)(shm + C_FAULT), (uint64_t)-8, __ATOMIC_RELEASE);
+    if (active_seq) { __atomic_store_n((uint64_t *)(shm + C_DONE), (uint64_t)active_seq, __ATOMIC_RELEASE); syscall(SYS_futex, shm + C_DONE, FUTEX_WAKE, 0x7fffffff, 0, 0, 0); }
+    __atomic_store_n((uint64_t *)(shm + C_READY), (uint64_t)-1, __ATOMIC_RELEASE);
+    syscall(SYS_futex, shm + C_READY, FUTEX_WAKE, 0x7fffffff, 0, 0, 0);
+  }
+  signal(sig, SIG_DFL);
+  raise(sig);
+}
+static void crash_guard(void) {
+  static char alt[65536];
+  stack_t ss = {.ss_sp = alt, .ss_size = sizeof alt};
+  sigaltstack(&ss, NULL);
+  struct sigaction sa = {.sa_handler = crash_handler, .sa_flags = SA_ONSTACK | SA_RESETHAND};
+  sigemptyset(&sa.sa_mask);
+  int sigs[] = {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT};
+  for (unsigned i = 0; i < sizeof sigs / sizeof sigs[0]; i++) sigaction(sigs[i], &sa, NULL);
+}
 static void wake(uint32_t off) { syscall(SYS_futex, shm + off, FUTEX_WAKE, 0x7fffffff, 0, 0, 0); }
 static void wait_change(uint32_t off, uint32_t seen) { syscall(SYS_futex, shm + off, FUTEX_WAIT, seen, 0, 0, 0); }
 
@@ -857,7 +889,9 @@ static void build_pipe(Pipe *P) {
   VkComputePipelineCreateInfo cpi = {.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, .layout = layout,
                                      .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_COMPUTE_BIT,
                                                .module = P->sm, .pName = P->name}};
+  building = P->name;
   VK(vkCreateComputePipelines(dev, pcache, 1, &cpi, 0, &P->pipe));
+  building = NULL;
   trace("pipeline", P->name, t0);
 }
 
@@ -1168,6 +1202,7 @@ int main(void) {
   if ((heap_off != LIST_OFF && heap_off != LIST_OFF + 512*STEP_SIZE && heap_off != LIST_OFF + MAX_STEPS*STEP_SIZE) || heap_off >= shm_size || heap_off % 4096) { fprintf(stderr, "{\"err\":\"rigvk_bad_heap_off\"}\n"); return 1; }
   heap_size = shm_size - heap_off;
   import_env(parent);
+  crash_guard();
   trace_time = getenv("RIGVK_TIME") != NULL;
   uint64_t t_init = now_us();
   init_vulkan();

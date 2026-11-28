@@ -69,6 +69,8 @@ class Gen:
             elif k < 0.6:
                 if s.gen_if(depth, loops):
                     return True
+            elif k < 0.68 and len(loops) < 2:
+                s.gen_hl(depth, loops)
             elif k < 0.8 and len(loops) < 3:
                 s.gen_loop(depth, loops)
             elif loops:
@@ -116,6 +118,41 @@ class Gen:
         s.start(j)
         return False
 
+    def gen_hl(s, depth, loops):
+        r = s.r
+        d = len(loops)
+        cv, iv = "c" + str(d), "c" + str(d + 1)
+        h, w, ih, ib, ex = s.lbl(), s.lbl(), s.lbl(), s.lbl(), s.lbl()
+        s.finish(f"br {h}{s.args({cv: '0:i64'})}")
+        s.start(h)
+        c = s.tmp()
+        s.cur.append(f"  {c}: bool = lt.i64 {s.names[cv]}, {r.randint(1, 4)}:i64")
+        s.finish(f"br {c}, {w}{s.args()}, {ex}{s.args()}")
+        s.start(w)
+        s.assign()
+        s.finish(f"br {ih}{s.args({iv: '0:i64'})}")
+        s.start(ih)
+        k = s.tmp()
+        s.cur.append(f"  {k}: bool = lt.i64 {s.names[iv]}, {r.randint(1, 4)}:i64")
+        t = s.tmp()
+        s.cur.append(f"  {t}: i64 = add.i64 {s.names[cv]}, 1:i64")
+        s.finish(f"br {k}, {ib}{s.args()}, {h}{s.args({cv: t})}")
+        s.start(ib)
+        s.assign()
+        if r.random() < 0.4:
+            cc = s.cond()
+            b2 = s.lbl()
+            s.finish(f"br {cc}, {ex}{s.args()}, {b2}{s.args()}")
+            s.start(b2)
+        if r.random() < 0.5 and depth < 3:
+            if s.gen_if(depth + 1, loops + [(h, ex, None, d, True), (ih, ex, None, d + 1, True)]):
+                s.start(s.lbl())
+                s.assign()
+        t2 = s.tmp()
+        s.cur.append(f"  {t2}: i64 = add.i64 {s.names[iv]}, 1:i64")
+        s.finish(f"br {ih}{s.args({iv: t2})}")
+        s.start(ex)
+
     def gen_loop(s, depth, loops):
         r = s.r
         d = len(loops)
@@ -126,8 +163,20 @@ class Gen:
         lim = r.randint(1, 5)
         c = s.tmp()
         s.cur.append(f"  {c}: bool = lt.i64 {s.names[cv]}, {lim}:i64")
-        s.finish(f"br {c}, {body}{s.args()}, {ex}{s.args()}")
-        s.start(body)
+        dirx = loops and r.random() < 0.3
+        if dirx:
+            oh, oex, ocont, od, odir = r.choice(loops)
+            t = s.tmp()
+            s.cur.append(f"  {t}: i64 = add.i64 {s.names['c' + str(od)]}, 1:i64")
+            s.finish(f"br {c}, {body}{s.args()}, {oh}{s.args({'c' + str(od): t})}")
+            s.start(body)
+            b2 = s.lbl()
+            cc = s.cond()
+            s.finish(f"br {cc}, {ex}{s.args()}, {b2}{s.args()}")
+            s.start(b2)
+        else:
+            s.finish(f"br {c}, {body}{s.args()}, {ex}{s.args()}")
+            s.start(body)
         style = None if MIXED else r.random() < 0.4
         if not s.stmts(depth + 1, loops + [(h, ex, cont, d, style)]):
             s.finish(f"br {cont}{s.args()}")

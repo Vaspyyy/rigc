@@ -249,8 +249,9 @@ echo "$map" | grep -q '"name":"main"[^}]*"does":\["call"\]' && ok map:does || ba
 err effect_violation
 err effect_violation_pure effect_violation
 err unknown_effect
+err noinline_both syntax
 
-GPU_E2E="e2e_texture_heap e2e_calls e2e_vram stencil e2e_fpops e2e_math e2e_cfg e2e_i32 e2e_trans e2e_vec4 e2e_vec4ops e2e_i32x4 e2e_uns e2e_atomics e2e_atomicf e2e_shared e2e_tex e2e_kcpu e2e_async e2e_export e2e_cfg2"
+GPU_E2E="e2e_texture_heap e2e_calls e2e_vram stencil e2e_fpops e2e_math e2e_cfg e2e_i32 e2e_trans e2e_vec4 e2e_vec4ops e2e_i32x4 e2e_uns e2e_atomics e2e_atomicf e2e_shared e2e_tex e2e_kcpu e2e_async e2e_export e2e_cfg2 e2e_noinline e2e_nestloop"
 GPU_VAL="dup_types tex_ops e2e_pcache e2e_signal e2e_listcost e2e_contract"
 export RIGVK_PIPELINE_CACHE="$T/pcache_suite"
 for k in kernels e2e $GPU_E2E $GPU_VAL; do
@@ -264,6 +265,11 @@ b = open(sys.argv[1], "rb").read(); s = open(sys.argv[2], "rb").read()
 i = b.find(s)
 sys.exit(0 if i >= 8 and int.from_bytes(b[i - 8:i], "little") == len(s) else 1)
 PY
+if command -v spirv-dis >/dev/null; then
+  ni=$(spirv-dis "$T/e2e_noinline.spv" | grep -c 'OpFunction .*DontInline')
+  other=0; for k in kernels e2e $GPU_E2E $GPU_VAL; do [ "$k" = e2e_noinline ] || other=$((other + $(spirv-dis "$T/$k.spv" | grep -c 'DontInline'))); done
+  [ "$ni" = 1 ] && [ "$other" = 0 ] && ok spirv:noinline:dontinline_exactly_marked || bad spirv:noinline:dontinline_exactly_marked "marked $ni others $other"
+fi
 if command -v spirv-val >/dev/null; then
   for k in kernels e2e $GPU_E2E $GPU_VAL; do
     spirv-val --target-env vulkan1.2 "$T/$k.spv" 2>"$T/$k.val" && ok "spirv_val:$k" || bad "spirv_val:$k" "$(head -3 "$T/$k.val")"
@@ -306,6 +312,12 @@ if [ -f /usr/include/vulkan/vulkan.h ] && make -s build/rigvk >/dev/null 2>&1 &&
       [ "$o" = open=0 ] && grep -qE '"waited_ms":([3-9][0-9]{2}|[1-9][0-9]{3,})\}$' "$T/vw.err" && ok gpu:vram_budget:wait_timeout || bad gpu:vram_budget:wait_timeout "$o $(cat "$T/vw.err")"
     else bad gpu:vram_budget:build failed; fi
   else echo '{"test":"gpu:vram_budget","skipped":"no VK_EXT_memory_budget"}'; fi
+  if cc -std=c11 -O2 -pthread tools/rigvk.c tests/gpu/driver_crash.c -Wl,--wrap=vkCreateComputePipelines -lvulkan -o "$T/rigvk_crash" && $R tests/gpu/driver_crash.rig -o "$T/driver_crash"; then
+    o=$( (ulimit -c 0; RIGVK_PIPELINE_CACHE=off RIGVK_TEST_CRASH=1 timeout 30 "$T/driver_crash" "$T/rigvk_crash") 2>"$T/crash.err")
+    [ "$o" = status=-8 ] && [ "$(cat "$T/crash.err")" = '{"err":"rigvk_driver_crash","signal":11,"entry":"crashme"}' ] && ok gpu:driver_crash:reported || bad gpu:driver_crash:reported "$o $(cat "$T/crash.err")"
+    o=$(RIGVK_PIPELINE_CACHE=off timeout 30 "$T/driver_crash" "$T/rigvk_crash" 2>&1)
+    [ "$o" = status=0 ] && ok gpu:driver_crash:no_crash_normal || bad gpu:driver_crash:no_crash_normal "$o"
+  else bad gpu:driver_crash:build failed; fi
   if cc tools/rigvk.c tests/gpu/texture_oom.c -Wl,--wrap=vkCreateImageView -lvulkan -o "$T/rigvk_texture_oom" &&
      $R tests/gpu/texture_oom.rig -o "$T/texture_oom" && timeout 15 "$T/texture_oom" "$T/rigvk_texture_oom"; then ok gpu:texture_oom
   else bad gpu:texture_oom failed; fi
@@ -345,9 +357,9 @@ if [ -f /usr/include/vulkan/vulkan.h ] && make -s build/rigvk >/dev/null 2>&1 &&
     s3=$(timeout 60 "$T/gpu_e2e_signal" copy 2>/dev/null); c3=$?
     [ "$c3:$s3" = "0:mode=2" ] && ok gpu:signal:copy_mode || bad gpu:signal:copy_mode "exit $c3 out $s3"
   else echo '{"test":"gpu:signal","skipped":"no render node"}'; fi
-  for seed in 11 22 33 44 55 66; do
+  for seed in 11 22 33 44 55 66 77 88 99; do
     python3 tools/kcfgfuzz.py $seed 12 $([ $((seed % 2)) = 0 ] && echo mixed) > "$T/kcfg$seed.rig"
-    if $R "$T/kcfg$seed.rig" -o "$T/kcfg$seed" --spirv "$T/kcfg$seed.spv" 2>"$T/kcfg$seed.err" && spirv-val --target-env vulkan1.2 "$T/kcfg$seed.spv" 2>>"$T/kcfg$seed.err" && timeout 60 "$T/kcfg$seed" >/dev/null 2>&1; then ok "gpu:kcfgfuzz:seed$seed"
+    if $R "$T/kcfg$seed.rig" -o "$T/kcfg$seed" --spirv "$T/kcfg$seed.spv" 2>"$T/kcfg$seed.err" && spirv-val --target-env vulkan1.2 "$T/kcfg$seed.spv" 2>>"$T/kcfg$seed.err" && timeout 60 "$T/kcfg$seed" >/dev/null 2>>"$T/kcfg$seed.err"; then ok "gpu:kcfgfuzz:seed$seed"
     else bad "gpu:kcfgfuzz:seed$seed" "$(head -c 300 "$T/kcfg$seed.err")"; fi
   done
   $R tests/gpu/lifecycle.rig -o "$T/gpu_lifecycle" && timeout 30 python3 tests/gpu/lifecycle.py "$T" && ok gpu:lifecycle || bad gpu:lifecycle failed
