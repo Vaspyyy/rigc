@@ -307,7 +307,7 @@ if [ -d /usr/include/vk_video ]; then
     && ok vkstd:regen || bad vkstd:regen "std/vkvideo.rig differs from the headers in /usr/include/vk_video"
 else echo '{"test":"vkstd:regen","skipped":"no /usr/include/vk_video"}'; fi
 GPU_E2E="e2e_texture_heap e2e_calls e2e_vram stencil e2e_fpops e2e_math e2e_cfg e2e_i32 e2e_trans e2e_vec4 e2e_vec4ops e2e_i32x4 e2e_uns e2e_atomics e2e_atomicf e2e_shared e2e_tex e2e_kcpu e2e_async e2e_export e2e_cfg2 e2e_noinline e2e_nestloop e2e_subgroup e2e_bricks e2e_half e2e_spec"
-GPU_VAL="dup_types tex_ops e2e_pcache e2e_signal e2e_listcost e2e_contract video"
+GPU_VAL="dup_types tex_ops e2e_pcache e2e_signal e2e_listcost e2e_contract video e2e_chain"
 export RIGVK_PIPELINE_CACHE="$T/pcache_suite"
 export RIGVK_VRAM_WAIT_MS="${RIGVK_VRAM_WAIT_MS:-20000}"
 gpu_q=${RIGVK_GPU_SLOTS-machine}; unset RIGVK_GPU_SLOTS
@@ -710,6 +710,16 @@ closed 0" ] && echo "$o2" | grep -qE '"reason":"timeout",.*"blocked":"clients",.
     s3=$(timeout 60 "$T/gpu_e2e_signal" copy 2>/dev/null); c3=$?
     [ "$c3:$s3" = "0:mode=2" ] && ok gpu:signal:copy_mode || bad gpu:signal:copy_mode "exit $c3 out $s3"
   else echo '{"test":"gpu:signal","skipped":"no render node"}'; fi
+  cw='{"err":"rigvk_invalid_step"}
+{"gpu_contract":"check","fn":"chk","check":0,"gid":[5,0,0],"a":5,"b":5,"failures":1}'; cw1=$cw; cw2=$cw
+  if ls /dev/dri/renderD* >/dev/null 2>&1; then cw2="$cw
+{\"err\":\"rigvk_chain\",\"reason\":\"cpu_signal\"}"; echo "$VI" | grep -q VK_KHR_external_semaphore_fd || cw1=$cw2; fi
+  ce=$(timeout 120 "$T/gpu_e2e_chain" 2>&1 >/dev/null); cc=$?
+  [ "$cc:$ce" = "0:$cw1" ] && ok gpu:chain || bad gpu:chain "exit $cc err $(echo "$ce" | head -c 300)"
+  ce=$(RIGVK_SYNC_CPU=1 timeout 120 "$T/gpu_e2e_chain" 2>&1 >/dev/null); cc=$?
+  [ "$cc:$ce" = "0:$cw2" ] && ok gpu:chain:cpu_signal_refused || bad gpu:chain:cpu_signal_refused "exit $cc err $(echo "$ce" | head -c 300)"
+  ce=$(timeout 60 "$T/gpu_e2e_chain" copy 2>&1 >/dev/null); cc=$?
+  [ "$cc:$ce" = '0:{"err":"rigvk_chain","reason":"copy_mode"}' ] && ok gpu:chain:copy_mode_refused || bad gpu:chain:copy_mode_refused "exit $cc err $(echo "$ce" | head -c 300)"
   for seed in 11 22 33 44 55 66 77 88 99; do
     python3 tools/kcfgfuzz.py $seed 12 $([ $((seed % 2)) = 0 ] && echo mixed) > "$T/kcfg$seed.rig"
     if $R "$T/kcfg$seed.rig" -o "$T/kcfg$seed" --spirv "$T/kcfg$seed.spv" 2>"$T/kcfg$seed.err" && spirv-val --target-env vulkan1.2 "$T/kcfg$seed.spv" 2>>"$T/kcfg$seed.err" && timeout 60 "$T/kcfg$seed" >/dev/null 2>>"$T/kcfg$seed.err"; then ok "gpu:kcfgfuzz:seed$seed"

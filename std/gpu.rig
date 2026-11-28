@@ -378,6 +378,50 @@ wait:
   ret %st
 }
 
+fn gpu_submit_chain(%g: ptr) -> i64 {
+entry:
+  %r: i64 = call gpu_submit_chain_signal(%g, 0:i64)
+  ret %r
+}
+
+fn gpu_submit_chain_signal(%g: ptr, %point: i64) -> i64 {
+entry:
+  %sp: ptr = ptradd.ptr %g, $GPU_SIGNAL
+  store.i64 %sp, %point
+  %r: i64 = call gpu_request(%g, $GPU_CMD_CHAIN)
+  ret %r
+}
+
+fn gpu_poll_seq(%g: ptr, %seq: i64) -> i64 {
+entry:
+  %xp: ptr = ptradd.ptr %g, $GPU_GX
+  store.i64 %xp, %seq
+  %r: i64 = call gpu_request(%g, $GPU_CMD_CHAIN_POLL)
+  ret %r
+}
+
+fn gpu_wait_seq(%g: ptr, %seq: i64) -> i64 {
+entry:
+  %xp: ptr = ptradd.ptr %g, $GPU_GX
+  store.i64 %xp, %seq
+  %r: i64 = call gpu_request(%g, $GPU_CMD_CHAIN_WAIT)
+  ret %r
+}
+
+fn gpu_chain_steps(%g: ptr, %seq: i64, %dst: ptr) -> i64 {
+entry:
+  %heap: ptr = call gpu_heap(%g)
+  %d: i64 = ptrtoint.i64 %dst
+  %h: i64 = ptrtoint.i64 %heap
+  %off: i64 = sub.i64 %d, %h
+  %xp: ptr = ptradd.ptr %g, $GPU_GX
+  store.i64 %xp, %seq
+  %yp: ptr = ptradd.ptr %g, $GPU_GY
+  store.i64 %yp, %off
+  %r: i64 = call gpu_request(%g, $GPU_CMD_CHAIN_STEPS)
+  ret %r
+}
+
 fn gpu_submit_async(%g: ptr) -> i64 {
 entry:
   %r: i64 = call gpu_submit_async_signal(%g, 0:i64)
@@ -992,6 +1036,10 @@ const GPU_ONE_NS: i64 = add.i64 $GPU_ONE, $GPU_REC_NS
 const GPU_CMD_VIDEO_CAPS: i64 = 10:i64
 const GPU_CMD_VIDEO_SESSION: i64 = 11:i64
 const GPU_CMD_ONE: i64 = 12:i64
+const GPU_CMD_CHAIN: i64 = 13:i64
+const GPU_CMD_CHAIN_POLL: i64 = 14:i64
+const GPU_CMD_CHAIN_WAIT: i64 = 15:i64
+const GPU_CMD_CHAIN_STEPS: i64 = 16:i64
 const GPU_STEP_VIDEO_DECODE: i64 = 9:i64
 const GPU_STEP_VIDEO_COPY: i64 = 10:i64
 const GPU_VIDEO_UNSUPPORTED: i64 = -10:i64

@@ -29,6 +29,7 @@ enum {
 };
 enum { CMD_DISPATCH = 1, CMD_QUIT = 2, CMD_SUBMIT, CMD_PREPARE, CMD_TEX_CREATE, CMD_TEX_DESTROY, CMD_TEX_EXPORT, CMD_TEX_INFO };
 enum { C_SUBGROUP = 848, C_STORAGE16 = 856, C_SPEC = 864, STEP_INDIRECT = 11, STEP_INDIRECT_REUSE = 12, MAX_PUBLISHED = 16 };
+enum { CMD_CHAIN = 13, CMD_CHAIN_POLL = 14, CMD_CHAIN_WAIT = 15, CMD_CHAIN_STEPS = 16, NCHAIN = 4 };
 enum { C_GC_COUNT = 816, C_GC_ON = 824, C_GC_REC = 2048, GC_MAX = 256, GC_REC = 32, GC_COPY = 16, GC_PRINT = 8, PC_RING = 128 };
 enum { CMD_TIMELINE = 9, C_SIGNAL = 792, C_TL_FD = 800, C_TL_MODE = 808, TL_SYNC_FILE = 1, TL_CPU = 2 };
 enum { C_PCACHE = 776, C_PCACHE_BYTES = 784, PC_OFF = 0, PC_LOADED = 1, PC_EMPTY = 2, PC_REJECTED = 3, PC_MAX_FILE = 256 << 20 };
@@ -970,7 +971,7 @@ static void init_vulkan(void) {
     *ctl(C_TEXTURES) = 1;
   }
   if (props.limits.maxPushConstantsSize >= PC_BYTES + 8) {
-    VkBufferCreateInfo gci = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = 64 + (GC_MAX + 1) * GC_REC,
+    VkBufferCreateInfo gci = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = (1 + NCHAIN) * (64 + (GC_MAX + 1) * GC_REC),
                               .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT};
     VK(vkCreateBuffer(dev, &gci, NULL, &gcbuf));
     VkMemoryRequirements greq;
@@ -2216,6 +2217,7 @@ static int submit_video(Step *steps, uint64_t count) {
 }
 
 static int submit_plain(Step *steps, uint64_t count);
+static int chain_mode;
 static int submit(Step *steps, uint64_t count) {
   *ctl(C_GC_COUNT) = 0;
   if (count > MAX_STEPS) return invalid();
@@ -2284,6 +2286,15 @@ static int submit_plain(Step *steps, uint64_t count) {
   VK(vkResetFences(dev, 1, &fence));
   VK(vkQueueSubmit(queue, 1, &si, fence));
   tl_attach();
+  if (chain_mode) {
+    for (int i = 0; i < 2; ++i) dummy[i].initialized = 1;
+    for (int i = 0; i < TEX_COUNT; ++i) {
+      textures[i].initialized = !!textures[i].image;
+      if (descriptors && export_moves(i, skip)) textures[i].foreign = 1;
+    }
+    if (pending_point) VK(vkWaitForFences(dev, 1, &fence, VK_TRUE, UINT64_MAX));
+    return 0;
+  }
   VK(vkWaitForFences(dev, 1, &fence, VK_TRUE, UINT64_MAX));
   if (queries) {
     uint64_t ticks[MAX_STEPS+1], mask = UINT64_MAX >> (64-timestamp_bits);
@@ -2299,6 +2310,127 @@ static int submit_plain(Step *steps, uint64_t count) {
   }
   if (copy_mode) memcpy(shm + heap_off, devmap, heap_size);
   return gc_report();
+}
+
+typedef struct { VkCommandBuffer cmd; VkFence fence; VkQueryPool q; uint64_t seq, count; int busy; } ChainSlot;
+typedef struct { uint64_t seq, ns, count, gc_count; int64_t status; uint64_t step_ns[MAX_STEPS]; uint8_t gcrec[GC_COPY * GC_REC]; } ChainRes;
+static ChainSlot cslot[NCHAIN];
+static ChainRes cres[NCHAIN];
+static uint64_t chain_last, chain_done;
+static int chain_ready;
+static const size_t GC_RING = 64 + (GC_MAX + 1) * GC_REC;
+
+static void chain_setup(void) {
+  if (chain_ready) return;
+  chain_ready = 1;
+  for (int k = 0; k < NCHAIN; ++k) {
+    VkCommandBufferAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = cpool, .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1};
+    VK(vkAllocateCommandBuffers(dev, &ai, &cslot[k].cmd));
+    VkFenceCreateInfo fci = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+    VK(vkCreateFence(dev, &fci, 0, &cslot[k].fence));
+    if (queries) {
+      VkQueryPoolCreateInfo qi = {.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, .queryType = VK_QUERY_TYPE_TIMESTAMP, .queryCount = MAX_STEPS+1};
+      VK(vkCreateQueryPool(dev, &qi, 0, &cslot[k].q));
+    }
+  }
+}
+
+static void chain_finish(int k) {
+  ChainSlot *s = &cslot[k];
+  VK(vkWaitForFences(dev, 1, &s->fence, VK_TRUE, UINT64_MAX));
+  ChainRes *r = &cres[s->seq % NCHAIN];
+  memset(r, 0, offsetof(ChainRes, step_ns));
+  r->seq = s->seq;
+  r->count = s->count;
+  if (s->q && s->count) {
+    uint64_t ticks[MAX_STEPS+1], mask = UINT64_MAX >> (64-timestamp_bits);
+    VK(vkGetQueryPoolResults(dev, s->q, 0, s->count+1, (s->count+1)*8, ticks, 8, VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT));
+    double period = props.limits.timestampPeriod;
+    r->ns = ((ticks[s->count]-ticks[0]) & mask)*period;
+    for (uint64_t i = 0; i < s->count; ++i) r->step_ns[i] = ((ticks[i+1]-ticks[i]) & mask)*period;
+  }
+  uint8_t *map0 = gcmap;
+  if (gc_ok) gcmap = map0 + (size_t)(k + 1) * GC_RING;
+  *ctl(C_GC_COUNT) = 0;
+  r->status = gc_report();
+  r->gc_count = *ctl(C_GC_COUNT);
+  if (r->gc_count) memcpy(r->gcrec, shm + C_GC_REC, sizeof r->gcrec);
+  gcmap = map0;
+  s->busy = 0;
+  chain_done = s->seq;
+}
+
+static int chain_oldest(void) {
+  int k = -1;
+  for (int i = 0; i < NCHAIN; ++i) if (cslot[i].busy && (k < 0 || cslot[i].seq < cslot[k].seq)) k = i;
+  return k;
+}
+
+static void chain_collect(void) {
+  for (int k; (k = chain_oldest()) >= 0 && vkGetFenceStatus(dev, cslot[k].fence) == VK_SUCCESS;) chain_finish(k);
+}
+
+static void chain_drain(void) {
+  for (int k; (k = chain_oldest()) >= 0;) chain_finish(k);
+}
+
+static int64_t chain_refuse(const char *why) {
+  fprintf(stderr, "{\"err\":\"rigvk_chain\",\"reason\":\"%s\"}\n", why);
+  return -1;
+}
+
+static int64_t chain_submit(Step *steps, uint64_t count) {
+  if (copy_mode) return chain_refuse("copy_mode");
+  for (uint64_t i = 0; i < count; ++i) if (steps[i].kind == STEP_DECODE) return chain_refuse("video");
+  if (pending_point && tl_mode != TL_SYNC_FILE) return chain_refuse("cpu_signal");
+  chain_setup();
+  chain_collect();
+  int k = -1;
+  for (int i = 0; i < NCHAIN && k < 0; ++i) if (!cslot[i].busy) k = i;
+  if (k < 0) { chain_finish(chain_oldest()); for (int i = 0; i < NCHAIN && k < 0; ++i) if (!cslot[i].busy) k = i; }
+  VkCommandBuffer c0 = cmd;
+  VkFence f0 = fence;
+  VkQueryPool q0 = queries;
+  uint8_t *m0 = gcmap;
+  uint64_t a0 = gc_addr;
+  cmd = cslot[k].cmd;
+  fence = cslot[k].fence;
+  queries = cslot[k].q;
+  if (gc_ok) { gcmap = m0 + (size_t)(k + 1) * GC_RING; gc_addr = a0 + (uint64_t)(k + 1) * GC_RING; }
+  chain_mode = 1;
+  int r = submit(steps, count);
+  chain_mode = 0;
+  cmd = c0; fence = f0; queries = q0; gcmap = m0; gc_addr = a0;
+  if (r) return r;
+  cslot[k].busy = 1;
+  cslot[k].seq = ++chain_last;
+  cslot[k].count = count;
+  return (int64_t)cslot[k].seq;
+}
+
+static int64_t chain_poll(uint64_t seq) {
+  chain_collect();
+  if (!seq || seq > chain_last) return -1;
+  return seq <= chain_done;
+}
+
+static int64_t chain_wait(uint64_t seq) {
+  if (!seq || seq > chain_last) return -1;
+  while (chain_done < seq) chain_finish(chain_oldest());
+  ChainRes *r = &cres[seq % NCHAIN];
+  if (r->seq != seq) return -1;
+  *ctl(C_NS) = r->ns;
+  *ctl(C_GC_COUNT) = r->gc_count;
+  if (r->gc_count) memcpy(shm + C_GC_REC, r->gcrec, sizeof r->gcrec);
+  return r->status;
+}
+
+static int64_t chain_steps(uint64_t seq, uint64_t off) {
+  chain_collect();
+  ChainRes *r = &cres[seq % NCHAIN];
+  if (!seq || seq > chain_done || r->seq != seq || off % 8 || off > heap_size || r->count * 8 > heap_size - off) return -1;
+  memcpy(shm + heap_off + off, r->step_ns, r->count * 8);
+  return (int64_t)r->count;
 }
 
 static int slot_fd = -1;
@@ -2907,7 +3039,8 @@ int main(int argc, char **argv) {
     if (r == seen) { wait_change(C_REQ, seen); continue; }
     seen = active_seq = r;
     uint64_t c = *ctl(C_CMD);
-    pending_point = c == CMD_SUBMIT && drm_fd >= 0 ? *ctl(C_SIGNAL) : 0;
+    pending_point = (c == CMD_SUBMIT || c == CMD_CHAIN) && drm_fd >= 0 ? *ctl(C_SIGNAL) : 0;
+    if (c != CMD_CHAIN && c != CMD_CHAIN_POLL && c != CMD_CHAIN_WAIT && c != CMD_CHAIN_STEPS) chain_drain();
     if (c == CMD_QUIT) { cache_save(); *ctl(C_DONE) = r; wake(C_DONE); break; }
     if (c == CMD_DISPATCH) {
       Step step = {.kind = 1, .a = *ctl(C_GX), .b = *ctl(C_GY), .c = *ctl(C_GZ)};
@@ -2927,6 +3060,14 @@ int main(int argc, char **argv) {
       *ctl(C_STATUS) = submit((Step *)(shm+LIST_OFF), *ctl(C_COUNT));
       trace("submit", "", t0);
     }
+    else if (c == CMD_CHAIN && heap_off > LIST_OFF && *ctl(C_COUNT) <= (heap_off-LIST_OFF)/STEP_SIZE) {
+      uint64_t t0 = now_us();
+      *ctl(C_STATUS) = (uint64_t)chain_submit((Step *)(shm+LIST_OFF), *ctl(C_COUNT));
+      trace("chain", "", t0);
+    }
+    else if (c == CMD_CHAIN_POLL) *ctl(C_STATUS) = (uint64_t)chain_poll(*ctl(C_GX));
+    else if (c == CMD_CHAIN_WAIT) *ctl(C_STATUS) = (uint64_t)chain_wait(*ctl(C_GX));
+    else if (c == CMD_CHAIN_STEPS) *ctl(C_STATUS) = (uint64_t)chain_steps(*ctl(C_GX), *ctl(C_GY));
     else if (c == CMD_TIMELINE) *ctl(C_STATUS) = timeline_request();
     else if (c == CMD_VIDEO_CAPS) *ctl(C_STATUS) = (uint64_t)(int64_t)video_caps_request();
     else if (c == CMD_VIDEO_SESSION) *ctl(C_STATUS) = (uint64_t)(int64_t)video_session_request();
@@ -2949,6 +3090,10 @@ int main(int argc, char **argv) {
   vkDestroyCommandPool(dev, cpool, NULL);
   vkDestroyFence(dev, fence, NULL);
   vkDestroyQueryPool(dev, queries, NULL);
+  for (int k = 0; k < NCHAIN; ++k) {
+    if (cslot[k].fence) vkDestroyFence(dev, cslot[k].fence, NULL);
+    if (cslot[k].q) vkDestroyQueryPool(dev, cslot[k].q, NULL);
+  }
   for (size_t i = 0; i < npipes; ++i) {
     vkDestroyPipeline(dev, pipes[i].pipe, NULL);
     vkDestroyShaderModule(dev, pipes[i].sm, NULL);
