@@ -322,6 +322,7 @@ static int submit(Step *steps, uint64_t count) {
 }
 
 int main(void) {
+  if (!freopen("/dev/null", "w", stdout)) { fprintf(stderr, "{\"err\":\"rigvk_stdout\"}\n"); return 1; }
   struct stat sb;
   if (fstat(3, &sb) || sb.st_size < 8192) { fprintf(stderr, "{\"err\":\"rigvk_no_shm\"}\n"); return 1; }
   shm_size = (uint64_t)sb.st_size;

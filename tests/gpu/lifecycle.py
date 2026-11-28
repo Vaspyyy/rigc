@@ -12,21 +12,39 @@ client = tmp / "gpu_lifecycle"
 helper = "build/rigvk"
 # Reap the orphan ourselves, so a zombie cannot satisfy the exit oracle.
 assert ctypes.CDLL(None).prctl(36, 1, 0, 0, 0) == 0
-with subprocess.Popen([client, helper], stdout=subprocess.PIPE) as parent:
-    try:
-        assert select.select([parent.stdout], [], [], 5)[0]
-        raw = parent.stdout.read(8)
-        assert len(raw) == 8
-        pid = int.from_bytes(raw, "little")
-        pidfd = os.pidfd_open(pid)
-    finally:
-        parent.kill()
-        parent.wait()
-    try:
-        assert select.select([pidfd], [], [], 5)[0]
-        assert os.waitpid(pid, 0)[1] == signal.SIGKILL
-    finally:
-        os.close(pidfd)
+for normal_exit in (True, False):
+    with subprocess.Popen([client, helper], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE) as parent:
+        pidfd = None
+        try:
+            assert select.select([parent.stdout], [], [], 5)[0], "missing helper pid"
+            raw = os.read(parent.stdout.fileno(), 8)
+            assert len(raw) == 8
+            pid = int.from_bytes(raw, "little")
+            pidfd = os.pidfd_open(pid)
+            assert select.select([parent.stdout], [], [], 5)[0], "helper holds stdout open"
+            assert os.read(parent.stdout.fileno(), 1) == b""
+            assert parent.poll() is None
+            if normal_exit:
+                parent.stdin.close()
+            else:
+                parent.kill()
+            assert parent.wait(timeout=5) == (0 if normal_exit else -signal.SIGKILL)
+            assert select.select([pidfd], [], [], 5)[0], "helper survived parent exit"
+            assert os.waitpid(pid, 0)[1] == signal.SIGKILL
+            assert select.select([parent.stderr], [], [], 5)[0], "stderr pipe still open"
+            assert os.read(parent.stderr.fileno(), 1) == b""
+        finally:
+            parent.kill()
+            parent.wait()
+            if pidfd is not None:
+                try:
+                    signal.pidfd_send_signal(pidfd, signal.SIGKILL)
+                    os.waitpid(pid, 0)
+                except ProcessLookupError:
+                    pass
+                finally:
+                    os.close(pidfd)
 subprocess.run([client, helper, "kill", "helper"], check=True, timeout=8)
 wrapper = tmp / "device_loss.c"
 wrapper.write_text('''#include <vulkan/vulkan.h>

@@ -13,8 +13,10 @@ mode:
   br %orphan, publish, inject
 publish:
   %w: i64 = syscall 1:i64, 1:i64, %pp, 8:i64
-  %pause: i64 = syscall 34:i64
-  ret 1:i64
+  %closed: i64 = syscall 3:i64, 1:i64
+  %byte: ptr = alloca 8:i64
+  %read: i64 = syscall 0:i64, 0:i64, %byte, 1:i64
+  ret %read
 inject:
   %kill: bool = eq.i64 %argc, 4:i64
   br %kill, terminate, run

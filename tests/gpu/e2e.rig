@@ -111,6 +111,9 @@ entry:
 loaded:
   %mod: ptr = spirv_module
   %lr: i64 = call gpu_load(%g, %mod)
+  %loaded: bool = eq.i64 %lr, 0:i64
+  br %loaded, init, close(11:i64)
+init:
   %heap: ptr = call gpu_heap(%g)
   %y: ptr = ptradd.ptr %heap, 4096:i64
   br fill(0:i64)
@@ -139,7 +142,7 @@ go:
   %name: ptr = str "saxpy\0"
   %st: i64 = call gpu_dispatch(%g, %name, 16:i64, 1:i64, 1:i64)
   %stok: bool = eq.i64 %st, 0:i64
-  br %stok, check(0:i64), e11
+  br %stok, check(0:i64), close(11:i64)
 check(%j: i64):
   %more2: bool = lt.i64 %j, 1000:i64
   br %more2, chk(%j), k2
@@ -153,7 +156,7 @@ chk(%k: i64):
   %want: i64 = add.i64 %k2x, 1:i64
   %same: bool = eq.i64 %vi, %want
   %k3: i64 = add.i64 %k, 1:i64
-  br %same, check(%k3), e12
+  br %same, check(%k3), close(12:i64)
 k2:
   %out: ptr = ptradd.ptr %heap, 65536:i64
   %dout: ptr = call gpu_addr(%g, %out)
@@ -162,7 +165,7 @@ k2:
   %name2: ptr = str "sumsq\0"
   %st2: i64 = call gpu_dispatch(%g, %name2, 4:i64, 1:i64, 1:i64)
   %st2ok: bool = eq.i64 %st2, 0:i64
-  br %st2ok, c2(0:i64, 0:i64), e13
+  br %st2ok, c2(0:i64, 0:i64), close(13:i64)
 c2(%i3: i64, %acc: i64):
   %more3: bool = lt.i64 %i3, 100:i64
   br %more3, c2b(%i3, %acc), fin
@@ -181,7 +184,7 @@ c2b(%i4: i64, %acc4: i64):
   %got: i64 = load.i64 %p3
   %eq3: bool = eq.i64 %got, %wantv
   %i5: i64 = add.i64 %i4, 1:i64
-  br %eq3, c2(%i5, %acc5), e14
+  br %eq3, c2(%i5, %acc5), close(14:i64)
 fin:
   %fb: ptr = ptradd.ptr %heap, 131072:i64
   br ffill(0:i64)
@@ -200,7 +203,7 @@ fgo:
   %name3: ptr = str "flip32\0"
   %st3: i64 = call gpu_dispatch(%g, %name3, 1:i64, 1:i64, 1:i64)
   %st3ok: bool = eq.i64 %st3, 0:i64
-  br %st3ok, fchk(0:i64), e15
+  br %st3ok, fchk(0:i64), close(15:i64)
 fchk(%ci: i64):
   %cmore: bool = lt.i64 %ci, 64:i64
   br %cmore, fchk2(%ci), done2
@@ -212,7 +215,7 @@ fchk2(%cj: i64):
   %cwant: i64 = sub.i64 1:i64, %cbit
   %cok: bool = eq.i64 %cv, %cwant
   %cj2: i64 = add.i64 %cj, 1:i64
-  br %cok, fchk(%cj2), e16
+  br %cok, fchk(%cj2), close(16:i64)
 done2:
   %mb: ptr = ptradd.ptr %heap, 196608:i64
   %dmb: ptr = call gpu_addr(%g, %mb)
@@ -221,7 +224,7 @@ done2:
   %name4: ptr = str "mathk\0"
   %st4: i64 = call gpu_dispatch(%g, %name4, 1:i64, 1:i64, 1:i64)
   %st4ok: bool = eq.i64 %st4, 0:i64
-  br %st4ok, mchk(0:i64), e17
+  br %st4ok, mchk(0:i64), close(17:i64)
 mchk(%mi: i64):
   %mmore: bool = lt.i64 %mi, 64:i64
   br %mmore, mchk2(%mi), done3
@@ -259,27 +262,15 @@ mchk2(%mj: i64):
   %okab: bool = and.bool %oka, %okb
   %mok: bool = and.bool %ok023, %okab
   %mj2: i64 = add.i64 %mj, 1:i64
-  br %mok, mchk(%mj2), e17
+  br %mok, mchk(%mj2), close(17:i64)
 done3:
   %mode: i64 = call gpu_mode(%g)
+  br close(%mode)
+close(%status: i64):
   call gpu_close(%g)
-  ret %mode
+  ret %status
 e10:
   ret 10:i64
-e11:
-  ret 11:i64
-e12:
-  ret 12:i64
-e13:
-  ret 13:i64
-e14:
-  ret 14:i64
-e15:
-  ret 15:i64
-e16:
-  ret 16:i64
-e17:
-  ret 17:i64
 }
 
 fn main() -> i64 {
