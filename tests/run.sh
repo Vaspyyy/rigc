@@ -242,6 +242,14 @@ for t in check_body_fail:check:f:1 kcpu_contract_fail:require:kreq:0 kcpu_spec_n
     [ "$c" = 134 ] && [ "$e" = "{\"contract\":\"$kind\",\"fn\":\"$fn\",\"check\":$k}" ] && ok "contract:$n:regs$regs" || bad "contract:$n:regs$regs" "exit $c $e"
   done
 done
+$R tests/rig/kcpu_gpool.rig -o "$T/kgp" 2>/dev/null
+for t in 0:require:gpool_free 1:check:gpool_free 2:check:gpool_commit_fix; do
+  m=${t%%:*}; rest=${t#*:}; kind=${rest%%:*}; fn=${rest#*:}
+  e=$("$T/kgp" $m 2>&1 >/dev/null); c=$?
+  [ "$c" = 134 ] && [ "$e" = "{\"contract\":\"$kind\",\"fn\":\"$fn\",\"check\":0}" ] && ok "gpool:bad_free:mode$m" || bad "gpool:bad_free:mode$m" "exit $c $e"
+done
+$R tests/rig/kcpu_gpool.rig -o "$T/kgpn" --no-contracts && "$T/kgpn"; c=$?
+[ "$c" = 0 ] && ok gpool:bad_free:contained || bad gpool:bad_free:contained "exit $c"
 $R tests/rig/check_body_fail.rig -o "$T/nocheck" --no-contracts && "$T/nocheck"; c=$?
 [ "$c" = 254 ] && ok contract:no_contracts_check || bad contract:no_contracts_check "exit $c"
 $R tests/rig/contract_ens_fail.rig -o "$T/nocontracts" --no-contracts && "$T/nocontracts"; c=$?

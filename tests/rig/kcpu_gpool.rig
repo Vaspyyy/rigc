@@ -1,0 +1,100 @@
+import "std/gpool.rig"
+import "std/kcpu.rig"
+
+kernel fn bad(%pool: ptr, %mode: i32) -> void
+  workgroup [1, 1, 1]
+{
+entry:
+  %m0: bool = eq.i32 %mode, 0:i32
+  br %m0, neg, many
+neg:
+  call gpool_free(%pool, -1:i32)
+  ret
+many:
+  %m1: bool = eq.i32 %mode, 1:i32
+  %cnt: i32 = select.i32 %m1, 64:i32, 4:i32
+  br loop(0:i32)
+loop(%i: i32):
+  %more: bool = lt.i32 %i, %cnt
+  br %more, body(%i), done
+body(%i1: i32):
+  call gpool_free(%pool, 0:i32)
+  %i2: i32 = add.i32 %i1, 1:i32
+  br loop(%i2)
+done:
+  ret
+}
+
+fn hdr(%pool: ptr, %off: i64) -> i64 {
+entry:
+  %p: ptr = ptradd.ptr %pool, %off
+  %v: i64 = load32.i64 %p
+  %s: i64 = shl.i64 %v, 32:i64
+  %r: i64 = sar.i64 %s, 32:i64
+  ret %r
+}
+
+fn run(%pc: ptr, %mode: i64) -> i64 {
+entry:
+  %p8: ptr = ptradd.ptr %pc, 8:i64
+  store32.i64 %p8, %mode
+  %r0: i64 = cpu_dispatch bad, %pc, 1:i64, 1:i64, 1:i64
+  %r1: i64 = cpu_dispatch gpool_commit, %pc, 1:i64, 1:i64, 1:i64
+  %r2: i64 = cpu_dispatch gpool_commit_fix, %pc, 1:i64, 1:i64, 1:i64
+  %a: i64 = or.i64 %r0, %r1
+  %r: i64 = or.i64 %a, %r2
+  ret %r
+}
+
+fn main(%argc: i64, %argv: ptr, %envp: ptr) -> i64 {
+entry:
+  %m: i64 = syscall 9:i64, 0:i64, 4096:i64, 3:i64, 0x22:i64, -1:i64, 0:i64
+  %pool: ptr = inttoptr.ptr %m
+  %nb: i64 = call gpool_bytes(4:i64)
+  %mk: ptr = ptradd.ptr %pool, %nb
+  store.i64 %mk, 0x1234567890abcdef:i64
+  %pc: ptr = alloca 128:i64
+  store.ptr %pc, %pool
+  %p8: ptr = ptradd.ptr %pc, 8:i64
+  store32.i64 %p8, 4:i64
+  %rs: i64 = cpu_dispatch gpool_reset, %pc, 1:i64, 1:i64, 1:i64
+  %one: bool = gt.i64 %argc, 1:i64
+  br %one, single, full
+single:
+  %a1p: ptr = ptradd.ptr %argv, 8:i64
+  %a1: ptr = load.ptr %a1p
+  %ch: i64 = load8.i64 %a1
+  %md: i64 = sub.i64 %ch, 48:i64
+  %rr: i64 = call run(%pc, %md)
+  ret 99:i64
+full:
+  %f0: i64 = call run(%pc, 0:i64)
+  %pend0: i64 = call hdr(%pool, $GPOOL_PEND)
+  %top0: i64 = call hdr(%pool, $GPOOL_TOP)
+  %f1: i64 = call run(%pc, 1:i64)
+  %f2: i64 = call run(%pc, 1:i64)
+  %f3: i64 = call run(%pc, 2:i64)
+  %top: i64 = call hdr(%pool, $GPOOL_TOP)
+  %pend: i64 = call hdr(%pool, $GPOOL_PEND)
+  %al: i64 = call hdr(%pool, $GPOOL_ALLOC)
+  %mv: i64 = load.i64 %mk
+  %c0: bool = eq.i64 %pend0, 0:i64
+  %c1: bool = eq.i64 %top0, 4:i64
+  %c2: bool = eq.i64 %top, 4:i64
+  %c3: bool = eq.i64 %pend, 0:i64
+  %c4: bool = eq.i64 %al, 0:i64
+  %c5: bool = eq.i64 %mv, 0x1234567890abcdef:i64
+  %rc0: i64 = or.i64 %f0, %f1
+  %rc1: i64 = or.i64 %f2, %f3
+  %rc2: i64 = or.i64 %rc0, %rc1
+  %rc3: i64 = or.i64 %rc2, %rs
+  %c6: bool = eq.i64 %rc3, 0:i64
+  %d0: bool = and.bool %c0, %c1
+  %d1: bool = and.bool %c2, %c3
+  %d2: bool = and.bool %c4, %c5
+  %d3: bool = and.bool %d0, %d1
+  %d4: bool = and.bool %d2, %c6
+  %ok: bool = and.bool %d3, %d4
+  %r: i64 = select.i64 %ok, 0:i64, 1:i64
+  ret %r
+}

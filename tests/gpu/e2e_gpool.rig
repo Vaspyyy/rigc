@@ -633,7 +633,8 @@ sreset:
   %u1: bool = eq.i64 %gf1, 0:i64
   %u2: bool = eq.i64 %ch1, %ca1
   %u3: bool = eq.i64 %cf1, 0:i64
-  %u4: i64 = or.i64 %sr1, %sr2
+  %u4a: i64 = or.i64 %sr1, %sr2
+  %u4: i64 = or.i64 %u4a, %sr0
   %u5: bool = eq.i64 %u4, 0:i64
   %sv0: bool = and.bool %u0, %u1
   %sv1: bool = and.bool %u2, %u3
