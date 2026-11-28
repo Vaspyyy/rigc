@@ -300,7 +300,8 @@ else echo '{"test":"spirv_val","skipped":"spirv-val not installed"}'; fi
 VI=""; gpu_hw=0
 { [ -e /dev/nvidia0 ] || ls /dev/dri/renderD* >/dev/null 2>&1; } && gpu_hw=1
 if [ -f /usr/include/vulkan/vulkan.h ] && command -v vulkaninfo >/dev/null; then
-  for _ in $(seq 30); do VI=$(timeout 20 vulkaninfo 2>/dev/null) && break; VI=""; sleep 2; done
+  tries=1; [ "$gpu_hw" = 1 ] && tries=30
+  for _ in $(seq $tries); do VI=$(timeout 20 vulkaninfo 2>/dev/null) && break; VI=""; [ "$tries" = 1 ] || sleep 2; done
 fi
 if [ -n "$VI" ] && make -s build/rigvk >/dev/null 2>&1; then
   fails=0
@@ -348,7 +349,7 @@ if [ -n "$VI" ] && make -s build/rigvk >/dev/null 2>&1; then
       o=$(vt RIGVK_TEST_BUDGET_SKIP=2 RIGVK_TEST_BUDGET_FAILS=4 RIGVK_VRAM_WAIT_MS=10000 RIGVK_TIME=1)
       [ "$o" = "open=1 tex=0 bytes_ok=1" ] && ! grep -q '"err"' "$T/vt.err" && grep -q '^{"rigvk_time":"vram_wait","name":"texture",' "$T/vt.err" && ok gpu:vram_wait:texture_budget_retry || bad gpu:vram_wait:texture_budget_retry "$o $(cat "$T/vt.err")"
       o=$(vt RIGVK_TEST_DEVICE_FAILS=3)
-      [ "$o" = "open=0 st=-3" ] && grep -qxE '\{"err":"vk","call":"vkCreateDevice\(pd, &dci, 0, &dev\)","result":-2,"asked":0,"budget":[0-9]+,"in_use":[0-9]+,"heap":[0-9]+,"waited_ms":0\}' "$T/vt.err" && ok gpu:vram_wait:device_numbers || bad gpu:vram_wait:device_numbers "$o $(cat "$T/vt.err")"
+      [ "$o" = "open=0 st=-3" ] && grep -qxE '\{"err":"vk","call":"vkCreateDevice\(pd, &dci, 0, &dev\)","result":-2,"asked":0,"budget":[0-9]+,"in_use":[0-9]+,"heap":[0-9]+,"waited_ms":0,"reason":"vram","attempts":1\}' "$T/vt.err" && ok gpu:vram_wait:device_numbers || bad gpu:vram_wait:device_numbers "$o $(cat "$T/vt.err")"
       o=$(vt RIGVK_TEST_DEVICE_FAILS=3 RIGVK_VRAM_WAIT_MS=10000)
       [ "$o" = "open=1 tex=0 bytes_ok=1" ] && ! grep -q '"err"' "$T/vt.err" && ok gpu:vram_wait:device_retry || bad gpu:vram_wait:device_retry "$o $(cat "$T/vt.err")"
       o=$(vt RIGVK_TEST_DEVICE_FAILS=3 RIGVK_TEST_DEVICE_INIT=1 RIGVK_TEST_BUDGET_FAILS=3 RIGVK_VRAM_WAIT_MS=10000)
@@ -358,9 +359,11 @@ if [ -n "$VI" ] && make -s build/rigvk >/dev/null 2>&1; then
       o=$(vt RIGVK_TEST_DEVICE_FAILS=3 RIGVK_TEST_DEVICE_HOST=1 RIGVK_VRAM_WAIT_MS=10000)
       [ "$o" = "open=1 tex=0 bytes_ok=1" ] && ! grep -q '"err"' "$T/vt.err" && ok gpu:vram_wait:device_host_oom_retry || bad gpu:vram_wait:device_host_oom_retry "$o $(cat "$T/vt.err")"
       t0=$(date +%s); o=$(vt RIGVK_TEST_DEVICE_FAILS=1 RIGVK_TEST_DEVICE_INIT=1); t1=$(date +%s)
-      [ "$o" = "open=0 st=-3" ] && [ $((t1 - t0)) -lt 5 ] && grep -qxE '\{"err":"vk","call":"vkCreateDevice\(pd, &dci, 0, &dev\)","result":-3,"asked":0,"budget":[0-9]+,"in_use":[0-9]+,"heap":[0-9]+,"waited_ms":0\}' "$T/vt.err" && ok gpu:vram_wait:device_init_failed_no_wait || bad gpu:vram_wait:device_init_failed_no_wait "$o $((t1 - t0))s $(cat "$T/vt.err")"
+      [ "$o" = "open=0 st=-3" ] && [ $((t1 - t0)) -lt 5 ] && grep -qxE '\{"err":"vk","call":"vkCreateDevice\(pd, &dci, 0, &dev\)","result":-3,"asked":0,"budget":[0-9]+,"in_use":[0-9]+,"heap":[0-9]+,"waited_ms":0,"reason":"contexts","attempts":1\}' "$T/vt.err" && ok gpu:vram_wait:device_init_failed_no_wait || bad gpu:vram_wait:device_init_failed_no_wait "$o $((t1 - t0))s $(cat "$T/vt.err")"
       o=$(vt RIGVK_TEST_DEVICE_FAILS=-1 RIGVK_TEST_DEVICE_INIT=1 RIGVK_VRAM_WAIT_MS=300)
-      [ "$o" = "open=0 st=-3" ] && grep -qxE '\{"err":"vk","call":"vkCreateDevice\(pd, &dci, 0, &dev\)","result":-3,'"$nums"':([3-9][0-9]{2}|[1-9][0-9]{3,})\}' "$T/vt.err" && ok gpu:vram_wait:device_init_failed_timeout || bad gpu:vram_wait:device_init_failed_timeout "$o $(cat "$T/vt.err")"
+      [ "$o" = "open=0 st=-3" ] && grep -qxE '\{"err":"vk","call":"vkCreateDevice\(pd, &dci, 0, &dev\)","result":-3,'"$nums"':([3-9][0-9]{2}|[1-9][0-9]{3,}),"reason":"contexts","attempts":[23]\}' "$T/vt.err" && ok gpu:vram_wait:device_init_failed_timeout || bad gpu:vram_wait:device_init_failed_timeout "$o $(cat "$T/vt.err")"
+      t0=$(date +%s); o=$(vt RIGVK_TEST_DEVICE_FAILS=-1 RIGVK_TEST_DEVICE_INIT=1 RIGVK_DEVICE_RETRIES=2 RIGVK_VRAM_WAIT_MS=60000); t1=$(date +%s)
+      [ "$o" = "open=0 st=-3" ] && [ $((t1 - t0)) -lt 5 ] && grep -qxE '\{"err":"vk","call":"vkCreateDevice\(pd, &dci, 0, &dev\)","result":-3,'"$nums"':([5-9][0-9]{2}|1[0-9]{3}),"reason":"contexts","attempts":3\}' "$T/vt.err" && ok gpu:vram_wait:device_retry_cap_backoff || bad gpu:vram_wait:device_retry_cap_backoff "$o $((t1 - t0))s $(cat "$T/vt.err")"
       t0=$(date +%s); o=$(vt RIGVK_TEST_DEVICE_FAILS=-1 RIGVK_TEST_DEVICE_FEATURE=1 RIGVK_VRAM_WAIT_MS=10000); t1=$(date +%s)
       [ "$o" = "open=0 st=-1" ] && [ $((t1 - t0)) -lt 5 ] && grep -qxF '{"err":"vk","call":"vkCreateDevice(pd, &dci, 0, &dev)","result":-8}' "$T/vt.err" && ok gpu:vram_wait:device_feature_not_retried || bad gpu:vram_wait:device_feature_not_retried "$o $((t1 - t0))s $(cat "$T/vt.err")"
       t0=$(date +%s); o=$(VT_ARG=big vt RIGVK_VRAM_WAIT_MS=10000); t1=$(date +%s)
@@ -371,6 +374,8 @@ if [ -n "$VI" ] && make -s build/rigvk >/dev/null 2>&1; then
   else echo '{"test":"gpu:vram_budget","skipped":"no VK_EXT_memory_budget"}'; fi
   if $R tests/gpu/slot_hold.rig -o "$T/slot_hold"; then
     SH="$T/slot_hold"; RV=build/rigvk
+    sl_saved=$(export -p | grep -E '^declare -x RIGVK_GPU_SLOT(S|_WEIGHT|_KEY|_WAIT_MS|_DIR)=' || true)
+    unset RIGVK_GPU_SLOTS RIGVK_GPU_SLOT_WEIGHT RIGVK_GPU_SLOT_KEY RIGVK_GPU_SLOT_WAIT_MS RIGVK_GPU_SLOT_DIR
     slot_wait_open() { for _ in $(seq 300); do grep -q 'open st=' "$1" 2>/dev/null && return 0; sleep 0.1; done; return 1; }
     D=$T/slots_unset; rm -rf "$D"
     o=$(env -u RIGVK_GPU_SLOTS RIGVK_GPU_SLOT_DIR="$D" timeout 60 "$SH" $RV 0 0 0 2>&1)
@@ -418,6 +423,7 @@ closed 0" ] && ok gpu:slots:same_owner_two_sessions || bad gpu:slots:same_owner_
     slot_wait_open "$T/sl.a"
     o=$(RIGVK_GPU_SLOTS=1 RIGVK_GPU_SLOT_WAIT_MS=300 RIGVK_GPU_SLOT_DIR="$D" timeout 60 "$SH" $RV 0 0 0 2>"$T/sl.err"); wait $apid
     [ "$o" = "open st=-3" ] && grep -qxE '\{"err":"rigvk_slot","reason":"timeout","waited_ms":([3-9][0-9]{2}|[1-9][0-9]{3,}),"pos":1,"weight":1,"used":1,"total":1\}' "$T/sl.err" && ok gpu:slots:wait_limit || bad gpu:slots:wait_limit "$o $(cat "$T/sl.err")"
+    eval "$sl_saved"
   else bad gpu:slots:build failed; fi
   if cc -std=gnu11 -O2 -pthread tools/rigvk.c tests/gpu/driver_crash.c -Wl,--wrap=vkCreateComputePipelines -lvulkan -o "$T/rigvk_crash" && $R tests/gpu/driver_crash.rig -o "$T/driver_crash"; then
     o=$( (ulimit -c 0; RIGVK_PIPELINE_CACHE=off RIGVK_TEST_CRASH=1 timeout 30 "$T/driver_crash" "$T/rigvk_crash") 2>"$T/crash.err")

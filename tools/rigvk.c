@@ -308,7 +308,8 @@ static int fits_budget_n(uint32_t mt, VkDeviceSize bytes, VkDeviceSize *nums) {
   return budget.heapUsage[heap] <= budget.heapBudget[heap] && bytes <= budget.heapBudget[heap] - budget.heapUsage[heap];
 }
 static int fits_budget(uint32_t mt, VkDeviceSize bytes) { return fits_budget_n(mt, bytes, NULL); }
-typedef struct { uint64_t t0, delay, limit, waited; int slept, mem; } VWait;
+typedef struct { uint64_t t0, delay, limit, waited, ddelay; int slept, mem, tries; } VWait;
+enum { DEV_MAX_RETRIES = 40, DEV_DELAY0_MS = 250, DEV_DELAY_MAX_MS = 5000 };
 static void vw_init(VWait *v) {
   const char *e = getenv("RIGVK_VRAM_WAIT_MS");
   long long lim = e ? strtoll(e, NULL, 10) : 0;
@@ -333,17 +334,50 @@ static void oom_numbers(char *b, size_t n, uint32_t mt, VkDeviceSize asked, uint
   snprintf(b, n, ",\"asked\":%llu,\"budget\":%llu,\"in_use\":%llu,\"heap\":%llu,\"waited_ms\":%llu",
            (unsigned long long)asked, (unsigned long long)nums[0], (unsigned long long)nums[1], (unsigned long long)nums[2], (unsigned long long)waited);
 }
+static int dev_again(VWait *v) {
+  static uint64_t rng;
+  static int maxr = -1;
+  if (maxr < 0) {
+    const char *e = getenv("RIGVK_DEVICE_RETRIES");
+    long m = e && *e ? strtol(e, NULL, 10) : DEV_MAX_RETRIES;
+    maxr = m < 0 ? 0 : m > DEV_MAX_RETRIES ? DEV_MAX_RETRIES : (int)m;
+  }
+  if (v->tries >= maxr || v->waited >= v->limit) return 0;
+  if (!rng) rng = now_us() ^ ((uint64_t)getpid() << 32) ^ 0x9E3779B97F4A7C15ull;
+  rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17;
+  uint64_t base = v->ddelay ? v->ddelay : DEV_DELAY0_MS;
+  uint64_t d = base * 3 / 4 + rng % (base / 2 + 1);
+  if (d > v->limit - v->waited) d = v->limit - v->waited;
+  struct timespec ts = {(time_t)(d / 1000), (long)(d % 1000) * 1000000L};
+  nanosleep(&ts, NULL);
+  v->waited += d;
+  v->tries++;
+  v->ddelay = base * 2 > DEV_DELAY_MAX_MS ? DEV_DELAY_MAX_MS : base * 2;
+  if (!v->slept) v->t0 = now_us() - d * 1000;
+  v->slept = 1;
+  return 1;
+}
 static int vram_retry(VWait *v, VkResult r, int device, uint32_t mt, VkDeviceSize asked) {
   v->mem = r == VK_ERROR_OUT_OF_DEVICE_MEMORY || (device && (r == VK_ERROR_INITIALIZATION_FAILED || r == VK_ERROR_OUT_OF_HOST_MEMORY));
   if (!v->mem) return 0;
+  if (device) return dev_again(v);
   VkDeviceSize nums[3] = {0, 0, 0};
   fits_budget_n(mt, asked, nums);
   if (asked > nums[2]) return 0;
   return vw_again(v);
 }
+static void dev_reason(char *b, size_t n, VkResult r, int tries) {
+  VkDeviceSize nums[3] = {0, 0, 0};
+  fits_budget_n(UINT32_MAX, 0, nums);
+  const char *why = r == VK_ERROR_OUT_OF_HOST_MEMORY ? "host_memory" : r == VK_ERROR_OUT_OF_DEVICE_MEMORY ? "vram" :
+                    !memory_budget ? "unknown" : nums[0] > nums[1] && nums[0] - nums[1] >= ((VkDeviceSize)512 << 20) ? "contexts" : "vram";
+  size_t l = strlen(b);
+  snprintf(b + l, n - l, ",\"reason\":\"%s\",\"attempts\":%d", why, tries + 1);
+}
 #define VKMW(v, call, mt, asked, device) do { VkResult r_; \
   while (vram_retry(&(v), r_ = (call), (device), (mt), (asked))) {} \
   if (r_ != VK_SUCCESS && (v).mem) oom_numbers(vk_extra, sizeof vk_extra, (mt), (asked), (v).waited); \
+  if (r_ != VK_SUCCESS && (v).mem && (device)) dev_reason(vk_extra, sizeof vk_extra, r_, (v).tries); \
   if (r_ != VK_SUCCESS) { vkfail(#call, r_); } \
   vw_done(&(v), #call); } while (0)
 #define VKM(call, mt, asked, device) do { VWait vv_, *vp_ = open_wait; if (!vp_) { vw_init(&vv_); vp_ = &vv_; } VKMW(*vp_, call, mt, asked, device); } while (0)
@@ -2176,8 +2210,8 @@ static int env_long(const char *name, long *out) {
 }
 static int slot_alive(int dfd, const char *name) {
   int fd = openat(dfd, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
-  if (fd < 0) return 0;
-  int alive = flock(fd, LOCK_SH | LOCK_NB) != 0 && errno == EWOULDBLOCK;
+  if (fd < 0) return errno != ENOENT;
+  int alive = flock(fd, LOCK_SH | LOCK_NB) != 0;
   close(fd);
   return alive;
 }
@@ -2234,7 +2268,7 @@ static int slot_file(int dfd, const char *name, const char *body) {
   if (write(fd, body, n) != (ssize_t)n) slot_fail("create", "");
   return fd;
 }
-static void slot_take(void) {
+static void slot_take(uint64_t parent) {
   long total = 0, weight = 0, limit = -1;
   int ht = env_long("RIGVK_GPU_SLOTS", &total);
   if (!ht) return;
@@ -2263,7 +2297,7 @@ static void slot_take(void) {
   char key[512];
   const char *ek = getenv("RIGVK_GPU_SLOT_KEY");
   if (ek && *ek) snprintf(key, sizeof key, "%s", ek);
-  else snprintf(key, sizeof key, "pid:%llu", (unsigned long long)*ctl(C_PARENT));
+  else snprintf(key, sizeof key, "pid:%llu", (unsigned long long)parent);
   for (char *c = key; *c; ++c) if (*c == '\n') *c = ' ';
   int lk = slot_lock(dfd);
   uint64_t ticket = 0;
@@ -2324,7 +2358,7 @@ int main(void) {
   crash_guard();
   compile_guard();
   trace_time = getenv("RIGVK_TIME") != NULL;
-  slot_take();
+  slot_take(parent);
   uint64_t t_init = now_us();
   init_vulkan();
   cache_open();
