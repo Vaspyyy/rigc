@@ -1315,7 +1315,7 @@ static VkPipeline get_pipeline(const char *name, uint64_t h, uint64_t bmask, con
   if (P) return P->pipe;
   P = new_pipe(name, h, smask, sval);
   if (smask && !prepare) {
-    char b[512];
+    char b[1024];
     int l = snprintf(b, sizeof b, "{\"rigvk_unprepared_spec\":\"");
     for (const char *c = name; *c && l < 300; ++c) if (*c != '"' && *c != '\\' && (unsigned char)*c >= 0x20) b[l++] = *c;
     l += snprintf(b + l, sizeof b - (size_t)l, "\",\"spec\":{");

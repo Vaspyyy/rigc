@@ -234,7 +234,7 @@ run check_body 23
 run kcpu_subgroup 0
 run kcpu_sg_unroll 0
 run kcpu_spec 254
-for t in check_body_fail:check:f:1 kcpu_contract_fail:require:kreq:0; do
+for t in check_body_fail:check:f:1 kcpu_contract_fail:require:kreq:0 kcpu_spec_noreset:require:kcpu_spec:0; do
   n=${t%%:*}; rest=${t#*:}; kind=${rest%%:*}; rest=${rest#*:}; fn=${rest%%:*}; k=${rest#*:}
   for regs in 99 0 2; do
     $R "tests/rig/$n.rig" -o "$T/$n" --regs $regs 2>/dev/null
@@ -330,6 +330,8 @@ if command -v spirv-dis >/dev/null; then
     echo "$sd" | grep -qE "$w" || sm="$sm [$w]"
   done
   [ -z "$sm" ] && [ "$(echo "$sd" | grep -c 'rigc_spec')" = 1 ] && [ "$(echo "$sd" | grep -c 'OpSpecConstant')" = 3 ] && ok spirv:e2e_spec:spec_constants || bad spirv:e2e_spec:spec_constants "missing$sm"
+  $R tests/rig/spec_dead.rig --spirv "$T/spec_dead.spv" 2>/dev/null; dd=$(spirv-dis "$T/spec_dead.spv" 2>/dev/null)
+  [ "$(echo "$dd" | grep -c 'OpString "rigc_spec c 4"')" = 1 ] && [ "$(echo "$dd" | grep -c 'SpecId')" = 1 ] && ok spirv:spec_dead:mask_reachable_only || bad spirv:spec_dead:mask_reachable_only "$(echo "$dd" | grep -E 'rigc_spec|SpecId')"
   hd=$(spirv-dis "$T/e2e_half.spv" 2>/dev/null); hm=""
   for w in 'OpCapability StorageBuffer16BitAccess' '%half = OpTypeFloat 16' '%ushort = OpTypeInt 16 0' 'OpLoad %half .* Aligned 2' 'OpLoad %v4half .* Aligned 2' 'OpFConvert %float' 'OpFConvert %v4float' 'OpUConvert %ushort'; do
     echo "$hd" | grep -qE "$w" || hm="$hm [$w]"

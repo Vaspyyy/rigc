@@ -6930,13 +6930,18 @@ static int emit_spirv_try(u32 gi) {
   if (!helper) {
     if (!kents) kents = (KEnt *)map_anon(sizeof(KEnt) * ((u64)g.nitems + 1));
     kents[nkents++] = (KEnt){fnid, w->fname_s, w->fname_n, pcvar, ldsvar};
-    if (w->spec_used) {
+  }
+  u32 smask_live = 0;
+  for (u32 k = 0; k < nr; k++)
+    for (u32 i = blks[rpo[k]].first; i < blks[rpo[k]].last; i++) if (ins[i].op == O_SPEC) smask_live |= 1u << ins[i].aux;
+  if (!helper) {
+    if (smask_live) {
       char sb[320];
       Bw b = {sb, sb + sizeof sb};
       bs(&b, "rigc_spec ");
       for (u32 k = 0; k < w->fname_n && k < 255; k++) *b.p++ = (char)src[w->fname_s + k];
       bs(&b, " ");
-      bu(&b, w->spec_used);
+      bu(&b, smask_live);
       u32 n = (u32)(b.p - sb);
       sop(SB_DBG, 7, 2 + n / 4 + 1); spw(SB_DBG, sid()); sstr(SB_DBG, (const u8 *)sb, n);
     }

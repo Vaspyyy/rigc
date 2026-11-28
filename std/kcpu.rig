@@ -457,7 +457,15 @@ done:
   ret 0:i64
 }
 
-fn kcpu_spec(%pc: ptr, %id: i64, %def: i64) -> i64 {
+fn kcpu_spec(%pc: ptr, %id: i64, %def: i64) -> i64
+require {
+  %mq: ptr = ptradd.ptr %pc, 128:i64
+  %mw: i64 = load.i64 %mq
+  %magic: i64 = shr.i64 %mw, 32:i64
+  %ismagic: bool = eq.i64 %magic, 0x53504543:i64
+  check %ismagic
+}
+{
 entry:
   %mp: ptr = ptradd.ptr %pc, 128:i64
   %m: i64 = load.i64 %mp
@@ -496,6 +504,6 @@ entry:
 fn kcpu_spec_reset(%pc: ptr) -> void {
 entry:
   %mp: ptr = ptradd.ptr %pc, 128:i64
-  store.i64 %mp, 0:i64
+  store.i64 %mp, 0x5350454300000000:i64
   ret
 }

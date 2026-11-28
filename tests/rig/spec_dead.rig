@@ -1,0 +1,10 @@
+kernel fn c(%out: ptr, %f: i32) -> void {
+entry:
+  %s: i32 = spec.i32 2:i64, 1:i32
+  store.i32 %out, %s
+  ret
+dead:
+  %v: i32 = spec.i32 9:i64, 3:i32
+  store.i32 %out, %v
+  ret
+}
