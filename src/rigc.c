@@ -4393,6 +4393,7 @@ static void parse_item(u32 s, u32 e) {
     for (u32 i = 0; i < w->np; i++)
       if (w->pt[i] == TB || is256(w->pt[i]) || is128(w->pt[i])) fail("kernel_sig", ns, tp[-1], "kernel params are i64|i32|ptr|f32|f64 (pass vectors through memory)");
     if (w->inl) fail("not_in_kernel", ns, tp[-1], "no @inline on kernels");
+    if (w->noinl) fail("not_in_kernel", ns, tp[-1], "no @noinline on kernels");
   }
   int have_req = 0;
   u32 *kreq = 0;
@@ -7027,8 +7028,11 @@ static void scan_finish(Item *it, u32 n, u32 lines) {
       __m256i v = _mm256_loadu_si256((const __m256i *)(src + q));
       u32 nl = (u32)_mm256_movemask_epi8(_mm256_cmpeq_epi8(v, nlv)), at = (u32)_mm256_movemask_epi8(_mm256_cmpeq_epi8(v, atv));
       if (nl) at &= (nl & (0u - nl)) - 1;
-      if (at) it[i].inl = 1;
-      if (nl | at) break;
+      for (; at; at &= at - 1) {
+        const u8 *p = (const u8 *)src + q + (u32)__builtin_ctz(at);
+        if (!memcmp(p, "@inline", 7) && (p[7] <= 0x20 || p[7] == '(')) { it[i].inl = 1; break; }
+      }
+      if (nl | it[i].inl) break;
     }
   }
   g.nitems = n;

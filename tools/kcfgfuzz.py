@@ -170,10 +170,11 @@ class Gen:
             s.cur.append(f"  {t}: i64 = add.i64 {s.names['c' + str(od)]}, 1:i64")
             s.finish(f"br {c}, {body}{s.args()}, {oh}{s.args({'c' + str(od): t})}")
             s.start(body)
-            b2 = s.lbl()
-            cc = s.cond()
-            s.finish(f"br {cc}, {ex}{s.args()}, {b2}{s.args()}")
-            s.start(b2)
+            if r.random() < 0.5:
+                b2 = s.lbl()
+                cc = s.cond()
+                s.finish(f"br {cc}, {ex}{s.args()}, {b2}{s.args()}")
+                s.start(b2)
         else:
             s.finish(f"br {c}, {body}{s.args()}, {ex}{s.args()}")
             s.start(body)

@@ -77,20 +77,16 @@ mbody:
   %sh: i32 = shl.i32 %s, 3:i32
   %mm: i32 = shr.i32 %m0, %sh
   %m1: i32 = and.i32 %mm, 255:i32
-  br bits(%m1, %b)
+  %s2: i32 = add.i32 %s, 1:i32
+  %b2: i32 = mul.i32 %b, 3:i32
+  br bits(%m1, %b2)
 bits(%m: i32, %c: i32):
   %any: bool = ne.i32 %m, 0:i32
-  br %any, one, leave
-leave:
-  %odd0: i32 = and.i32 %c, 1:i32
-  %odd: bool = ne.i32 %odd0, 0:i32
-  %s2: i32 = add.i32 %s, 1:i32
-  %c3: i32 = add.i32 %c, %s2
-  br %odd, outer(%wn, %c3), mid(%s2, %c)
+  br %any, one, mid(%s2, %c)
 one:
   %m2: i32 = sub.i32 %m, 1:i32
   %mn: i32 = and.i32 %m, %m2
-  %c2: i32 = add.i32 %c, 3:i32
+  %c2: i32 = add.i32 %c, %s2
   br bits(%mn, %c2)
 done:
   ret %acc

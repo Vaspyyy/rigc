@@ -1,5 +1,6 @@
 #include <pthread.h>
 #include <signal.h>
+#include <sys/prctl.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -9,6 +10,7 @@ VkResult __real_vkCreateComputePipelines(VkDevice, VkPipelineCache, uint32_t, co
 
 static void *crash_thread(void *a) {
   (void)a;
+  prctl(PR_SET_DUMPABLE, 0);
   raise(SIGSEGV);
   return NULL;
 }
@@ -22,6 +24,7 @@ VkResult __wrap_vkCreateComputePipelines(VkDevice dev, VkPipelineCache cache, ui
       pthread_create(&t, NULL, crash_thread, NULL);
       pthread_join(t, NULL);
     }
+    prctl(PR_SET_DUMPABLE, 0);
     raise(SIGSEGV);
   }
   const char *sl = getenv("RIGVK_TEST_COMPILE_SLEEP_MS"), *mb = getenv("RIGVK_TEST_COMPILE_ALLOC_MB");

@@ -14,14 +14,23 @@ entry:
   call w_i64(%w, %o)
   br %ok, opened, show
 opened:
+  %big: bool = gt.i64 %argc, 2:i64
+  br %big, huge, small
+huge:
+  %hopt: i64 = call gpu_tex_options(4:i64, 1:i64, 0:i64, 0:i64)
+  %hr: i64 = call gpu_tex_create(%g, 0:i64, 2048:i64, 2048:i64, 2048:i64, %hopt)
+  br made(%hr)
+small:
   %opt: i64 = call gpu_tex_options(6:i64, 1:i64, 0:i64, 0:i64)
-  %r: i64 = call gpu_tex_create(%g, 128:i64, 1024:i64, 1024:i64, 1:i64, %opt)
+  %sr: i64 = call gpu_tex_create(%g, 128:i64, 1024:i64, 1024:i64, 1:i64, %opt)
+  br made(%sr)
+made(%r: i64):
   %t: ptr = str " tex=\0"
   call w_cstr(%w, %t)
   call w_i64(%w, %r)
   %b: i64 = call gpu_tex_bytes(%g)
-  %big: bool = ge.i64 %b, 4194304:i64
-  %bi: i64 = zext.i64 %big
+  %bigb: bool = ge.i64 %b, 4194304:i64
+  %bi: i64 = zext.i64 %bigb
   %bs: ptr = str " bytes_ok=\0"
   call w_cstr(%w, %bs)
   call w_i64(%w, %bi)

@@ -1,0 +1,15 @@
+fn a() -> i64 {
+entry:
+  ret %nope
+}
+
+fn b() -> i64 @noinline {
+entry:
+  %x: i64 = frob.i64 1:i64, 2:i64
+  ret %x
+}
+
+fn main() -> i64 {
+entry:
+  ret 0:i64
+}

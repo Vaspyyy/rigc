@@ -1,0 +1,4 @@
+kernel fn k(%out: ptr) -> void @noinline {
+entry:
+  ret
+}
