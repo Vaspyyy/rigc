@@ -2217,10 +2217,30 @@ static long gpu_clients(void) {
   if (!p) return 0;
   long n = 0;
   uid_t me = getuid();
-  pid_t self = getpid();
+  pid_t self = getpid(), anc[64];
+  int na = 0;
+  for (pid_t q = getppid(); q > 1 && na < 64; ) {
+    anc[na++] = q;
+    char sp[64], sb[512];
+    snprintf(sp, sizeof sp, "/proc/%d/stat", (int)q);
+    int sf = open(sp, O_RDONLY | O_CLOEXEC);
+    if (sf < 0) break;
+    ssize_t k = read(sf, sb, sizeof sb - 1);
+    close(sf);
+    if (k <= 0) break;
+    sb[k] = 0;
+    char *rp = strrchr(sb, ')');
+    int pp = 0;
+    if (!rp || sscanf(rp + 1, " %*c %d", &pp) != 1) break;
+    q = pp;
+  }
   struct dirent *e;
   while ((e = readdir(p))) {
-    if (e->d_name[0] < '1' || e->d_name[0] > '9' || atoi(e->d_name) == self) continue;
+    if (e->d_name[0] < '1' || e->d_name[0] > '9') continue;
+    pid_t pid = atoi(e->d_name);
+    int skip = pid == self;
+    for (int i = 0; i < na && !skip; ++i) skip = anc[i] == pid;
+    if (skip) continue;
     char path[300], link[256];
     snprintf(path, sizeof path, "/proc/%s/fd", e->d_name);
     int dfd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
@@ -2266,7 +2286,7 @@ static int slot_alive(int dfd, const char *name) {
   close(fd);
   return alive;
 }
-typedef struct { long used; int owner; long ahead; } SlotScan;
+typedef struct { long used, ownmax; int owner; long ahead; } SlotScan;
 enum { SLOT_OWNERS = 256 };
 static char slot_keys[SLOT_OWNERS][512];
 static long slot_w[SLOT_OWNERS];
@@ -2294,7 +2314,7 @@ static void slot_scan(int dfd, const char *key, uint64_t ticket, SlotScan *s) {
     if (!sp || !nl) continue;
     *nl = 0;
     long w = strtol(b, NULL, 10);
-    if (!strcmp(sp + 1, key)) s->owner = 1;
+    if (!strcmp(sp + 1, key)) { s->owner = 1; if (w > s->ownmax) s->ownmax = w; }
     int k = 0;
     while (k < no && strcmp(slot_keys[k], sp + 1)) ++k;
     if (k == no) {
@@ -2371,7 +2391,8 @@ static void slot_take(uint64_t parent) {
     slot_scan(dfd, key, ticket, &sc);
     int fits = !sc.ahead && sc.used + weight <= total;
     if (fits && maxc && !sc.owner && (clients < 0 || now_us() - counted >= 1000000)) { clients = gpu_clients(); counted = now_us(); }
-    if (sc.owner || (fits && (!maxc || clients < maxc))) {
+    int joins = sc.owner && sc.used - sc.ownmax + (weight > sc.ownmax ? weight : sc.ownmax) <= total;
+    if (joins || (!sc.owner && fits && (!maxc || clients < maxc))) {
       snprintf(hn, sizeof hn, "h-%d-%llu", (int)getpid(), (unsigned long long)now_us());
       snprintf(body, sizeof body, "%ld %s\n", weight, key);
       slot_fd = slot_file(dfd, hn, body);

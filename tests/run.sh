@@ -374,8 +374,8 @@ if [ -n "$VI" ] && make -s build/rigvk >/dev/null 2>&1; then
   else echo '{"test":"gpu:vram_budget","skipped":"no VK_EXT_memory_budget"}'; fi
   if $R tests/gpu/slot_hold.rig -o "$T/slot_hold"; then
     SH="$T/slot_hold"; RV=build/rigvk
-    sl_saved=$(export -p | grep -E '^declare -x RIGVK_GPU_SLOT(S|_WEIGHT|_KEY|_WAIT_MS|_DIR)=' || true)
-    unset RIGVK_GPU_SLOTS RIGVK_GPU_SLOT_WEIGHT RIGVK_GPU_SLOT_KEY RIGVK_GPU_SLOT_WAIT_MS RIGVK_GPU_SLOT_DIR
+    SLV="RIGVK_GPU_SLOTS RIGVK_GPU_SLOT_WEIGHT RIGVK_GPU_SLOT_KEY RIGVK_GPU_SLOT_WAIT_MS RIGVK_GPU_SLOT_DIR RIGVK_GPU_MAX_CLIENTS RIGVK_TEST_CLIENT_NODE"
+    for v in $SLV; do eval "sl_set_$v=\${$v+1}; sl_val_$v=\${$v-}"; unset $v; done
     slot_wait_open() { for _ in $(seq 300); do grep -q 'open st=' "$1" 2>/dev/null && return 0; sleep 0.1; done; return 1; }
     D=$T/slots_unset; rm -rf "$D"
     o=$(env -u RIGVK_GPU_SLOTS RIGVK_GPU_SLOT_DIR="$D" timeout 60 "$SH" $RV 0 0 0 2>&1)
@@ -433,14 +433,17 @@ closed 0" ] && ok gpu:slots:same_owner_two_sessions || bad gpu:slots:same_owner_
     kill $h1 $h2; wait $h1 $h2 2>/dev/null
     [ "$o" = "open st=-3" ] && grep -qxE '\{"err":"rigvk_slot","reason":"timeout","waited_ms":[0-9]+,"pos":1,"weight":1,"used":0,"total":1,"clients":2,"max_clients":2\}' "$T/sl.err" && ok gpu:slots:max_clients_line || bad gpu:slots:max_clients_line "$o $(cat "$T/sl.err")"
     o=$(RIGVK_GPU_SLOTS=1 RIGVK_GPU_MAX_CLIENTS=100000 RIGVK_GPU_SLOT_WAIT_MS=20000 RIGVK_GPU_SLOT_DIR="$D" timeout 60 "$SH" $RV 0 0 0 2>&1)
+    RN=/dev/nvidia0; [ -e $RN ] || RN=$(ls /dev/dri/renderD* 2>/dev/null | head -1)
+    sleep 30 7<"$RN" & h1=$!
+    o2=$(RIGVK_GPU_SLOTS=1 RIGVK_GPU_MAX_CLIENTS=1 RIGVK_GPU_SLOT_WAIT_MS=0 RIGVK_GPU_SLOT_DIR="$D" timeout 60 "$SH" $RV 0 0 0 2>&1); kill $h1; wait $h1 2>/dev/null
     [ "$o" = "open st=0
-closed 0" ] && ok gpu:slots:max_clients_real_nodes || bad gpu:slots:max_clients_real_nodes "$o"
+closed 0" ] && echo "$o2" | grep -qE '"reason":"timeout",.*"clients":[1-9][0-9]*,"max_clients":1\}' && ok gpu:slots:max_clients_real_nodes || bad gpu:slots:max_clients_real_nodes "$o / $o2"
     "$SH" $RV 2000 0 0 > "$T/sl.a" 2>&1 & apid=$!
     slot_wait_open "$T/sl.a"; hp=$(pgrep -P $apid -x rigvk | head -1); nocx=""
     for f in /proc/$hp/fdinfo/*; do n=${f##*/}; [ "$n" -le 2 ] && continue; fl=$(awk '/^flags/{print $2}' "$f" 2>/dev/null); [ -n "$fl" ] && [ $((8#$fl & 8#2000000)) = 0 ] && nocx="$nocx $n:$(readlink /proc/$hp/fd/$n)"; done
     wait $apid
     [ -n "$hp" ] && [ -z "$nocx" ] && ok gpu:helper:all_fds_cloexec || bad gpu:helper:all_fds_cloexec "helper=$hp without cloexec:$nocx"
-    eval "$sl_saved"
+    for v in $SLV; do eval "[ -z \"\$sl_set_$v\" ] || export $v=\"\$sl_val_$v\""; done
   else bad gpu:slots:build failed; fi
   if cc -std=gnu11 -O2 -pthread tools/rigvk.c tests/gpu/driver_crash.c -Wl,--wrap=vkCreateComputePipelines -lvulkan -o "$T/rigvk_crash" && $R tests/gpu/driver_crash.rig -o "$T/driver_crash"; then
     o=$( (ulimit -c 0; RIGVK_PIPELINE_CACHE=off RIGVK_TEST_CRASH=1 timeout 30 "$T/driver_crash" "$T/rigvk_crash") 2>"$T/crash.err")
