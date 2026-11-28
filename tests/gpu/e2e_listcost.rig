@@ -1,0 +1,150 @@
+import "std/gpu.rig"
+import "std/fmt.rig"
+
+kernel fn chain(%buf: ptr, %i: i64) -> void workgroup [1, 1, 1] {
+entry:
+  %o: i64 = mul.i64 %i, 8:i64
+  %p: ptr = ptradd.ptr %buf, %o
+  %q: ptr = ptradd.ptr %p, -8:i64
+  %v: i64 = load.i64 %q
+  %v2: i64 = add.i64 %v, 1:i64
+  store.i64 %p, %v2
+  ret
+}
+
+fn build(%g: ptr, %pc: ptr, %vram: ptr, %dh: ptr, %n: i64) -> i64 {
+entry:
+  call gpu_begin_large(%g)
+  %nb: i64 = mul.i64 %n, 8:i64
+  %f: i64 = call gpu_add_fill(%g, %vram, 0:i64, %nb)
+  %name: ptr = str "chain\0"
+  store.ptr %pc, %vram
+  %pk: ptr = ptradd.ptr %pc, 8:i64
+  br l(1:i64, %f)
+l(%i: i64, %acc: i64):
+  %r: i64 = rem.i64 %i, 10:i64
+  %cp: bool = eq.i64 %r, 0:i64
+  br %cp, copy(%i, %acc), disp(%i, %acc)
+copy(%ci: i64, %cacc: i64):
+  %co: i64 = mul.i64 %ci, 8:i64
+  %dst: ptr = ptradd.ptr %vram, %co
+  %src: ptr = ptradd.ptr %dst, -8:i64
+  %c: i64 = call gpu_add_copy(%g, %dst, %src, 8:i64)
+  %a1: i64 = or.i64 %cacc, %c
+  br nx(%ci, %a1)
+disp(%di: i64, %dacc: i64):
+  store.i64 %pk, %di
+  %d: i64 = call gpu_add_dispatch(%g, %name, 1:i64, 1:i64, 1:i64)
+  %a2: i64 = or.i64 %dacc, %d
+  br nx(%di, %a2)
+nx(%xi: i64, %xacc: i64):
+  %i2: i64 = add.i64 %xi, 1:i64
+  %m: bool = lt.i64 %i2, %n
+  br %m, l(%i2, %xacc), fin(%xacc)
+fin(%facc: i64):
+  %rb: i64 = call gpu_add_copy(%g, %dh, %vram, %nb)
+  %all: i64 = or.i64 %facc, %rb
+  ret %all
+}
+
+fn verify(%heap: ptr, %n: i64) -> bool {
+entry:
+  br l(0:i64, 0:i64)
+l(%i: i64, %want: i64):
+  %more: bool = lt.i64 %i, %n
+  br %more, c(%i, %want), yes
+c(%j: i64, %w: i64):
+  %r: i64 = rem.i64 %j, 10:i64
+  %cp: bool = eq.i64 %r, 0:i64
+  %z: bool = eq.i64 %j, 0:i64
+  %same: bool = or.bool %cp, %z
+  %w1: i64 = add.i64 %w, 1:i64
+  %w2: i64 = select.i64 %same, %w, %w1
+  %o: i64 = mul.i64 %j, 8:i64
+  %p: ptr = ptradd.ptr %heap, %o
+  %got: i64 = load.i64 %p
+  store.i64 %p, -1:i64
+  %e: bool = eq.i64 %got, %w2
+  %j2: i64 = add.i64 %j, 1:i64
+  br %e, l(%j2, %w2), no
+yes:
+  ret 1:bool
+no:
+  ret 0:bool
+}
+
+fn main() -> i64 {
+entry:
+  %helper: ptr = str "build/rigvk\0"
+  %g: ptr = call gpu_open_ex(%helper, 1048576:i64, 1048576:i64, 0:i64)
+  %null: bool = eq.ptr %g, 0:ptr
+  br %null, e10, opened
+opened:
+  %mod: ptr = spirv_module
+  %lr: i64 = call gpu_load(%g, %mod)
+  %pr: i64 = call gpu_prepare_all(%g)
+  %heap: ptr = call gpu_heap(%g)
+  %vram: ptr = call gpu_vram(%g)
+  %pc: ptr = call gpu_pc(%g)
+  %dh: ptr = call gpu_addr(%g, %heap)
+  %bad: i64 = call build(%g, %pc, %vram, %dh, 400:i64)
+  %bok: bool = eq.i64 %bad, 0:i64
+  br %bok, run(0:i64, 0:i64, 9223372036854775807:i64), e11
+run(%r: i64, %consist: i64, %best: i64):
+  %st: i64 = call gpu_submit(%g)
+  %stok: bool = eq.i64 %st, 0:i64
+  br %stok, check(%r, %consist, %best), e12
+check(%cr: i64, %ccon: i64, %cbest: i64):
+  %vok: bool = call verify(%heap, 400:i64)
+  br %vok, steps(%cr, %ccon, %cbest, 0:i64, 0:i64, 0:i64), e13
+steps(%sr: i64, %scon: i64, %sbest: i64, %s: i64, %sum: i64, %own: i64):
+  %ns: i64 = call gpu_step_ns(%g, %s)
+  %hole: bool = ge.i64 %ns, 100000:i64
+  %keep: i64 = select.i64 %hole, 0:i64, %ns
+  %own2: i64 = add.i64 %own, %keep
+  %sum2: i64 = add.i64 %sum, %ns
+  %s2: i64 = add.i64 %s, 1:i64
+  %sm: bool = lt.i64 %s2, 401:i64
+  br %sm, steps(%sr, %scon, %sbest, %s2, %sum2, %own2), endrun(%sr, %scon, %sbest, %sum2, %own2)
+endrun(%er: i64, %econ: i64, %ebest: i64, %esum: i64, %eown: i64):
+  %tot: i64 = call gpu_time_ns(%g)
+  %dlt: i64 = sub.i64 %tot, %esum
+  %dlo: bool = ge.i64 %dlt, 0:i64
+  %dhi: bool = le.i64 %dlt, 401:i64
+  %eq: bool = and.bool %dlo, %dhi
+  %bit: i64 = select.i64 %eq, 0:i64, 1:i64
+  %econ2: i64 = or.i64 %econ, %bit
+  %lower: bool = lt.i64 %eown, %ebest
+  %best2: i64 = select.i64 %lower, %eown, %ebest
+  %r2: i64 = add.i64 %er, 1:i64
+  %rm: bool = lt.i64 %r2, 5:i64
+  br %rm, run(%r2, %econ2, %best2), out(%econ2, %best2)
+out(%ocon: i64, %obest: i64):
+  %mean: i64 = div.i64 %obest, 401:i64
+  %w: ptr = call w_new(1:i64, 4096:i64)
+  %j2: ptr = str "{\"records\":401,\"mean_ns\":\0"
+  call w_cstr(%w, %j2)
+  call w_i64(%w, %mean)
+  %j3: ptr = str ",\"time_matches_steps\":\0"
+  call w_cstr(%w, %j3)
+  %cons: bool = eq.i64 %ocon, 0:i64
+  %ci: i64 = zext.i64 %cons
+  call w_i64(%w, %ci)
+  %j4: ptr = str "}\0"
+  call w_cstr(%w, %j4)
+  call w_char(%w, 10:i64)
+  %fl: i64 = call w_flush(%w)
+  call gpu_close(%g)
+  ret 0:i64
+e10:
+  ret 10:i64
+e11:
+  call gpu_close(%g)
+  ret 11:i64
+e12:
+  call gpu_close(%g)
+  ret 12:i64
+e13:
+  call gpu_close(%g)
+  ret 13:i64
+}
