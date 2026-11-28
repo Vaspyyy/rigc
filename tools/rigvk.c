@@ -1,14 +1,21 @@
 #define _GNU_SOURCE
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <linux/futex.h>
+#include <pthread.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <signal.h>
 #include <sys/prctl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <time.h>
 #include <unistd.h>
 #include <vulkan/vulkan.h>
 
@@ -17,6 +24,7 @@ enum {
   C_DEV_BASE = 64, C_HEAP_OFF = 72, C_READY = 80, C_MODE = 88, C_FORCE_COPY = 96, C_PC = 128, C_NAME = 256, PC_BYTES = 128
 };
 enum { CMD_DISPATCH = 1, CMD_QUIT = 2, CMD_SUBMIT, CMD_PREPARE, CMD_TEX_CREATE, CMD_TEX_DESTROY, CMD_TEX_EXPORT, CMD_TEX_INFO };
+enum { C_PCACHE = 776, C_PCACHE_BYTES = 784, PC_OFF = 0, PC_LOADED = 1, PC_EMPTY = 2, PC_REJECTED = 3, PC_MAX_FILE = 256 << 20 };
 enum { C_EXPORTS = 720, C_EXPORT_SKIP = 728, C_EXPORT_MODS = 1024, C_EXPORT_INFO = 1600, MAX_EXPORT_MODS = 64 };
 
 enum { C_VRAM_SIZE = 104, C_VRAM = 112, C_COUNT = 120, C_PARENT = 536, C_NS = 544, C_FAULT = 552,
@@ -54,7 +62,26 @@ static Pipe *pipes;
 static size_t capacity;
 static size_t npipes;
 
+static int trace_time;
+static uint64_t now_us(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000 + (uint64_t)t.tv_nsec / 1000; }
+static void trace(const char *what, const char *name, uint64_t t0) { if (trace_time) fprintf(stderr, "{\"rigvk_time\":\"%s\",\"name\":\"%s\",\"us\":%llu}\n", what, name, (unsigned long long)(now_us() - t0)); }
 static volatile uint64_t *ctl(uint32_t off) { return (volatile uint64_t *)(shm + off); }
+
+static void import_env(uint64_t parent) {
+  char path[64];
+  snprintf(path, sizeof path, "/proc/%llu/environ", (unsigned long long)parent);
+  FILE *f = fopen(path, "rb");
+  if (!f) return;
+  size_t cap = 1 << 20, n = 0;
+  char *b = malloc(cap + 1);
+  if (b) n = fread(b, 1, cap, f);
+  fclose(f);
+  if (!b) return;
+  if (n == cap) while (n && b[n - 1]) --n;
+  b[n] = 0;
+  for (size_t i = 0; i < n; i += strlen(b + i) + 1)
+    if (strchr(b + i, '=')) putenv(b + i);
+}
 static void wake(uint32_t off) { syscall(SYS_futex, shm + off, FUTEX_WAKE, 0x7fffffff, 0, 0, 0); }
 static void wait_change(uint32_t off, uint32_t seen) { syscall(SYS_futex, shm + off, FUTEX_WAIT, seen, 0, 0, 0); }
 
@@ -70,7 +97,7 @@ static void vkfail(const char *call, VkResult r) {
   }
   __atomic_store_n(ctl(C_READY), (uint64_t)-1, __ATOMIC_RELEASE);
   wake(C_READY);
-  exit(1);
+  _exit(1);
 }
 #define VK(call) do { VkResult r_ = (call); if (r_ != VK_SUCCESS) vkfail(#call, r_); } while (0)
 
@@ -534,28 +561,246 @@ static uint64_t module_hash(void) {
   return h;
 }
 
-static VkPipeline get_pipeline(const char *name, uint64_t h) {
-  uint64_t off = *ctl(C_SPV_OFF), nbytes = *ctl(off);
-  for (size_t i = 0; i < npipes; i++) if (pipes[i].hash == h && !strcmp(pipes[i].name, name)) return pipes[i].pipe;
+static int invalid(void);
+static void cache_prune(void);
+static VkPipelineCache pcache;
+static int pcache_dirty;
+static char pcache_dir[3072], pcache_file[4096];
+static uint64_t pcache_key, pcache_sum;
+static size_t pcache_size;
+
+typedef struct { char magic[8]; uint64_t key, bytes, sum; } CacheHead;
+
+static uint64_t fnv(uint64_t h, const void *p, size_t n) {
+  const uint8_t *b = p;
+  for (size_t i = 0; i < n; i++) h = (h ^ b[i]) * 1099511628211ull;
+  return h;
+}
+
+static uint64_t exe_hash(void) {
+  FILE *f = fopen("/proc/self/exe", "rb");
+  uint64_t h = 1469598103934665603ull;
+  if (!f) return h;
+  uint8_t b[65536];
+  size_t n;
+  while ((n = fread(b, 1, sizeof b, f))) h = fnv(h, b, n);
+  fclose(f);
+  return h;
+}
+
+static int mkdirs(char *path) {
+  for (char *p = path + 1; *p; ++p)
+    if (*p == '/') { *p = 0; int r = mkdir(path, 0700); *p = '/'; if (r && errno != EEXIST) return -1; }
+  return mkdir(path, 0700) && errno != EEXIST ? -1 : 0;
+}
+
+static uint8_t *cache_read(size_t *len) {
+  int fd = open(pcache_file, O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW);
+  if (fd < 0) return NULL;
+  struct stat st;
+  uint8_t *b = NULL;
+  if (!fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_size >= (off_t)sizeof(CacheHead) && st.st_size <= PC_MAX_FILE && (b = malloc(st.st_size))) {
+    size_t got = 0;
+    ssize_t r;
+    while (got < (size_t)st.st_size && (r = read(fd, b + got, st.st_size - got)) > 0) got += r;
+    if (got != (size_t)st.st_size) { free(b); b = NULL; }
+    *len = got;
+  } else *len = 1;
+  close(fd);
+  return b;
+}
+
+static const uint8_t *cache_payload(const uint8_t *b, size_t len, size_t *n) {
+  CacheHead h;
+  if (!b || len < sizeof h + 32) return NULL;
+  memcpy(&h, b, sizeof h);
+  const uint8_t *p = b + sizeof h;
+  uint32_t vh[4];
+  memcpy(vh, p, sizeof vh);
+  if (memcmp(h.magic, "RIGVKPC1", 8) || h.key != pcache_key || h.bytes != len - sizeof h || h.sum != fnv(1469598103934665603ull, p, h.bytes) ||
+      vh[0] < 32 || vh[0] > h.bytes || vh[1] != VK_PIPELINE_CACHE_HEADER_VERSION_ONE || vh[2] != props.vendorID || vh[3] != props.deviceID ||
+      memcmp(p + 16, props.pipelineCacheUUID, VK_UUID_SIZE)) return NULL;
+  *n = h.bytes;
+  return p;
+}
+
+static void cache_open(void) {
+  const char *env = getenv("RIGVK_PIPELINE_CACHE"), *base;
+  *ctl(C_PCACHE) = PC_OFF;
+  if (env && (!*env || !strcmp(env, "0") || !strcmp(env, "off"))) return;
+  int len_dir;
+  if (env) len_dir = snprintf(pcache_dir, sizeof pcache_dir, "%s", env);
+  else if ((base = getenv("XDG_CACHE_HOME")) && *base == '/') len_dir = snprintf(pcache_dir, sizeof pcache_dir, "%s/rigvk", base);
+  else if ((base = getenv("HOME")) && *base == '/') len_dir = snprintf(pcache_dir, sizeof pcache_dir, "%s/.cache/rigvk", base);
+  else return;
+  if (len_dir <= 0 || (size_t)len_dir >= sizeof pcache_dir) return;
+  uint64_t k = fnv(1469598103934665603ull, &props.vendorID, 4);
+  k = fnv(k, &props.deviceID, 4);
+  k = fnv(k, &props.driverVersion, 4);
+  k = fnv(k, props.pipelineCacheUUID, VK_UUID_SIZE);
+  uint64_t cfg[4] = {exe_hash(), *ctl(C_TEXTURES), *ctl(C_ATOMIC_ADD), (uint64_t)export_support};
+  pcache_key = fnv(k, cfg, sizeof cfg);
+  snprintf(pcache_file, sizeof pcache_file, "%s/rigvk-%016llx.pc", pcache_dir, (unsigned long long)pcache_key);
+  size_t len = 0, n = 0;
+  uint8_t *b = cache_read(&len);
+  const uint8_t *p = cache_payload(b, len, &n);
+  VkPipelineCacheCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO, .initialDataSize = p ? n : 0, .pInitialData = p};
+  if (vkCreatePipelineCache(dev, &ci, NULL, &pcache) != VK_SUCCESS) {
+    p = NULL;
+    ci.initialDataSize = 0, ci.pInitialData = NULL;
+    if (vkCreatePipelineCache(dev, &ci, NULL, &pcache) != VK_SUCCESS) { pcache = VK_NULL_HANDLE; free(b); return; }
+  }
+  *ctl(C_PCACHE) = p ? PC_LOADED : len ? PC_REJECTED : PC_EMPTY;
+  *ctl(C_PCACHE_BYTES) = p ? n : 0;
+  if (p) memcpy(&pcache_sum, b + offsetof(CacheHead, sum), 8);
+  if (p) utimensat(AT_FDCWD, pcache_file, NULL, AT_SYMLINK_NOFOLLOW);
+  vkGetPipelineCacheData(dev, pcache, &pcache_size, NULL);
+  pcache_dirty = !p && len;
+  free(b);
+}
+
+static void cache_save(void) {
+  if (!pcache || !pcache_dirty) return;
+  pcache_dirty = 0;
+  size_t cur = 0;
+  if (vkGetPipelineCacheData(dev, pcache, &cur, NULL) != VK_SUCCESS || (cur == pcache_size && pcache_sum)) return;
+  uint64_t t0 = now_us();
+  char lockp[4200];
+  snprintf(lockp, sizeof lockp, "%s.lock", pcache_file);
+  int lock = mkdirs(pcache_dir) ? -1 : open(lockp, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+  if (lock >= 0 && flock(lock, LOCK_EX | LOCK_NB)) { close(lock); pcache_dirty = 1; return; }
+  size_t len = 0, n = 0;
+  uint8_t *b = cache_read(&len);
+  const uint8_t *p = cache_payload(b, len, &n);
+  if (p) {
+    VkPipelineCacheCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO, .initialDataSize = n, .pInitialData = p};
+    VkPipelineCache other;
+    if (vkCreatePipelineCache(dev, &ci, NULL, &other) == VK_SUCCESS) {
+      vkMergePipelineCaches(dev, pcache, 1, &other);
+      vkDestroyPipelineCache(dev, other, NULL);
+    }
+  }
+  free(b);
+  size_t size = 0;
+  uint8_t *out = NULL;
+  if (vkGetPipelineCacheData(dev, pcache, &size, NULL) != VK_SUCCESS || !size || size > PC_MAX_FILE - sizeof(CacheHead) || !(out = malloc(sizeof(CacheHead) + size)) ||
+      vkGetPipelineCacheData(dev, pcache, &size, out + sizeof(CacheHead)) != VK_SUCCESS) { free(out); if (lock >= 0) close(lock); return; }
+  pcache_size = size;
+  CacheHead h = {.key = pcache_key, .bytes = size, .sum = fnv(1469598103934665603ull, out + sizeof(CacheHead), size)};
+  if (h.sum == pcache_sum) { free(out); if (lock >= 0) close(lock); return; }
+  pcache_sum = h.sum;
+  memcpy(h.magic, "RIGVKPC1", 8);
+  memcpy(out, &h, sizeof h);
+  char tmp[4200];
+  snprintf(tmp, sizeof tmp, "%s.%d.%llx.tmp", pcache_file, (int)getpid(), (unsigned long long)now_us());
+  int fd = mkdirs(pcache_dir) ? -1 : open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+  if (fd >= 0) {
+    size_t done = 0, total = sizeof h + size;
+    ssize_t r;
+    while (done < total && (r = write(fd, out + done, total - done)) > 0) done += r;
+    if (close(fd) || done != total || rename(tmp, pcache_file)) unlink(tmp);
+  }
+  free(out);
+  if (lock >= 0) close(lock);
+  cache_prune();
+  trace("cache_save", "", t0);
+}
+
+static void cache_prune(void) {
+  DIR *d = opendir(pcache_dir);
+  if (!d) return;
+  time_t now = time(NULL);
+  struct dirent *e;
+  char path[4400], own_lock[4200];
+  snprintf(own_lock, sizeof own_lock, "%s.lock", pcache_file);
+  while ((e = readdir(d))) {
+    size_t n = strlen(e->d_name);
+    int tmp = n > 4 && !strcmp(e->d_name + n - 4, ".tmp"), pc = n > 3 && !strcmp(e->d_name + n - 3, ".pc"), lk = n > 5 && !strcmp(e->d_name + n - 5, ".lock");
+    if (strncmp(e->d_name, "rigvk-", 6) || !(tmp || pc || lk)) continue;
+    snprintf(path, sizeof path, "%s/%s", pcache_dir, e->d_name);
+    struct stat st;
+    if (strcmp(path, pcache_file) && strcmp(path, own_lock) && !lstat(path, &st) && S_ISREG(st.st_mode) && now - st.st_mtime > (tmp ? 3600 : 7 * 86400)) unlink(path);
+  }
+  closedir(d);
+}
+
+static Pipe *new_pipe(const char *name, uint64_t h) {
   if (npipes == capacity) {
     capacity = capacity ? 2 * capacity : 64;
     pipes = reallocarray(pipes, capacity, sizeof *pipes);
     if (!pipes) vkfail("pipeline_cache", VK_ERROR_OUT_OF_HOST_MEMORY);
   }
   Pipe *P = &pipes[npipes++];
-  P->hash = h;
+  *P = (Pipe){.hash = h};
   snprintf(P->name, sizeof P->name, "%s", name);
-  uint32_t *code = malloc(nbytes);
-  if (!code) vkfail("module_copy", VK_ERROR_OUT_OF_HOST_MEMORY);
-  memcpy(code, shm + off + 8, nbytes);
-  VkShaderModuleCreateInfo smci = {.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = nbytes, .pCode = code};
+  return P;
+}
+
+static void build_pipe(Pipe *P) {
+  uint64_t t0 = now_us(), off = *ctl(C_SPV_OFF), nbytes = *ctl(off);
+  VkShaderModuleCreateInfo smci = {.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = nbytes, .pCode = (const uint32_t *)(shm + off + 8)};
   VK(vkCreateShaderModule(dev, &smci, 0, &P->sm));
-  free(code);
   VkComputePipelineCreateInfo cpi = {.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, .layout = layout,
                                      .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_COMPUTE_BIT,
                                                .module = P->sm, .pName = P->name}};
-  VK(vkCreateComputePipelines(dev, VK_NULL_HANDLE, 1, &cpi, 0, &P->pipe));
+  VK(vkCreateComputePipelines(dev, pcache, 1, &cpi, 0, &P->pipe));
+  trace("pipeline", P->name, t0);
+}
+
+static Pipe *find_pipe(const char *name, uint64_t h) {
+  for (size_t i = 0; i < npipes; i++) if (pipes[i].hash == h && !strcmp(pipes[i].name, name)) return &pipes[i];
+  return NULL;
+}
+
+static VkPipeline get_pipeline(const char *name, uint64_t h) {
+  Pipe *P = find_pipe(name, h);
+  if (P) return P->pipe;
+  P = new_pipe(name, h);
+  build_pipe(P);
+  pcache_dirty = 1;
   return P->pipe;
+}
+
+typedef struct { size_t first, count, step; } BuildJob;
+
+static void *build_job(void *arg) {
+  BuildJob *j = arg;
+  for (size_t i = j->first; i < j->count; i += j->step) build_pipe(&pipes[i]);
+  return NULL;
+}
+
+static int prepare_all(void) {
+  uint64_t h = module_hash(), off = *ctl(C_SPV_OFF), nwords = *ctl(off) / 4;
+  const uint32_t *w = (const uint32_t *)(shm + off + 8);
+  size_t first = npipes;
+  for (int pass = 0; pass < 2; ++pass)
+    for (uint64_t i = 5; i < nwords;) {
+      uint32_t wc = w[i] >> 16, op = w[i] & 0xffff;
+      if (!wc || i + wc > nwords) return invalid();
+      if (op == 15 && wc > 3) {
+        const char *name = (const char *)&w[i + 3];
+        size_t len = strnlen(name, (wc - 3) * 4);
+        if (len == (wc - 3) * 4 || len >= sizeof pipes->name) return invalid();
+        if (pass && w[i + 1] == 5 && !find_pipe(name, h)) new_pipe(name, h);
+      }
+      i += wc;
+    }
+  size_t todo = npipes - first, nt = todo < 16 ? todo : 16;
+  if (!todo) return 0;
+  pthread_t th[16];
+  BuildJob jobs[16];
+  size_t started = 0;
+  for (size_t t = 1; t < nt; ++t) {
+    jobs[t] = (BuildJob){first + t, npipes, nt};
+    if (pthread_create(&th[t], NULL, build_job, &jobs[t])) break;
+    started = t;
+  }
+  jobs[0] = (BuildJob){first, npipes, nt};
+  build_job(&jobs[0]);
+  for (size_t t = 1; t <= started; ++t) pthread_join(th[t], NULL);
+  for (size_t t = started + 1; t < nt; ++t) { jobs[t] = (BuildJob){first + t, npipes, nt}; build_job(&jobs[t]); }
+  pcache_dirty = 1;
+  return 0;
 }
 
 typedef struct { VkBuffer buffer; VkDeviceSize offset; } Region;
@@ -713,7 +958,12 @@ int main(void) {
   heap_off = *ctl(C_HEAP_OFF);
   if ((heap_off != LIST_OFF && heap_off != LIST_OFF + 512*STEP_SIZE && heap_off != LIST_OFF + MAX_STEPS*STEP_SIZE) || heap_off >= shm_size || heap_off % 4096) { fprintf(stderr, "{\"err\":\"rigvk_bad_heap_off\"}\n"); return 1; }
   heap_size = shm_size - heap_off;
+  import_env(parent);
+  trace_time = getenv("RIGVK_TIME") != NULL;
+  uint64_t t_init = now_us();
   init_vulkan();
+  cache_open();
+  trace("init", "", t_init);
   __atomic_store_n(ctl(C_READY), 1, __ATOMIC_RELEASE);
   wake(C_READY);
   uint32_t seen = 0;
@@ -722,19 +972,20 @@ int main(void) {
     if (r == seen) { wait_change(C_REQ, seen); continue; }
     seen = active_seq = r;
     uint64_t c = *ctl(C_CMD);
-    if (c == CMD_QUIT) { *ctl(C_DONE) = r; wake(C_DONE); break; }
+    if (c == CMD_QUIT) { cache_save(); *ctl(C_DONE) = r; wake(C_DONE); break; }
     if (c == CMD_DISPATCH) {
       Step step = {.kind = 1, .a = *ctl(C_GX), .b = *ctl(C_GY), .c = *ctl(C_GZ)};
       memcpy(step.name, shm+C_NAME, sizeof step.name);
       memcpy(step.pc, shm+C_PC, PC_BYTES);
       *ctl(C_STATUS) = submit(&step, 1);
     } else if (c == CMD_PREPARE) {
-      get_pipeline((char *)shm+C_NAME, module_hash());
-      *ctl(C_STATUS) = 0;
+      if (shm[C_NAME]) { get_pipeline((char *)shm+C_NAME, module_hash()); *ctl(C_STATUS) = 0; }
+      else *ctl(C_STATUS) = prepare_all();
     } else if (c == CMD_TEX_CREATE || c == CMD_TEX_DESTROY || c == CMD_TEX_EXPORT) *ctl(C_STATUS) = texture_request(c == CMD_TEX_EXPORT ? 2 : c == CMD_TEX_CREATE);
     else if (c == CMD_TEX_INFO) *ctl(C_STATUS) = texture_info();
-    else if (c == CMD_SUBMIT && heap_off > LIST_OFF && *ctl(C_COUNT) <= (heap_off-LIST_OFF)/STEP_SIZE) *ctl(C_STATUS) = submit((Step *)(shm+LIST_OFF), *ctl(C_COUNT));
+    else if (c == CMD_SUBMIT && heap_off > LIST_OFF && *ctl(C_COUNT) <= (heap_off-LIST_OFF)/STEP_SIZE) { uint64_t t0 = now_us(); *ctl(C_STATUS) = submit((Step *)(shm+LIST_OFF), *ctl(C_COUNT)); trace("submit", "", t0); }
     else *ctl(C_STATUS) = invalid();
+    cache_save();
     __atomic_store_n(ctl(C_DONE), (uint64_t)r, __ATOMIC_RELEASE);
     wake(C_DONE);
   }
@@ -746,6 +997,7 @@ int main(void) {
     vkDestroyShaderModule(dev, pipes[i].sm, NULL);
   }
   free(pipes);
+  if (pcache) vkDestroyPipelineCache(dev, pcache, NULL);
   vkDestroyPipelineLayout(dev, layout, NULL);
   vkDestroyDescriptorPool(dev, descriptor_pool, NULL);
   vkDestroyDescriptorSetLayout(dev, set_layout, NULL);

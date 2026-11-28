@@ -13,7 +13,7 @@ test: build/rigc
 
 build/rigvk: tools/rigvk.c
 	@mkdir -p build
-	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -o $@ $< -lvulkan
+	$(CC) -std=c11 -O2 -pthread -Wall -Wextra -Werror -o $@ $< -lvulkan
 
 gpu: build/rigvk
 

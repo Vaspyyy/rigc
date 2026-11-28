@@ -240,7 +240,8 @@ err effect_violation_pure effect_violation
 err unknown_effect
 
 GPU_E2E="e2e_texture_heap e2e_calls e2e_vram stencil e2e_fpops e2e_math e2e_cfg e2e_i32 e2e_trans e2e_vec4 e2e_vec4ops e2e_i32x4 e2e_uns e2e_atomics e2e_atomicf e2e_shared e2e_tex e2e_kcpu e2e_async e2e_export"
-GPU_VAL="dup_types tex_ops"
+GPU_VAL="dup_types tex_ops e2e_pcache"
+export RIGVK_PIPELINE_CACHE="$T/pcache_suite"
 for k in kernels e2e $GPU_E2E $GPU_VAL; do
   if $R "tests/gpu/$k.rig" -o "$T/gpu_$k" --spirv "$T/$k.spv" 2>"$T/$k.err" && [ "$(head -c 4 "$T/$k.spv" | od -An -tx1 | tr -d ' ')" = "03022307" ]; then ok "spirv:$k:magic"
   else bad "spirv:$k:magic" "$(head -3 "$T/$k.err")"; fi
@@ -274,6 +275,26 @@ if [ -f /usr/include/vulkan/vulkan.h ] && make -s build/rigvk >/dev/null 2>&1 &&
     [ "$want" = 0 ] && want=6 || want=0
     n=$(ls "$T/export" | grep -c '\.txt$'); [ "$n" = "$want" ] && ok "gpu:e2e_export:dmabuf_import:$n" || bad gpu:e2e_export:dmabuf_import "$n manifests, want $want"
   else bad gpu:e2e_export:dmabuf_import failed; fi
+  P="$T/pcache"; rm -rf "$P" "$T/pcache.err"
+  pcrun() { RIGVK_PIPELINE_CACHE="$P" timeout 60 "$T/gpu_e2e_pcache" 2>>"$T/pcache.err"; }
+  c0=$(pcrun); w0=$(pcrun); h0=${c0#* }
+  case "$c0" in "pcache=2 hash="*) ok gpu:pcache:cold ;; *) bad gpu:pcache:cold "$c0" ;; esac
+  [ "$w0" = "pcache=1 $h0" ] && ok gpu:pcache:warm_identical || bad gpu:pcache:warm_identical "$c0 / $w0"
+  f=$(ls "$P"/rigvk-*.pc 2>/dev/null)
+  [ -n "$f" ] && [ "$(ls "$P" | grep -c '\.pc$')" = 1 ] && [ "$(stat -c %s "$f")" -gt 4096 ] && ok gpu:pcache:one_file || bad gpu:pcache:one_file "$(ls -l "$P")"
+  touch -d '9 days ago' "$P/rigvk-0000000000000000.pc" "$P/rigvk-0000000000000000.pc.lock"; touch -d '2 hours ago' "$f.1.1.tmp"
+  for m in garbage truncate flip vendor key; do
+    python3 tools/pcache_edit.py "$f" $m; r1=$(pcrun); r2=$(pcrun)
+    [ "$r1" = "pcache=3 $h0" ] && [ "$r2" = "pcache=1 $h0" ] && ok "gpu:pcache:reject_$m" || bad "gpu:pcache:reject_$m" "$r1 / $r2"
+  done
+  [ "$(ls "$P" | grep -c '^rigvk-0000000000000000\|\.tmp$')" = 0 ] && [ -e "$f.lock" ] && ok gpu:pcache:prune || bad gpu:pcache:prune "$(ls "$P")"
+  rm -rf "$P"
+  for i in 1 2 3 4; do pcrun >"$T/pcache_par$i" & done; wait
+  par=0; for i in 1 2 3 4; do case "$(cat "$T/pcache_par$i")" in "pcache=1 $h0"|"pcache=2 $h0") ;; *) par=1 ;; esac; done
+  [ "$par" = 0 ] && [ "$(pcrun)" = "pcache=1 $h0" ] && [ "$(ls "$P" | grep -c '\.pc$')" = 1 ] && [ -z "$(ls "$P" | grep '\.tmp$')" ] && ok gpu:pcache:parallel_helpers || bad gpu:pcache:parallel_helpers "$(cat "$T"/pcache_par*) $(ls "$P")"
+  rm -rf "$P"; P=off; r=$(pcrun); P="$T/pcache"
+  [ "$r" = "pcache=0 $h0" ] && [ ! -e "$T/pcache" ] && ok gpu:pcache:off || bad gpu:pcache:off "$r"
+  [ ! -s "$T/pcache.err" ] && ok gpu:pcache:quiet || bad gpu:pcache:quiet "$(head -3 "$T/pcache.err")"
   $R tests/gpu/lifecycle.rig -o "$T/gpu_lifecycle" && timeout 30 python3 tests/gpu/lifecycle.py "$T" && ok gpu:lifecycle || bad gpu:lifecycle failed
 else echo '{"test":"gpu:e2e","skipped":"no vulkan headers/device"}'; fi
 err not_in_kernel

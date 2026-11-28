@@ -1,0 +1,135 @@
+import "std/gpu.rig"
+import "std/fmt.rig"
+
+fn mixf(%x: f32, %k: f32) -> f32 {
+entry:
+  %a: f32 = fma.f32 %x, %k, 0.5:f32
+  %b: f32 = sqrt.f32 %a
+  %c: f32 = fma.f32 %b, %b, %x
+  ret %c
+}
+
+kernel fn ka(%out: ptr) -> void {
+entry:
+  %g: i64 = global_id 0:i64
+  %f: f32 = sitofp.f32 %g
+  %v: f32 = call mixf(%f, 1.25:f32)
+  %o: i64 = mul.i64 %g, 4:i64
+  %p: ptr = ptradd.ptr %out, %o
+  store.f32 %p, %v
+  ret
+}
+
+kernel fn kb(%out: ptr) -> void {
+entry:
+  %g: i64 = global_id 0:i64
+  %f: f32 = sitofp.f32 %g
+  %v: f32 = call mixf(%f, 3.5:f32)
+  %w: f32 = mul.f32 %v, %v
+  %o: i64 = mul.i64 %g, 4:i64
+  %p0: ptr = ptradd.ptr %out, 4096:i64
+  %p: ptr = ptradd.ptr %p0, %o
+  store.f32 %p, %w
+  ret
+}
+
+kernel fn kc(%out: ptr, %s: i32) -> void {
+entry:
+  %g: i64 = global_id 0:i64
+  %gi: i32 = trunc.i32 %g
+  %m: i32 = mul.i32 %gi, 1664525:i32
+  %a: i32 = add.i32 %m, %s
+  %o: i64 = mul.i64 %g, 4:i64
+  %p0: ptr = ptradd.ptr %out, 8192:i64
+  %p: ptr = ptradd.ptr %p0, %o
+  store.i32 %p, %a
+  ret
+}
+
+kernel fn kd(%out: ptr) -> void {
+entry:
+  %g: i64 = global_id 0:i64
+  %o: i64 = mul.i64 %g, 4:i64
+  %pa: ptr = ptradd.ptr %out, %o
+  %a: f32 = load.f32 %pa
+  %p1: ptr = ptradd.ptr %out, 4096:i64
+  %pb: ptr = ptradd.ptr %p1, %o
+  %b: f32 = load.f32 %pb
+  %s: f32 = add.f32 %a, %b
+  %p2: ptr = ptradd.ptr %out, 12288:i64
+  %pd: ptr = ptradd.ptr %p2, %o
+  store.f32 %pd, %s
+  ret
+}
+
+fn hash(%p: ptr, %n: i64) -> i64 {
+entry:
+  br l(0:i64, 0x6a09e667f3bcc908:i64)
+l(%i: i64, %h: i64):
+  %more: bool = lt.i64 %i, %n
+  br %more, s(%i, %h), done(%h)
+s(%j: i64, %h1: i64):
+  %q: ptr = ptradd.ptr %p, %j
+  %v: i64 = load.i64 %q
+  %x: i64 = xor.i64 %h1, %v
+  %m: i64 = mul.i64 %x, 0x100000001b3:i64
+  %j2: i64 = add.i64 %j, 8:i64
+  br l(%j2, %m)
+done(%r: i64):
+  ret %r
+}
+
+fn main() -> i64 {
+entry:
+  %helper: ptr = str "build/rigvk\0"
+  %g: ptr = call gpu_open(%helper, 1048576:i64, 0:i64)
+  %null: bool = eq.ptr %g, 0:ptr
+  br %null, e10, opened
+opened:
+  %mod: ptr = spirv_module
+  %lr: i64 = call gpu_load(%g, %mod)
+  %pa: i64 = call gpu_prepare_all(%g)
+  %pa2: i64 = call gpu_prepare_all(%g)
+  %s1: ptr = str "kc\0"
+  %one: i64 = call gpu_prepare(%g, %s1)
+  %st: i64 = call gpu_pipeline_cache(%g)
+  %heap: ptr = call gpu_heap(%g)
+  %dh: ptr = call gpu_addr(%g, %heap)
+  %pc: ptr = call gpu_pc(%g)
+  call gpu_begin(%g)
+  store.ptr %pc, %dh
+  %s2: ptr = str "ka\0"
+  %d1: i64 = call gpu_add_dispatch(%g, %s2, 16:i64, 1:i64, 1:i64)
+  %s3: ptr = str "kb\0"
+  %d2: i64 = call gpu_add_dispatch(%g, %s3, 16:i64, 1:i64, 1:i64)
+  %pc1: ptr = ptradd.ptr %pc, 8:i64
+  store.i32 %pc1, 1013904223:i32
+  %s4: ptr = str "kc\0"
+  %d3: i64 = call gpu_add_dispatch(%g, %s4, 16:i64, 1:i64, 1:i64)
+  %s5: ptr = str "kd\0"
+  %d4: i64 = call gpu_add_dispatch(%g, %s5, 16:i64, 1:i64, 1:i64)
+  %sub: i64 = call gpu_submit(%g)
+  %o1: i64 = or.i64 %pa, %pa2
+  %o2: i64 = or.i64 %o1, %one
+  %o3: i64 = or.i64 %o2, %sub
+  %ok: bool = eq.i64 %o3, 0:i64
+  br %ok, out, e20
+out:
+  %h: i64 = call hash(%heap, 16384:i64)
+  %w: ptr = call w_new(1:i64, 4096:i64)
+  %s6: ptr = str "pcache=\0"
+  call w_cstr(%w, %s6)
+  call w_i64(%w, %st)
+  %s7: ptr = str " hash=\0"
+  call w_cstr(%w, %s7)
+  call w_u64_hex(%w, %h)
+  call w_char(%w, 10:i64)
+  %f: i64 = call w_flush(%w)
+  call gpu_close(%g)
+  ret 0:i64
+e10:
+  ret 10:i64
+e20:
+  call gpu_close(%g)
+  ret 20:i64
+}
