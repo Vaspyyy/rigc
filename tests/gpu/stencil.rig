@@ -1,0 +1,170 @@
+import "std/gpu.rig"
+import "std/fmt.rig"
+
+kernel fn stencil(%src: ptr, %dst: ptr, %n: i64) -> void
+  workgroup [8, 4, 2]
+{
+entry:
+  %x: i64 = global_id 0:i64
+  %y: i64 = global_id 1:i64
+  %z: i64 = global_id 2:i64
+  %mask: i64 = sub.i64 %n, 1:i64
+  %row: i64 = mul.i64 %n, 4:i64
+  %plane: i64 = mul.i64 %n, %row
+  %xo: i64 = mul.i64 %x, 4:i64
+  %yo: i64 = mul.i64 %y, %row
+  %zo: i64 = mul.i64 %z, %plane
+  %xy: i64 = add.i64 %xo, %yo
+  %off: i64 = add.i64 %xy, %zo
+  %cell: ptr = ptradd.ptr %src, %off
+  %value: f32 = load.f32 %cell
+  %center: f32 = add.f32 %value, %value
+  %xprev1: i64 = sub.i64 %x, 1:i64
+  %xprev: i64 = and.i64 %xprev1, %mask
+  %xprevdist: i64 = sub.i64 %xprev, %x
+  %xprevoff: i64 = mul.i64 %xprevdist, 4:i64
+  %xprevp: ptr = ptradd.ptr %cell, %xprevoff
+  %xprevv: f32 = load.f32 %xprevp
+  %xprevsum: f32 = add.f32 %center, %xprevv
+  %xnext1: i64 = add.i64 %x, 1:i64
+  %xnext: i64 = and.i64 %xnext1, %mask
+  %xnextdist: i64 = sub.i64 %xnext, %x
+  %xnextoff: i64 = mul.i64 %xnextdist, 4:i64
+  %xnextp: ptr = ptradd.ptr %cell, %xnextoff
+  %xnextv: f32 = load.f32 %xnextp
+  %xnextsum: f32 = add.f32 %xprevsum, %xnextv
+  %yprev1: i64 = sub.i64 %y, 1:i64
+  %yprev: i64 = and.i64 %yprev1, %mask
+  %yprevdist: i64 = sub.i64 %yprev, %y
+  %yprevoff: i64 = mul.i64 %yprevdist, %row
+  %yprevp: ptr = ptradd.ptr %cell, %yprevoff
+  %yprevv: f32 = load.f32 %yprevp
+  %yprevsum: f32 = add.f32 %xnextsum, %yprevv
+  %ynext1: i64 = add.i64 %y, 1:i64
+  %ynext: i64 = and.i64 %ynext1, %mask
+  %ynextdist: i64 = sub.i64 %ynext, %y
+  %ynextoff: i64 = mul.i64 %ynextdist, %row
+  %ynextp: ptr = ptradd.ptr %cell, %ynextoff
+  %ynextv: f32 = load.f32 %ynextp
+  %ynextsum: f32 = add.f32 %yprevsum, %ynextv
+  %zprev1: i64 = sub.i64 %z, 1:i64
+  %zprev: i64 = and.i64 %zprev1, %mask
+  %zprevdist: i64 = sub.i64 %zprev, %z
+  %zprevoff: i64 = mul.i64 %zprevdist, %plane
+  %zprevp: ptr = ptradd.ptr %cell, %zprevoff
+  %zprevv: f32 = load.f32 %zprevp
+  %zprevsum: f32 = add.f32 %ynextsum, %zprevv
+  %znext1: i64 = add.i64 %z, 1:i64
+  %znext: i64 = and.i64 %znext1, %mask
+  %znextdist: i64 = sub.i64 %znext, %z
+  %znextoff: i64 = mul.i64 %znextdist, %plane
+  %znextp: ptr = ptradd.ptr %cell, %znextoff
+  %znextv: f32 = load.f32 %znextp
+  %znextsum: f32 = add.f32 %zprevsum, %znextv
+  %avg: f32 = mul.f32 %znextsum, 0.125:f32
+  %out: ptr = ptradd.ptr %dst, %off
+  %heated: f32 = add.f32 %avg, 1.0:f32
+  store.f32 %out, %heated
+  ret
+}
+
+fn trial(%g: ptr, %base: ptr, %n: i64, %bytes: i64, %name: ptr) -> i64 {
+entry:
+  %b: ptr = ptradd.ptr %base, %bytes
+  call gpu_begin(%g)
+  %fill: i64 = call gpu_add_fill(%g, %base, 1065353216:i64, %bytes)
+  %init: i64 = call gpu_submit(%g)
+  %failed: bool = ne.i64 %init, 0:i64
+  br %failed, fail, start
+start:
+  call gpu_begin(%g)
+  %pc: ptr = call gpu_pc(%g)
+  %p1: ptr = ptradd.ptr %pc, 8:i64
+  %p2: ptr = ptradd.ptr %pc, 16:i64
+  store.i64 %p2, %n
+  %gx: i64 = div.i64 %n, 8:i64
+  %gy: i64 = div.i64 %n, 4:i64
+  %gz: i64 = div.i64 %n, 2:i64
+  br step(0:i64, %base, %b)
+step(%i: i64, %src: ptr, %dst: ptr):
+  store.ptr %pc, %src
+  store.ptr %p1, %dst
+  %add: i64 = call gpu_add_dispatch(%g, %name, %gx, %gy, %gz)
+  %j: i64 = add.i64 %i, 1:i64
+  %more: bool = lt.i64 %j, 50:i64
+  br %more, step(%j, %dst, %src), run
+run:
+  %status: i64 = call gpu_submit(%g)
+  %ns: i64 = call gpu_time_ns(%g)
+  %ok: bool = eq.i64 %status, 0:i64
+  br %ok, verify, fail
+verify:
+  %heap: ptr = call gpu_heap(%g)
+  %h: ptr = call gpu_addr(%g, %heap)
+  %target: ptr = ptradd.ptr %h, %bytes
+  call gpu_begin(%g)
+  %copy: i64 = call gpu_add_copy(%g, %target, %base, 4:i64)
+  %readback: i64 = call gpu_submit(%g)
+  %copied: bool = eq.i64 %readback, 0:i64
+  br %copied, read, fail
+read:
+  %cpu: ptr = ptradd.ptr %heap, %bytes
+  %val: i64 = load32.i64 %cpu
+  %correct: bool = eq.i64 %val, 1112276992:i64
+  br %correct, done, fail
+done:
+  ret %ns
+fail:
+  ret -1:i64
+}
+
+fn main(%argc: i64, %argv: ptr, %env: ptr) -> i64 {
+entry:
+  %bench: bool = gt.i64 %argc, 1:i64
+  %n: i64 = select.i64 %bench, 128:i64, 8:i64
+  %square: i64 = mul.i64 %n, %n
+  %cube: i64 = mul.i64 %square, %n
+  %bytes: i64 = mul.i64 %cube, 4:i64
+  %size: i64 = mul.i64 %bytes, 2:i64
+  %helper: ptr = str "build/rigvk\0"
+  %g: ptr = call gpu_open_ex(%helper, %size, %size, 0:i64)
+  %open: bool = ne.ptr %g, 0:ptr
+  br %open, setup, fail
+setup:
+  %module: ptr = spirv_module
+  %load: i64 = call gpu_load(%g, %module)
+  %name: ptr = str "stencil\0"
+  %prep: i64 = call gpu_prepare(%g, %name)
+  %h: ptr = call gpu_heap(%g)
+  %a: ptr = call gpu_addr(%g, %h)
+  %v: ptr = call gpu_vram(%g)
+  %host: i64 = call trial(%g, %a, %n, %bytes, %name)
+  %local: i64 = call trial(%g, %v, %n, %bytes, %name)
+  %mode: i64 = call gpu_mode(%g)
+  call gpu_close(%g)
+  %ok1: bool = ge.i64 %host, 0:i64
+  %ok2: bool = ge.i64 %local, 0:i64
+  %ok: bool = and.bool %ok1, %ok2
+  br %ok, checked, fail
+checked:
+  br %bench, print, done
+print:
+  %w: ptr = call w_new(2:i64, 128:i64)
+  %a0: ptr = str "{\"mode\":\0"
+  %a1: ptr = str ",\"host_ns\":\0"
+  %a2: ptr = str ",\"vram_ns\":\0"
+  %end: ptr = str "}\n\0"
+  call w_cstr(%w, %a0)
+  call w_i64(%w, %mode)
+  call w_cstr(%w, %a1)
+  call w_i64(%w, %host)
+  call w_cstr(%w, %a2)
+  call w_i64(%w, %local)
+  call w_cstr(%w, %end)
+  %flush: i64 = call w_flush(%w)
+  br done
+done:
+  ret 0:i64
+fail:
+  ret 1:i64
+}

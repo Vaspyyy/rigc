@@ -1,0 +1,120 @@
+import "std/gpu.rig"
+import "../std/lib/t.rig"
+
+kernel fn plus(%dst: ptr, %value: i64) -> void
+  workgroup [1, 1, 1]
+{
+entry:
+  %x: i64 = load32.i64 %dst
+  %sum: i64 = add.i64 %x, %value
+  store32.i64 %dst, %sum
+  ret
+}
+
+kernel fn twice(%dst: ptr) -> void
+  workgroup [1, 1, 1]
+{
+entry:
+  %x: i64 = load32.i64 %dst
+  %sum: i64 = add.i64 %x, %x
+  store32.i64 %dst, %sum
+  ret
+}
+
+fn run(%copy: i64, %st: ptr) -> void {
+entry:
+  %helper: ptr = str "build/rigvk\0"
+  %g: ptr = call gpu_open_ex(%helper, 4096:i64, 64:i64, %copy)
+  %open: bool = ne.ptr %g, 0:ptr
+  call t_true(%st, %open, 1:i64)
+  br %open, start, done
+start:
+  %module: ptr = spirv_module
+  %load: i64 = call gpu_load(%g, %module)
+  %plus: ptr = str "plus\0"
+  %twice: ptr = str "twice\0"
+  %prep: i64 = call gpu_prepare(%g, %plus)
+  call t_eq(%st, %prep, 0:i64, 2:i64)
+  %v: ptr = call gpu_vram(%g)
+  %v1: ptr = ptradd.ptr %v, 4:i64
+  %h: ptr = call gpu_heap(%g)
+  %a: ptr = call gpu_addr(%g, %h)
+  %a1: ptr = ptradd.ptr %a, 4:i64
+  %pc: ptr = call gpu_pc(%g)
+  %arg: ptr = ptradd.ptr %pc, 8:i64
+  store32.i64 %h, 5:i64
+  call gpu_begin(%g)
+  %f: i64 = call gpu_add_fill(%g, %v, 7:i64, 8:i64)
+  %up: i64 = call gpu_add_copy(%g, %v1, %a, 4:i64)
+  store.ptr %pc, %v
+  store.i64 %arg, 3:i64
+  %d: i64 = call gpu_add_dispatch(%g, %plus, 1:i64, 1:i64, 1:i64)
+  %dd: i64 = call gpu_add_dispatch(%g, %twice, 1:i64, 1:i64, 1:i64)
+  store.ptr %pc, %v1
+  store.i64 %arg, 11:i64
+  %d2: i64 = call gpu_add_dispatch(%g, %plus, 1:i64, 1:i64, 1:i64)
+  %down: i64 = call gpu_add_copy(%g, %a, %v, 8:i64)
+  %submit: i64 = call gpu_submit(%g)
+  call t_eq(%st, %submit, 0:i64, 3:i64)
+  %x: i64 = load32.i64 %h
+  call t_eq(%st, %x, 20:i64, 4:i64)
+  %h1: ptr = ptradd.ptr %h, 4:i64
+  %y: i64 = load32.i64 %h1
+  call t_eq(%st, %y, 16:i64, 5:i64)
+  %ns: i64 = call gpu_time_ns(%g)
+  %step: i64 = call gpu_step_ns(%g, 2:i64)
+  %valid: bool = ge.i64 %ns, %step
+  call t_true(%st, %valid, 6:i64)
+  call gpu_begin(%g)
+  %a2: ptr = ptradd.ptr %a, 8:i64
+  %hh: i64 = call gpu_add_copy(%g, %a2, %a, 4:i64)
+  %vv: i64 = call gpu_add_copy(%g, %v, %v1, 4:i64)
+  %read: i64 = call gpu_add_copy(%g, %a1, %v, 4:i64)
+  %r: i64 = call gpu_submit(%g)
+  %h2: ptr = ptradd.ptr %h, 8:i64
+  %z: i64 = load32.i64 %h2
+  call t_eq(%st, %z, 20:i64, 7:i64)
+  %w: i64 = load32.i64 %h1
+  call t_eq(%st, %w, 16:i64, 8:i64)
+  call gpu_begin(%g)
+  %first: i64 = call gpu_add_fill(%g, %a, 99:i64, 4:i64)
+  %bad: i64 = call gpu_add_copy(%g, %v1, %a, 64:i64)
+  %invalid: i64 = call gpu_submit(%g)
+  call t_eq(%st, %invalid, -1:i64, 9:i64)
+  %orig: i64 = load32.i64 %h
+  call t_eq(%st, %orig, 20:i64, 10:i64)
+  call gpu_begin(%g)
+  br append(0:i64)
+append(%i: i64):
+  %ok: i64 = call gpu_add_fill(%g, %v, 0:i64, 4:i64)
+  call t_eq(%st, %ok, 0:i64, 11:i64)
+  %j: i64 = add.i64 %i, 1:i64
+  %more: bool = lt.i64 %j, 512:i64
+  br %more, append(%j), overflow
+overflow:
+  %full: i64 = call gpu_add_fill(%g, %v, 0:i64, 4:i64)
+  call t_eq(%st, %full, -1:i64, 12:i64)
+  %failed: i64 = call gpu_submit(%g)
+  call t_eq(%st, %failed, -1:i64, 13:i64)
+  call gpu_begin(%g)
+  %empty: i64 = call gpu_submit(%g)
+  call t_eq(%st, %empty, 0:i64, 14:i64)
+  call gpu_close(%g)
+  br done
+done:
+  ret
+}
+
+fn main() -> i64 {
+entry:
+  %st: ptr = alloca 8:i64
+  store.i64 %st, 0:i64
+  %out: ptr = alloca 8:i64
+  %helper: ptr = str "build/rigvk\0"
+  %err: i64 = call gpu_open_checked(%helper, 4096:i64, 9223372036854775807:i64, 0:i64, %out)
+  call t_eq(%st, %err, -3:i64, 15:i64)
+  call run(0:i64, %st)
+  call run(1:i64, %st)
+  %result: i64 = load.i64 %st
+  ret %result
+}

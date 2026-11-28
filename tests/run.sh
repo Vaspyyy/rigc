@@ -239,7 +239,7 @@ err effect_violation
 err effect_violation_pure effect_violation
 err unknown_effect
 
-GPU_E2E="e2e_calls"
+GPU_E2E="e2e_calls e2e_vram stencil"
 for k in kernels e2e $GPU_E2E; do
   if $R "tests/gpu/$k.rig" -o "$T/gpu_$k" --spirv "$T/$k.spv" 2>"$T/$k.err" && [ "$(head -c 4 "$T/$k.spv" | od -An -tx1 | tr -d ' ')" = "03022307" ]; then ok "spirv:$k:magic"
   else bad "spirv:$k:magic" "$(head -3 "$T/$k.err")"; fi
@@ -260,7 +260,10 @@ if [ -f /usr/include/vulkan/vulkan.h ] && make -s build/rigvk >/dev/null 2>&1 &&
   fails=0
   for i in 1 2 3 4 5; do timeout 60 "$T/gpu_e2e"; c=$?; [ "$c" = 12 ] || fails=$((fails+1)); done
   [ "$fails" = 0 ] && ok gpu:e2e5 || bad gpu:e2e5 "$fails failures (last exit $c)"
-  for k in $GPU_E2E; do timeout 60 "$T/gpu_$k"; c=$?; [ "$c" = 0 ] && ok "gpu:$k" || bad "gpu:$k" "exit $c"; done
+  for k in $GPU_E2E; do
+    timeout 60 "$T/gpu_$k" >"$T/$k.out" && [ ! -s "$T/$k.out" ] && ok "gpu:$k" || bad "gpu:$k" failed
+  done
+  $R tests/gpu/lifecycle.rig -o "$T/gpu_lifecycle" && timeout 30 python3 tests/gpu/lifecycle.py "$T" && ok gpu:lifecycle || bad gpu:lifecycle failed
 else echo '{"test":"gpu:e2e","skipped":"no vulkan headers/device"}'; fi
 err not_in_kernel
 err not_in_kernel_call not_in_kernel

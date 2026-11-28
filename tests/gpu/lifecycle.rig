@@ -1,0 +1,38 @@
+import "std/gpu.rig"
+
+fn main(%argc: i64, %argv: ptr, %env: ptr) -> i64 {
+entry:
+  %ap: ptr = ptradd.ptr %argv, 8:i64
+  %helper: ptr = load.ptr %ap
+  %g: ptr = call gpu_open(%helper, 4096:i64, 1:i64)
+  %ok: bool = ne.ptr %g, 0:ptr
+  br %ok, mode, fail
+mode:
+  %pp: ptr = ptradd.ptr %g, 512:i64
+  %orphan: bool = eq.i64 %argc, 2:i64
+  br %orphan, publish, inject
+publish:
+  %w: i64 = syscall 1:i64, 1:i64, %pp, 8:i64
+  %pause: i64 = syscall 34:i64
+  ret 1:i64
+inject:
+  %kill: bool = eq.i64 %argc, 4:i64
+  br %kill, terminate, run
+terminate:
+  %pid: i64 = load.i64 %pp
+  %signal: i64 = syscall 62:i64, %pid, 9:i64
+  br run
+run:
+  call gpu_begin(%g)
+  %first: i64 = call gpu_submit(%g)
+  %second: i64 = call gpu_submit(%g)
+  call gpu_close(%g)
+  %expected: i64 = select.i64 %kill, -2:i64, -4:i64
+  %ok1: bool = eq.i64 %first, %expected
+  %ok2: bool = eq.i64 %second, %expected
+  %both: bool = and.bool %ok1, %ok2
+  %code: i64 = select.i64 %both, 0:i64, 1:i64
+  ret %code
+fail:
+  ret 2:i64
+}
