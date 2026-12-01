@@ -1,0 +1,289 @@
+import "std/gpu.rig"
+import "std/kcpu.rig"
+
+fn pcg(%v: i32) -> i32 {
+entry:
+  %m: i32 = mul.i32 %v, 747796405:i32
+  %s: i32 = add.i32 %m, -1403630843:i32
+  %sh: i32 = shr.i32 %s, 28:i32
+  %sh4: i32 = add.i32 %sh, 4:i32
+  %x: i32 = shr.i32 %s, %sh4
+  %y: i32 = xor.i32 %x, %s
+  %w: i32 = mul.i32 %y, 277803737:i32
+  %w22: i32 = shr.i32 %w, 22:i32
+  %r: i32 = xor.i32 %w22, %w
+  ret %r
+}
+
+fn wave2_fn(%i: i32, %v32: i32, %v64: i64, %vf32: f32, %vf64: f64) -> i64 {
+entry:
+  %b32: i32 = call pcg(%i)
+  %mn32: i32 = min.i32 %v32, %b32
+  %mx32: i32 = max.i32 %v32, %b32
+  %umn32: i32 = umin.i32 %v32, %b32
+  %umx32: i32 = umax.i32 %v32, %b32
+  %ab32: i32 = abs.i32 %v32
+  %cl32: i32 = clamp.i32 %v32, -1000:i32, 1000:i32
+  %ucl32: i32 = uclamp.i32 %v32, 100:i32, 0x80000000:i32
+  %cl32_inv: i32 = clamp.i32 %v32, 50:i32, -50:i32
+  %x0: i32 = xor.i32 %mn32, %mx32
+  %x1: i32 = xor.i32 %umn32, %umx32
+  %x2: i32 = add.i32 %ab32, %cl32
+  %x3: i32 = xor.i32 %ucl32, %cl32_inv
+  %x4: i32 = xor.i32 %x0, %x1
+  %x5: i32 = xor.i32 %x2, %x3
+  %r32: i32 = xor.i32 %x4, %x5
+  %r32_64: i64 = zext.i64 %r32
+
+  %b64_lo: i64 = sext.i64 %b32
+  %b64_hi: i64 = shl.i64 %b64_lo, 33:i64
+  %b64: i64 = xor.i64 %b64_hi, %b64_lo
+  %mn64: i64 = min.i64 %v64, %b64
+  %mx64: i64 = max.i64 %v64, %b64
+  %umn64: i64 = umin.i64 %v64, %b64
+  %umx64: i64 = umax.i64 %v64, %b64
+  %ab64: i64 = abs.i64 %v64
+  %imin64: i64 = shl.i64 1:i64, 63:i64
+  %cl64: i64 = clamp.i64 %v64, -5000000000:i64, 5000000000:i64
+  %ucl64: i64 = uclamp.i64 %v64, 7:i64, %imin64
+  %y0: i64 = xor.i64 %mn64, %mx64
+  %y1: i64 = xor.i64 %umn64, %umx64
+  %y2: i64 = add.i64 %ab64, %cl64
+  %y3: i64 = xor.i64 %y0, %y1
+  %y4: i64 = xor.i64 %y2, %ucl64
+  %r64: i64 = xor.i64 %y3, %y4
+
+  %cf32: f32 = clamp.f32 %vf32, -2.5:f32, 3.25:f32
+  %cf32_b: i32 = bitcast.i32 %cf32
+  %cf32_64: i64 = zext.i64 %cf32_b
+  %cf64: f64 = clamp.f64 %vf64, -12.5:f64, 24.75:f64
+  %cf64_b: i64 = bitcast.i64 %cf64
+
+  %t0: i64 = xor.i64 %r64, %r32_64
+  %t1: i64 = xor.i64 %cf64_b, %cf32_64
+  %out: i64 = xor.i64 %t0, %t1
+  ret %out
+}
+
+kernel fn wave2_k(%in32: ptr, %in64: ptr, %inf32: ptr, %inf64: ptr, %out: ptr, %n: i32) -> void
+  workgroup [64, 1, 1]
+{
+entry:
+  %g: i64 = global_id 0:i64
+  %i: i32 = trunc.i32 %g
+  %ok: bool = lt.i32 %i, %n
+  br %ok, body, done
+body:
+  %p32: ptr = elem_ptr.i32 %in32, %g
+  %v32: i32 = load.i32 %p32
+  %p64: ptr = elem_ptr.i64 %in64, %g
+  %v64: i64 = load.i64 %p64
+  %pf32: ptr = elem_ptr.f32 %inf32, %g
+  %vf32: f32 = load.f32 %pf32
+  %pf64: ptr = elem_ptr.f64 %inf64, %g
+  %vf64: f64 = load.f64 %pf64
+
+  %g1: i64 = add.i64 %g, 1:i64
+  %p_fwd: ptr = elem_ptr.i64 %in64, %g1
+  %p_bak: ptr = elem_ptr.i64 %p_fwd, -1:i64
+  %v64_bak: i64 = load.i64 %p_bak
+  %diff_bak: i64 = sub.i64 %v64_bak, %v64
+
+  %p_v4: ptr = elem_ptr.f32x4 %in64, 2:i64
+  %p_v8: ptr = elem_ptr.f32x8 %in64, 1:i64
+  %same_stride: bool = eq.ptr %p_v4, %p_v8
+  %sb: i64 = zext.i64 %same_stride
+
+  %res0: i64 = call wave2_fn(%i, %v32, %v64, %vf32, %vf64)
+  %res1: i64 = add.i64 %res0, %diff_bak
+  %res: i64 = xor.i64 %res1, %sb
+
+  %po: ptr = elem_ptr.i64 %out, %g
+  store.i64 %po, %res
+  br done
+done:
+  ret
+}
+
+fn fill_inputs(%in32: ptr, %in64: ptr, %inf32: ptr, %inf64: ptr) -> void {
+entry:
+  br lp(0:i64)
+lp(%k: i64):
+  %more: bool = lt.i64 %k, 256:i64
+  br %more, step(%k), fix_edges
+step(%j: i64):
+  %j32: i32 = trunc.i32 %j
+  %r32: i32 = call pcg(%j32)
+  %j2: i32 = add.i32 %j32, 777:i32
+  %r32b: i32 = call pcg(%j2)
+  %lo64: i64 = zext.i64 %r32
+  %hi64: i64 = zext.i64 %r32b
+  %hi64s: i64 = shl.i64 %hi64, 32:i64
+  %r64: i64 = or.i64 %hi64s, %lo64
+
+  %p32: ptr = elem_ptr.i32 %in32, %j
+  store.i32 %p32, %r32
+  %p64: ptr = elem_ptr.i64 %in64, %j
+  store.i64 %p64, %r64
+
+  %fi: i32 = rem.i32 %r32, 100:i32
+  %f32_0: f32 = sitofp.f32 %fi
+  %f32_v: f32 = mul.f32 %f32_0, 0.125:f32
+  %pf32: ptr = elem_ptr.f32 %inf32, %j
+  store.f32 %pf32, %f32_v
+
+  %f64_0: f64 = sitofp.f64 %fi
+  %f64_v: f64 = mul.f64 %f64_0, 0.5:f64
+  %pf64: ptr = elem_ptr.f64 %inf64, %j
+  store.f64 %pf64, %f64_v
+
+  %jn: i64 = add.i64 %j, 1:i64
+  br lp(%jn)
+fix_edges:
+  %imin32: i32 = shl.i32 1:i32, 31:i32
+  %imax32: i32 = sub.i32 %imin32, 1:i32
+  %imin64: i64 = shl.i64 1:i64, 63:i64
+  %imax64: i64 = sub.i64 %imin64, 1:i64
+
+  %e0_32: ptr = elem_ptr.i32 %in32, 0:i64
+  store.i32 %e0_32, %imin32
+  %e1_32: ptr = elem_ptr.i32 %in32, 1:i64
+  store.i32 %e1_32, %imax32
+  %e2_32: ptr = elem_ptr.i32 %in32, 2:i64
+  store.i32 %e2_32, 0:i32
+  %e3_32: ptr = elem_ptr.i32 %in32, 3:i64
+  store.i32 %e3_32, -1:i32
+
+  %e0_64: ptr = elem_ptr.i64 %in64, 0:i64
+  store.i64 %e0_64, %imin64
+  %e1_64: ptr = elem_ptr.i64 %in64, 1:i64
+  store.i64 %e1_64, %imax64
+  %e2_64: ptr = elem_ptr.i64 %in64, 2:i64
+  store.i64 %e2_64, 0:i64
+  %e3_64: ptr = elem_ptr.i64 %in64, 3:i64
+  store.i64 %e3_64, -1:i64
+
+  %e0_f32: ptr = elem_ptr.f32 %inf32, 0:i64
+  store.f32 %e0_f32, -100.0:f32
+  %e1_f32: ptr = elem_ptr.f32 %inf32, 1:i64
+  store.f32 %e1_f32, 100.0:f32
+  %e2_f32: ptr = elem_ptr.f32 %inf32, 2:i64
+  store.f32 %e2_f32, 0.0:f32
+  %e3_f32: ptr = elem_ptr.f32 %inf32, 3:i64
+  store.f32 %e3_f32, -2.5:f32
+
+  %e0_f64: ptr = elem_ptr.f64 %inf64, 0:i64
+  store.f64 %e0_f64, -1000.0:f64
+  %e1_f64: ptr = elem_ptr.f64 %inf64, 1:i64
+  store.f64 %e1_f64, 1000.0:f64
+  %e2_f64: ptr = elem_ptr.f64 %inf64, 2:i64
+  store.f64 %e2_f64, 0.0:f64
+  %e3_f64: ptr = elem_ptr.f64 %inf64, 3:i64
+  store.f64 %e3_f64, 24.75:f64
+  ret
+}
+
+fn main() -> i64 {
+entry:
+  %helper: ptr = str "build/rigvk\0"
+  %g: ptr = call gpu_open(%helper, 1048576:i64, 0:i64)
+  %null: bool = eq.ptr %g, 0:ptr
+  br %null, e10, go
+go:
+  %mod: ptr = spirv_module
+  %lr: i64 = call gpu_load(%g, %mod)
+  %lrok: bool = eq.i64 %lr, 0:i64
+  br %lrok, setup, e11
+setup:
+  %heap: ptr = call gpu_heap(%g)
+  %in32: ptr = ptradd.ptr %heap, 0:i64
+  %in64: ptr = ptradd.ptr %heap, 4096:i64
+  %inf32: ptr = ptradd.ptr %heap, 8192:i64
+  %inf64: ptr = ptradd.ptr %heap, 12288:i64
+  %out_gpu: ptr = ptradd.ptr %heap, 16384:i64
+  %out_cpu: ptr = alloca 2048:i64
+  call fill_inputs(%in32, %in64, %inf32, %inf64)
+
+  %pc: ptr = call gpu_pc(%g)
+  %d_in32: ptr = call gpu_addr(%g, %in32)
+  %d_in64: ptr = call gpu_addr(%g, %in64)
+  %d_inf32: ptr = call gpu_addr(%g, %inf32)
+  %d_inf64: ptr = call gpu_addr(%g, %inf64)
+  %d_out: ptr = call gpu_addr(%g, %out_gpu)
+  %pc0: ptr = elem_ptr.ptr %pc, 0:i64
+  store.ptr %pc0, %d_in32
+  %pc1: ptr = elem_ptr.ptr %pc, 1:i64
+  store.ptr %pc1, %d_in64
+  %pc2: ptr = elem_ptr.ptr %pc, 2:i64
+  store.ptr %pc2, %d_inf32
+  %pc3: ptr = elem_ptr.ptr %pc, 3:i64
+  store.ptr %pc3, %d_inf64
+  %pc4: ptr = elem_ptr.ptr %pc, 4:i64
+  store.ptr %pc4, %d_out
+  %pc5: ptr = elem_ptr.ptr %pc, 5:i64
+  store.i32 %pc5, 256:i32
+
+  %kname: ptr = str "wave2_k\0"
+  %st: i64 = call gpu_dispatch(%g, %kname, 4:i64, 1:i64, 1:i64)
+  %stok: bool = eq.i64 %st, 0:i64
+  br %stok, run_kcpu, e12
+run_kcpu:
+  %kpc: ptr = alloca 128:i64
+  %k0: ptr = elem_ptr.ptr %kpc, 0:i64
+  store.ptr %k0, %in32
+  %k1: ptr = elem_ptr.ptr %kpc, 1:i64
+  store.ptr %k1, %in64
+  %k2: ptr = elem_ptr.ptr %kpc, 2:i64
+  store.ptr %k2, %inf32
+  %k3: ptr = elem_ptr.ptr %kpc, 3:i64
+  store.ptr %k3, %inf64
+  %k4: ptr = elem_ptr.ptr %kpc, 4:i64
+  store.ptr %k4, %out_cpu
+  %k5: ptr = elem_ptr.ptr %kpc, 5:i64
+  store.i32 %k5, 256:i32
+  %kst: i64 = cpu_dispatch wave2_k, %kpc, 4:i64, 1:i64, 1:i64
+  %kstok: bool = eq.i64 %kst, 0:i64
+  br %kstok, check(0:i64), e13
+check(%c: i64):
+  %more: bool = lt.i64 %c, 256:i64
+  br %more, chk(%c), fin
+chk(%k: i64):
+  %p32: ptr = elem_ptr.i32 %in32, %k
+  %v32: i32 = load.i32 %p32
+  %p64: ptr = elem_ptr.i64 %in64, %k
+  %v64: i64 = load.i64 %p64
+  %pf32: ptr = elem_ptr.f32 %inf32, %k
+  %vf32: f32 = load.f32 %pf32
+  %pf64: ptr = elem_ptr.f64 %inf64, %k
+  %vf64: f64 = load.f64 %pf64
+  %k32: i32 = trunc.i32 %k
+  %ref0: i64 = call wave2_fn(%k32, %v32, %v64, %vf32, %vf64)
+  %want: i64 = xor.i64 %ref0, 1:i64
+
+  %pg: ptr = elem_ptr.i64 %out_gpu, %k
+  %got_g: i64 = load.i64 %pg
+  %pcu: ptr = elem_ptr.i64 %out_cpu, %k
+  %got_c: i64 = load.i64 %pcu
+  %eq_gc: bool = eq.i64 %got_g, %got_c
+  %eq_gr: bool = eq.i64 %got_g, %want
+  %ok: bool = and.bool %eq_gc, %eq_gr
+  %kn: i64 = add.i64 %k, 1:i64
+  br %ok, check(%kn), e14
+fin:
+  call gpu_close(%g)
+  ret 0:i64
+e10:
+  ret 10:i64
+e11:
+  call gpu_close(%g)
+  ret 11:i64
+e12:
+  call gpu_close(%g)
+  ret 12:i64
+e13:
+  call gpu_close(%g)
+  ret 13:i64
+e14:
+  call gpu_close(%g)
+  ret 14:i64
+}

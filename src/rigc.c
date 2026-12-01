@@ -25,7 +25,7 @@ register u32 *tp __asm__("r13");
 #define MAXP 16
 #define MAXT 64
 #define ERR_BUF 2048u
-#define RIGC_VERSION 5u
+#define RIGC_VERSION 6u
 
 enum { SYS_read = 0, SYS_write = 1, SYS_open = 2, SYS_close = 3, SYS_fstat = 5, SYS_mmap = 9, SYS_munmap = 11, SYS_writev = 20, SYS_madvise = 28,
        SYS_clone = 56, SYS_exit = 60, SYS_unlink = 87, SYS_fchmod = 91, SYS_futex = 202, SYS_sched_getaffinity = 204, SYS_clock_gettime = 228,
@@ -119,7 +119,7 @@ static const u8 tr_glsl[] = {13, 14, 15, 16, 17, 18, 27, 29, 28, 30, 26, 25};
 INL int isround(u8 k) { return k == K_FLOOR || (k >= K_CEIL && k <= K_ROUND); }
 INL int isfs(u8 t) { return t == TF || t == TF32; }
 enum { KW_NONE, KW_BIN, KW_CMP, KW_CAST, KW_FMA, KW_LOAD, KW_STORE, KW_PTRADD, KW_CALL, KW_SYS, KW_ALLOCA, KW_SIZEOF, KW_FIELD, KW_STR,
-       KW_BR, KW_BRP, KW_RET, KW_ICALL, KW_SPAWN, KW_FNADDR, KW_ATOM, KW_ASTORE, KW_FENCE, KW_GID, KW_SPVMOD, KW_SEL, KW_VLANE, KW_LDS, KW_LDSST, KW_BARRIER, KW_TEX, KW_TEXST, KW_CPUD, KW_CHECK, KW_DATA, KW_MXGET, KW_MXSET, KW_SG, KW_SPEC };
+       KW_BR, KW_BRP, KW_RET, KW_ICALL, KW_SPAWN, KW_FNADDR, KW_ATOM, KW_ASTORE, KW_FENCE, KW_GID, KW_SPVMOD, KW_SEL, KW_VLANE, KW_LDS, KW_LDSST, KW_BARRIER, KW_TEX, KW_TEXST, KW_CPUD, KW_CHECK, KW_DATA, KW_MXGET, KW_MXSET, KW_SG, KW_SPEC, KW_CLAMP, KW_ELEMPTR };
 enum { F_FUSE = 1, F_MEM = 2, F_RMW = 4, F_UNAL = 8, F_UNS = 16 };
 enum { VF_CONST = 1, VF_REDUCE = 2, VF_UNDEF = 4 };
 enum { BF_CONT = 1, BF_JOIN = 2 };
@@ -930,6 +930,27 @@ static void op_init(void) {
   op_reg("trunc", "i32", KW_CAST, K_TRUNC32, TI, TI32);
   op_reg("fptosi", "i32", KW_CAST, K_F32TOI32, TF32, TI32);
   op_reg("bitcast", "i32", KW_CAST, K_BITF2I, TF32, TI32);
+  op_reg("min", "i64", KW_BIN, B_MIN, TI, TI);
+  op_reg("max", "i64", KW_BIN, B_MAX, TI, TI);
+  op_reg("min", "i32", KW_BIN, B_MIN, TI32, TI32);
+  op_reg("max", "i32", KW_BIN, B_MAX, TI32, TI32);
+  op_reg("umin", "i64", KW_BIN, B_MIN | 0x80, TI, TI);
+  op_reg("umax", "i64", KW_BIN, B_MAX | 0x80, TI, TI);
+  op_reg("umin", "i32", KW_BIN, B_MIN | 0x80, TI32, TI32);
+  op_reg("umax", "i32", KW_BIN, B_MAX | 0x80, TI32, TI32);
+  op_reg("abs", "i64", KW_CAST, K_ABS, TI, TI);
+  op_reg("abs", "i32", KW_CAST, K_ABS, TI32, TI32);
+  op_reg("clamp", "i64", KW_CLAMP, 0, TI, TI);
+  op_reg("clamp", "i32", KW_CLAMP, 0, TI32, TI32);
+  op_reg("clamp", "f64", KW_CLAMP, 0, TF, TF);
+  op_reg("clamp", "f32", KW_CLAMP, 0, TF32, TF32);
+  op_reg("uclamp", "i64", KW_CLAMP, 0x80, TI, TI);
+  op_reg("uclamp", "i32", KW_CLAMP, 0x80, TI32, TI32);
+  {
+    static const u8 ep_t[] = {TI32, TF32, TI, TF, TP, TV4, TI4, TV8, TI8, TU8};
+    static const u8 ep_sh[] = {2, 2, 3, 3, 3, 4, 4, 5, 5, 5};
+    for (int j = 0; j < 10; j++) op_reg("elem_ptr", tname[ep_t[j]], KW_ELEMPTR, ep_sh[j], ep_t[j], TP);
+  }
   for (u8 i = 5; i < 8; i++) op_reg(ib[i], "bool", KW_BIN, i, TB, TB);
   for (u8 i = 0; i < 4; i++) for (int j = 0; j < 4; j++) op_reg(ib[i], tname[ft[j]], KW_BIN, i, ft[j], ft[j]);
   for (u8 i = 0; i < 6; i++) { op_reg(cm[i], "i64", KW_CMP, i, TI, TB); op_reg(cm[i], "f64", KW_CMP, i, TF, TB); op_reg(cm[i], "f32", KW_CMP, i, TF32, TB); }
@@ -2180,9 +2201,13 @@ static const char *op_alias_hint(const u8 *base, u32 bl) {
     return "use add/sub/mul/div.f64 or .f32";
   if (eq_lit(base, bl, "iadd") || eq_lit(base, bl, "isub") || eq_lit(base, bl, "imul"))
     return "use add/sub/mul.i64 or .i32";
-  if (eq_lit(base, bl, "gep")) return "use ptradd.ptr %base, %byte_offset_i64";
-  if (eq_lit(base, bl, "smin") || eq_lit(base, bl, "smax") || eq_lit(base, bl, "umin") || eq_lit(base, bl, "umax"))
-    return "no scalar int min/max; use lt/ult + select";
+  if (eq_lit(base, bl, "gep")) return "use elem_ptr.<type> %base, %idx_i64 (typed stride) or ptradd.ptr %base, %byte_offset_i64";
+  if (eq_lit(base, bl, "smin") || eq_lit(base, bl, "smax"))
+    return "use min/max.<type> (signed) or umin/umax.i64|i32 (unsigned)";
+  if (eq_lit(base, bl, "sclamp") || eq_lit(base, bl, "fclamp"))
+    return "use clamp.<type> (signed/float) or uclamp.i64|i32 (unsigned)";
+  if (eq_lit(base, bl, "inc") || eq_lit(base, bl, "dec"))
+    return "no inc/dec op; use add.<type> %x, 1:<type> or sub.<type> %x, 1:<type>";
   if (eq_lit(base, bl, "itofp") || eq_lit(base, bl, "uitofp")) return "use sitofp.f64 or sitofp.f32";
   if (eq_lit(base, bl, "fptoui")) return "use fptosi.i64 or fptosi.i32";
   if (eq_lit(base, bl, "br_if") || eq_lit(base, bl, "cbr") || eq_lit(base, bl, "cond_br"))
@@ -2294,13 +2319,11 @@ static __attribute__((noreturn, noinline)) void op_err_t(u32 s, u32 e, int lhs_t
   if (nc) {
     bs(&b, "valid: ");
     fmt_op_family(&b, idx, nc);
-    if ((eq_lit(src + s, bl, "min") || eq_lit(src + s, bl, "max")) && (suf_t == TI || suf_t == TI32)) {
-      bs(&b, "; for scalar ");
+    if ((eq_lit(src + s, bl, "umin") || eq_lit(src + s, bl, "umax")) && (suf_t == TF || suf_t == TF32)) {
+      bs(&b, "; floats use min/max.");
       bs(&b, tname[suf_t]);
-      bs(&b, " use ");
-      bs(&b, eq_lit(src + s, bl, "min") ? "lt." : "gt.");
-      bs(&b, tname[suf_t]);
-      bs(&b, " + select.");
+    } else if (eq_lit(src + s, bl, "uclamp") && (suf_t == TF || suf_t == TF32)) {
+      bs(&b, "; floats use clamp.");
       bs(&b, tname[suf_t]);
     } else if ((eq_lit(src + s, bl, "loadu") || eq_lit(src + s, bl, "storeu")) && is_lit_type((u8)suf_t)) {
       bs(&b, "; scalars use ");
@@ -2455,12 +2478,12 @@ static void tr_call(Ins *x, u32 os, u32 oe) {
   w->eff |= E_CALL;
 }
 static __attribute__((noreturn, noinline)) void kop_fail(u32 s, u32 e) {
-  static char m[512];
+  char m[512];
   Bw b = {m, m + 500};
   bs(&b, w->kernel == 1 ? "kernel-legal op (kernel " : "kernel-legal op (fn ");
   for (u32 k = 0; k < w->fname_n && k < 64; k++) *b.p++ = (char)src[w->fname_s + k];
   bs(&b, w->kernel == 1 ? " runs on the GPU)" : " is called from a kernel, so it also runs on the GPU)");
-  bs(&b, ": int/bool/f32/f64 ops, cmp, select, casts (no splat/movemask/popcnt/tzcnt/lzcnt/bswap), sqrt/floor/min/max.{f32,f64}, fma, load/store.{i64,ptr,f32,f64}, load32/store32.i64, ptradd, call, br, ret");
+  bs(&b, ": int/bool/f32/f64 ops, cmp, select, min/max/umin/umax/clamp/uclamp/abs, casts (no splat/movemask/popcnt/tzcnt/lzcnt/bswap), sqrt/floor/fma, load/store.{i64,i32,ptr,f32,f64}, ptradd/elem_ptr, call, br, ret");
   *b.p = 0;
   fail("not_in_kernel", s, e, m);
 }
@@ -2642,6 +2665,47 @@ static void parse_def(void) {
       if (!(w->vals[l.id].fl & VF_CONST) || w->vals[l.id].bits > 3) fail("bad_literal", l.s, l.e, "lane 0:i64 .. 3:i64");
       x->aux = (u32)w->vals[l.id].bits;
     } else { Opnd b = operand(); nocomma(b); need(b, o->t); x->b = b.id; }
+    break;
+  }
+  case KW_CLAMP: {
+    Opnd a = operand();
+    comma(a);
+    Opnd lo = operand();
+    comma(lo);
+    Opnd hi = operand();
+    nocomma(hi);
+    need(a, o->t);
+    need(lo, o->t);
+    need(hi, o->t);
+    u8 fl = (o->sub & 0x80) ? F_UNS : 0;
+    Ins h = mkb(O_BIN, o->t, B_MAX, a.id, lo.id);
+    h.fl = fl;
+    u32 mid = hid_ins(&x, h);
+    w->vals[mid].nuse++;
+    *x = mkb(O_BIN, o->t, B_MIN, mid, hi.id);
+    x->fl = fl;
+    break;
+  }
+  case KW_ELEMPTR: {
+    Opnd base = operand();
+    comma(base);
+    Opnd idx = operand();
+    nocomma(idx);
+    need(base, TP);
+    need(idx, TI);
+    u8 sh = o->sub;
+    u32 off_id;
+    if (w->vals[idx.id].fl & VF_CONST) {
+      off_id = val_new(TI, VF_CONST, w->vals[idx.id].bits << sh, NONE);
+    } else {
+      u32 scv = val_new(TI, VF_CONST, (u64)sh, NONE);
+      off_id = hid_ins(&x, mkb(O_BIN, TI, B_SHL, idx.id, scv));
+      w->vals[off_id].nuse++;
+    }
+    x->op = O_PTRADD;
+    x->sub = B_ADD;
+    x->a = base.id;
+    x->b = off_id;
     break;
   }
   case KW_PTRADD: {
@@ -3595,7 +3659,7 @@ static void regalloc(u32 *order, u32 no, u32 *calls, u32 nc, Clob *oc, u32 noc, 
             if (isvec(x->t)) { c0 = x->a; c1 = x->b; }
             else if (x->sub == B_DIV) fixed = RAX;
             else if (x->sub == B_REM) fixed = RDX;
-            else { c0 = x->a; if (x->sub != B_SUB && x->sub < B_SHL) c1 = x->b; }
+            else { c0 = x->a; if (x->sub != B_SUB && (x->sub < B_SHL || x->sub == B_MIN || x->sub == B_MAX)) c1 = x->b; }
             break;
           case O_PTRADD: c0 = x->a; c1 = x->b; break;
           case O_CAST: if (x->sub == K_ZEXT || x->sub == K_INTTOPTR || x->sub == K_PTRTOINT || x->sub >= K_POPCNT) c0 = x->a; break;
@@ -4407,6 +4471,40 @@ static void alu32(u8 sub, u8 T, Od B) {
   } else if (sub == B_MUL) rx(0, 0x1AF, T, orm(B));
   else rx(0, alu_rm[sub], T, orm(B));
 }
+static void bin_minmax(Ins *x) {
+  Val *D = &w->vals[x->dst];
+  int W = x->t == TI, uns = (x->fl & F_UNS) != 0, ismax = x->sub == B_MAX;
+  Od A = god(x->a), B = god(x->b);
+  if (A.k == OD_IMM && B.k == OD_IMM) {
+    u8 T = gdst(D);
+    u64 r;
+    if (W) r = uns ? (ismax ? (A.imm > B.imm ? A.imm : B.imm) : (A.imm < B.imm ? A.imm : B.imm))
+                   : (ismax ? ((i64)A.imm > (i64)B.imm ? A.imm : B.imm) : ((i64)A.imm < (i64)B.imm ? A.imm : B.imm));
+    else {
+      u32 a32 = (u32)A.imm, b32 = (u32)B.imm;
+      r = uns ? (ismax ? (a32 > b32 ? a32 : b32) : (a32 < b32 ? a32 : b32))
+              : (ismax ? ((i32)a32 > (i32)b32 ? a32 : b32) : ((i32)a32 < (i32)b32 ? a32 : b32));
+    }
+    movimm(T, r);
+    gdst_end(D, T);
+    return;
+  }
+  if (A.k == OD_IMM) { Od t = A; A = B; B = t; }
+  u8 T = gdst(D);
+  if (B.k == OD_REG && B.r == T && !(A.k == OD_REG && A.r == T)) { Od t = A; A = B; B = t; }
+  if (W) gload_od(T, A); else gload32(T, A);
+  if (x->a == x->b) { if (!W && A.k == OD_REG && A.r == T) rx(0, 0x8B, T, RR(T)); gdst_end(D, T); return; }
+  if (B.k == OD_IMM) {
+    u8 br = tmp_gp();
+    movimm(br, W ? B.imm : (u32)B.imm);
+    B.k = OD_REG;
+    B.r = br;
+  }
+  u8 cc = uns ? (ismax ? 2 : 7) : (ismax ? 0xC : 0xF);
+  rx(W, 0x3B, T, orm(B));
+  rx(W, 0x140u | cc, T, orm(B));
+  gdst_end(D, T);
+}
 static void bin_i32(Ins *x) {
   static const u8 dg[] = {[B_SHL] = 4, [B_SHR] = 5, [B_SAR] = 7}, pp[] = {[B_SHL] = 1, [B_SHR] = 3, [B_SAR] = 2};
   Val *D = &w->vals[x->dst];
@@ -4797,6 +4895,7 @@ static void emit_ins(Ins *x, u32 next) {
   switch (x->op) {
   case O_BIN:
     if (isvec(x->t)) bin_vec(x);
+    else if (x->sub == B_MIN || x->sub == B_MAX) bin_minmax(x);
     else if (x->t == TI32) bin_i32(x);
     else if (x->sub == B_DIV || x->sub == B_REM) bin_div(x);
     else if (x->sub >= B_SHL) bin_shift(x);
@@ -4821,6 +4920,27 @@ static void emit_ins(Ins *x, u32 next) {
     Val *D = &V[x->dst];
     switch (x->sub) {
     case K_ABS: {
+      if (!isvec(x->t)) {
+        int W = x->t == TI;
+        Od A = god(x->a);
+        u8 T = gdst(D);
+        if (A.k == OD_IMM) {
+          u64 v = W ? ((i64)A.imm < 0 ? (u64)0 - A.imm : A.imm)
+                    : (u32)((i32)(u32)A.imm < 0 ? 0u - (u32)A.imm : (u32)A.imm);
+          movimm(T, v);
+        } else if (A.k == OD_REG && A.r == T) {
+          u8 r = tmp_gp();
+          rx(W, 0x8B, r, RR(T));
+          rx(W, 0xF7, 3, RR(r));
+          rx(W, 0x140u | 9, T, RR(r));
+        } else {
+          rx(W, 0x8B, T, orm(A));
+          rx(W, 0xF7, 3, RR(T));
+          rx(W, 0x140u | 8, T, orm(A));
+        }
+        gdst_end(D, T);
+        break;
+      }
       u8 t = x->t, T = D->reg >= 0 ? (u8)D->reg : VTMP, L = t == TV8, op = t == TF ? 0x73 : 0x72;
       Od A = god(x->a);
       u8 ar = A.k == OD_REG ? A.r : (vload_od(T, A, t), T);
@@ -7942,7 +8062,8 @@ static int emit_spirv_try(u32 gi) {
           break;
         }
         if (x->sub == B_MIN || x->sub == B_MAX) {
-          sop(F0, 12, 7); spw(F0, sty(x->t)); spw(F0, d); spw(F0, st_glsl); spw(F0, x->sub == B_MIN ? 37 : 40); spw(F0, VOP(x->a)); spw(F0, VOP(x->b));
+          u32 gl = isvec(x->t) ? (x->sub == B_MIN ? 37 : 40) : (x->fl & F_UNS) ? (x->sub == B_MIN ? 38 : 41) : (x->sub == B_MIN ? 39 : 42);
+          sop(F0, 12, 7); spw(F0, sty(x->t)); spw(F0, d); spw(F0, st_glsl); spw(F0, gl); spw(F0, VOP(x->a)); spw(F0, VOP(x->b));
           break;
         }
         if ((x->fl & F_UNS) && (x->sub == B_DIV || x->sub == B_REM)) {
@@ -7983,7 +8104,7 @@ static int emit_spirv_try(u32 gi) {
           break;
         }
         if (x->sub == K_SQRT || isround(x->sub) || x->sub == K_ABS) {
-          u32 gl = x->sub == K_SQRT ? 31 : x->sub == K_FLOOR ? 8 : x->sub == K_CEIL ? 9 : x->sub == K_TRUNC ? 3 : x->sub == K_ROUND ? 2 : 4;
+          u32 gl = x->sub == K_SQRT ? 31 : x->sub == K_FLOOR ? 8 : x->sub == K_CEIL ? 9 : x->sub == K_TRUNC ? 3 : x->sub == K_ROUND ? 2 : isvec(x->t) ? 4 : 5;
           sop(F0, 12, 6); spw(F0, sty(x->t)); spw(F0, d); spw(F0, st_glsl); spw(F0, gl); spw(F0, VOP(x->a));
           break;
         }

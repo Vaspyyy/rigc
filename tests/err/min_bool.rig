@@ -1,0 +1,6 @@
+fn main() -> i64 {
+entry:
+  %s: bool = min.bool 0:bool, 1:bool
+  %r: i64 = zext.i64 %s
+  ret %r
+}

@@ -12,7 +12,7 @@ Never trust hand-written x86 ModR/M / REX / VEX bitfields without this. Run `mak
 No human reads, edits, or formats this code. Only LLMs. Optimize for: LLM token efficiency, zero ambiguity, compile speed, runtime speed on the target.
 - No prose comments. Use `require` / `ensure` / `invariant` contracts in `.rig`; use `assert`-style checks in C.
 - No colored or pretty output. All errors, dumps, and timings are single-line compact JSON on stderr:
-  `{"err":"<code>","file":"path","span":[start,end],"line":N,"expected":"...","got":"..."}` (`span` = byte offsets into all loaded files concatenated, `line` = line in `file`)
+  `{"err":"<code>","file":"path","span":[start,end],"line":N,"expected":"...","got":"..."}` (`span` = byte offsets into all loaded files concatenated, `line` = line in `file`; cold error paths emit additive `"got_type"` and/or `"hint"` repair-guidance fields after the base keys)
 
 ## Target lock
 - `x86_64-linux-znver3` only (Ryzen 7 5800X: 8C/16T, AVX2, 2x256-bit FMA, 64B lines, L1d 32KiB, L2 512KiB, L3 32MiB).
@@ -44,7 +44,7 @@ No human reads, edits, or formats this code. Only LLMs. Optimize for: LLM token 
   - Block args / call args / fn params = parallel move (cycle temp r11 / ymm15, mem->mem via push/pop).
   - Shrink-wrap: if the entry block branches to a `ret` block and neither needs the frame, the prologue moves to the other successor.
 - Emit rules: `lea` for 3-operand add / mul by 3,5,9; `shl` for mul by 2^k; BMI2 `shlx/shrx/sarx` for variable shifts; `test r,r` for cmp 0; `xor r32,r32` zero; imm8 forms; rel8 jumps; 2-byte VEX when possible; float consts rip-relative from a per-fn pool; aligned `load.f32x8` may fuse into the consumer (then it no longer faults on misalignment).
-- Cache (`--cache FILE`): `RIGC_VERSION` = 5. key = 128-bit hash of the fn item text mixed with env (compiler version, `--regs`, relax/shrink/contracts flags, all `soa`, `const`, `kernel` and `@inline` fn texts, the SPIR-V blob). Entry = code + call refs + string refs (names/strings stored inline). Append-only; rewritten compact when > 4x live size. Any mismatch -> recompile, never wrong code.
+- Cache (`--cache FILE`): `RIGC_VERSION` = 6. key = 128-bit hash of the fn item text mixed with env (compiler version, `--regs`, relax/shrink/contracts flags, all `soa`, `const`, `kernel` and `@inline` fn texts, the SPIR-V blob). Entry = code + call refs + string refs (names/strings stored inline). Append-only; rewritten compact when > 4x live size. Any mismatch -> recompile, never wrong code.
 - Goal: self-host rigc in rigc ASAP.
 
 ## Language: `.rig` = typed SSA source
@@ -83,9 +83,9 @@ block    = LABEL ["(" params ")"] ["@unroll(" N ")"] ["align(" 16|32|64 ")"] ":"
 inst     = "%"NAME ":" TYPE "=" rhs | "call" NAME "(" args? ")" | "icall" opnd(ptr) "(" args? ")"
          | ("store"|"storeu") "." TYPE opnd(ptr) "," opnd | ("store8"|"store16"|"store32") ".i64" opnd(ptr) "," opnd | "store16." ("f32"|"f32x4") opnd(ptr) "," opnd
          | "atomic_store.i64" opnd(ptr) "," opnd | "fence" | "check" opnd(bool) | "mxcsr_set" opnd(i64)
-rhs      = OP "." TYPE opnd "," opnd | "fma." VT opnd "," opnd "," opnd | CAST "." TYPE opnd
+rhs      = OP "." TYPE opnd "," opnd | "fma." VT opnd "," opnd "," opnd | ("clamp"|"uclamp") "." TYPE opnd "," opnd "," opnd | CAST "." TYPE opnd
          | ("load"|"loadu") "." TYPE opnd(ptr) ["@prefetch(" l1|l2|l3 "," BYTES ")"] | ("load8"|"load16"|"load32") ".i64" opnd(ptr) | "load16." ("f32"|"f32x4") opnd(ptr)
-         | "ptradd.ptr" opnd(ptr) "," opnd(i64)
+         | "ptradd.ptr" opnd(ptr) "," opnd(i64) | "elem_ptr." TYPE opnd(ptr) "," opnd(i64)
          | "call" NAME "(" args? ")" | "icall" opnd(ptr) "(" args? ")" | "syscall" opnd ("," opnd)*
          | "atomic_add.i64" p "," v | "atomic_cas.i64" p "," expected "," new | "atomic_load.i64" p   (all return old/current i64)
          | "spec." (i32|f32|bool) ID:i64 "," DEFAULT   (kernel only: a specialization constant, see Specialization constants)
@@ -100,19 +100,21 @@ term     = "ret" opnd? | "br" target | "br" opnd "," target "," target | "br.pro
 target   = LABEL ("(" args ")")?
 opnd     = "%"NAME | LITERAL ":" TYPE | "$"CONSTNAME
 TYPE     = i64 | i32 | f64 | f32 | f32x4 | i32x4 | f32x8 | u8x32 | i32x8 | ptr | bool | void        VT = f64 | f32 | f32x8
-OP       = add sub mul div rem and or xor shl shr sar (i64, i32) | and or xor (bool) | add sub mul div min max (f64 f32 f32x8)
-         | add sub and or xor andn eq gt min max (u8x32) | add sub mul and or xor andn eq gt min max shl shr sar (i32x8)   (vector eq/gt -> same vector type, lanes all-ones/zero)
-         | and or xor andn eq ne lt le gt ge (f32x8)   (compares -> f32x8 lane mask all-ones/zero, ordered quiet: NaN -> false, except ne = unordered: NaN -> true, vcmpps imm 0x04)
+OP       = add sub mul div rem and or xor shl shr sar min max umin umax (i64, i32) | and or xor (bool) | add sub mul div min max (f64 f32 f32x4 f32x8)
+         | add sub and or xor andn eq gt min max (u8x32) | add sub mul and or xor andn eq gt min max shl shr sar (i32x8, i32x4)   (vector eq/gt -> same vector type, lanes all-ones/zero)
+         | and or xor andn eq ne lt le gt ge (f32x8, f32x4)   (compares -> lane mask all-ones/zero, ordered quiet: NaN -> false, except ne = unordered: NaN -> true, vcmpps imm 0x04)
          | eq ne lt le gt ge (i64, i32, f64, f32; eq ne also bool, ptr) -> bool   (integer compares are signed)
          | ult ule ugt uge (i64, i32) -> bool (unsigned compares; CPU setb/setbe/seta/setae, fused branches jb/jbe/ja/jae; GPU OpULessThan... ) | udiv urem (i64, i32: unsigned, CPU `xor edx,edx; div`, /0 traps; GPU OpUDiv/OpUMod)   (f64/f32: vucomisd/vucomiss; NaN -> false except ne -> true; lt/le/gt/ge fuse with br, eq/ne do not)
-           andn a, b = ~a & b. min/max: f32x8/f64/f32 = vminps/vmaxps/vminsd/vmaxsd/vminss/vmaxss (x86: NaN in either operand or min(+0,-0) -> b; never
-           commuted), i32x8 signed vpminsd/vpmaxsd, u8x32 unsigned vpminub/vpmaxub. No min/max for i64.
+           andn a, b = ~a & b. min/max: f32x8/f32x4/f64/f32 = vminps/vmaxps/vminsd/vmaxsd/vminss/vmaxss (x86: NaN in either operand or min(+0,-0) -> b; never
+           commuted), i32x8/i32x4 signed vpminsd/vpmaxsd, u8x32 unsigned vpminub/vpmaxub; scalar i64/i32 signed `min`/`max` (CPU `cmp+cmovg/l`, GPU GLSL `SMin`/`SMax`) and unsigned `umin`/`umax` (CPU `cmp+cmova/b`, GPU GLSL `UMin`/`UMax`).
+           `clamp.T %x, %lo, %hi` (`i64|i32|f64|f32`) and `uclamp.T` (`i64|i32`) lower to `min(max(x, lo), hi)` (branchless on CPU and SPIR-V; defined even when `lo > hi` -> `hi`).
+           `elem_ptr.T %base, %idx` (`i32|f32|i64|f64|ptr|f32x4|i32x4|f32x8|i32x8|u8x32`) computes `%base + %idx * sizeof(T)` (`ptr`), folding scales 4/8 into x86 `[base+idx*scale]` addressing on loads/stores and lowering to `shl + ptradd` (`OpShiftLeftLogical` + `OpIAdd`) in SPIR-V.
            i32x8 shifts: count = i64 LITERAL (vpslld/vpsrld/vpsrad imm8, ymm source only; literal clamped to 255 as unsigned, so -1 -> 255)
            or i32x8 per-lane count (vpsllvd/vpsrlvd/vpsravd). Counts >= 32 (unsigned): shl/shr -> 0, sar -> sign fill. Non-literal i64 count -> bad_literal.
 CAST     = sitofp.f64(i64 | i32) sitofp.f32(i64 | i32) fptosi.i64(f64 | f32) fptosi.i32(f32 | f64) zext.i64(bool | i32) sext.i64(i32) trunc.i32(i64: low 32 bits) fpext.f64(f32) fptrunc.f32(f64)
            (sitofp.f32 = vcvtsi2ss, one rounding to nearest even, not via f64; fptosi.i64 truncates, vcvttsd2si/vcvttss2si, NaN/out of range -> 0x8000000000000000 on the CPU, undefined on the GPU)
            bitcast.i64(f32 | f64) bitcast.i32(f32) bitcast.f32(i64 | i32) bitcast.f64(i64)   (bits unchanged: f32 -> low 32 bits, upper 32 zero (vmovd); f64 <-> i64 all 64 bits (vmovq); bitcast.f32 takes the low 32 bits)
-           abs.{f32x8,f64,f32} (clears the sign bit, also of NaN: vpslld/vpsllq 1 then vpsrld/vpsrlq 1, no constant) ceil trunc round .{f32x8,f64,f32} (vroundps/sd/ss imm 10 / 11 / 8;
+           abs.{f32x8,f32x4,f64,f32} (clears the sign bit, also of NaN: vpslld/vpsllq 1 then vpsrld/vpsrlq 1, no constant); abs.{i64,i32} (branchless `mov+neg+cmovs/cmovns`, `INT_MIN` wraps; GPU GLSL `SAbs`); ceil trunc round .{f32x8,f32x4,f64,f32} (vroundps/sd/ss imm 10 / 11 / 8;
            round = nearest, ties to even: round(2.5) = 2, round(-0.5) = -0.0; GPU uses GLSL RoundEven, never GLSL Round) 
            sin cos tan asin acos atan exp exp2 log log2 rsqrt .f32 (unary) and pow.f32 %x, %y / atan2.f32 %y, %x: in kernels one GLSL.std.450 instruction each (Sin 13 Cos 14 Tan 15 Asin 16 Acos 17 Atan 18 Exp 27 Exp2 29 Log 28 Log2 30 InverseSqrt 32 Pow 26 Atan2 25; hardware precision);
            on the CPU each lowers to a call of the matching `std/math.rig` fn (`sin_f32` ...; the program must import std/math.rig, else `undef_fn` at the op naming the fn; the caller gets the `call` effect, so not `leaf`); rsqrt on the CPU = vsqrtss + vdivss (exact 1/sqrt, two roundings). f32 only (GLSL has no f64 transcendentals).
