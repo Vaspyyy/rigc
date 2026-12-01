@@ -1,0 +1,5 @@
+fn main(%b: bool) -> i64 {
+entry:
+  %r: i64 = sext.i64 %b
+  ret %r
+}

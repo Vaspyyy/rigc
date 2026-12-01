@@ -56,6 +56,19 @@ err() {
   done
 }
 
+err_diag() {
+  name=$1 code_want=$2 gt_want=$3 hint_want=$4
+  o1=$($R "tests/err/$name.rig" -o "$T/err_$name" --threads 1 --chunk 1 2>&1); c1=$?
+  o3=$($R "tests/err/$name.rig" -o "$T/err_$name" --threads 3 --chunk 1 2>&1); c3=$?
+  if [ "$c1" = 1 ] && [ "$c3" = 1 ] && [ "$o1" = "$o3" ] \
+    && echo "$o1" | grep -qF "\"err\":\"$code_want\"" \
+    && { [ -z "$gt_want" ] || echo "$o1" | grep -qF "\"got_type\":\"$gt_want\""; } \
+    && echo "$o1" | grep -qF "$hint_want" \
+    && echo "$o1" | python3 -c 'import json,sys; d=json.loads(sys.stdin.read()); assert "hint" in d' 2>/dev/null; then
+    ok "err_diag:$name"
+  else bad "err_diag:$name" "$o1 | $o3"; fi
+}
+
 run exit42 42
 size=$(wc -c < "$T/exit42")
 [ "$size" -lt 2048 ] && ok exit42:size || bad exit42:size "$size"
@@ -1008,6 +1021,29 @@ err undef_fn
 err unreachable
 err redefined_fn
 err bad_unroll
+
+err_diag bad_op_type bad_op_type "" "valid: loadu.f32x4, loadu.f32x8, loadu.i32x4, loadu.i32x8, loadu.u8x32; scalars use load.i64"
+err_diag min_i64 bad_op_type "" "valid: min.f32, min.f32x4, min.f32x8, min.f64, min.i32x4, min.i32x8, min.u8x32; for scalar i64 use lt.i64 + select.i64"
+err_diag bad_op_type_vec bad_op_type "" "valid: mul.f32, mul.f32x4, mul.f32x8, mul.f64, mul.i32, mul.i32x4, mul.i32x8, mul.i64"
+err_diag type_mismatch type_mismatch f64 "LHS declared f64 but op returns i64; declare ': i64' or convert with sitofp.f64"
+err_diag type_mismatch_i32 type_mismatch i64 "use :i32 literal (e.g. 1:i32) or convert with trunc.i32"
+err_diag type_mismatch_ssa type_mismatch i32 "convert with sext.i64 (signed) or zext.i64 (unsigned)"
+err_diag type_mismatch_cast type_mismatch bool "sext.i64 accepts i32; to convert bool -> i64 use zext.i64"
+err_diag vsel_bool_mask type_mismatch bool "vector select needs a lane mask"
+err_diag undef_fn_typo undef_fn "" "did you mean: str_eq(ptr, i64, ptr, i64) -> bool"
+err_diag undef_val_typo undef_value "" "did you mean: %acc:i64, %acc2:i64"
+err_diag undef_val_fwd undef_value "" "%later is defined later on line 4"
+err_diag use_not_dominated use_not_dominated "" "defined in block 'a', which does not dominate use in block 'b'"
+err_diag redefined_value redefined_value "" "first defined on line 3 as i64"
+err_diag effect_violation effect_violation "" "caused by call to noisy (does: syscall)"
+err_diag call_sig call_sig "" "expected f(i64) -> i64, got (f64) -> i64"
+err_diag block_args block_args "" "block 'l' expects (), got (i64)"
+err_diag syntax_bare_lit syntax "" "integer literals require a :type suffix, e.g. 42:i64 or 42:i32"
+err_diag syntax_br_if missing_terminator "" "no br_if; use 'br %cond, true_blk(args), false_blk(args)'"
+err_diag syntax_label_colon syntax "" "block labels must end with ':'"
+err_diag syntax_call_dot syntax "" "did you mean: str_eq(ptr, i64, ptr, i64) -> bool"
+err_diag bad_op_cmp unknown_type "" "no cmp.<pred>; write <pred>.<type>"
+err_diag bad_op_cast_dot unknown_type "" "valid: sext.i64(i32)"
 
 map=$($R tests/rig/fib.rig --map)
 echo "$map" | grep -q '"name":"fib","params":\["i64"\],"ret":"i64"' && ok map:fib || bad map:fib "$map"

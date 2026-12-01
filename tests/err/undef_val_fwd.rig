@@ -1,0 +1,6 @@
+fn main() -> i64 {
+entry:
+  %x: i64 = add.i64 %later, 1:i64
+  %later: i64 = add.i64 1:i64, 2:i64
+  ret %x
+}

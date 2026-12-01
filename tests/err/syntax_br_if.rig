@@ -1,0 +1,8 @@
+fn main(%c: bool) -> i64 {
+entry:
+  br_if %c, a, b
+a:
+  ret 1:i64
+b:
+  ret 0:i64
+}

@@ -24,6 +24,7 @@ register u32 *tp __asm__("r13");
 #define CODE_OFF 128u
 #define MAXP 16
 #define MAXT 64
+#define ERR_BUF 2048u
 #define RIGC_VERSION 5u
 
 enum { SYS_read = 0, SYS_write = 1, SYS_open = 2, SYS_close = 3, SYS_fstat = 5, SYS_mmap = 9, SYS_munmap = 11, SYS_writev = 20, SYS_madvise = 28,
@@ -233,7 +234,7 @@ typedef struct W {
   u64 ph[NPH];
   u64 st_ins, st_fns;
   int ctid;
-  char err[600], kerr[600];
+  char err[ERR_BUF], kerr[ERR_BUF];
   u32 kerr_ci1;
   void *jb[5];
 } W;
@@ -339,12 +340,12 @@ static __attribute__((noreturn)) void err_out(Bw *b, char *base) {
   sc(SYS_exit_group, 1, 0, 0, 0, 0, 0);
   __builtin_unreachable();
 }
-static char errbuf0[600];
+static char errbuf0[ERR_BUF];
 static char *errbase(void) { return w && w->is_worker ? w->err : errbuf0; }
 
 static __attribute__((noreturn, noinline)) void die(const char *code, const char *got) {
   char *base = errbase();
-  Bw b = {base, base + 590};
+  Bw b = {base, base + ERR_BUF - 8};
   bs(&b, "{\"err\":\"");
   bs(&b, code);
   bs(&b, "\",\"got\":");
@@ -353,7 +354,17 @@ static __attribute__((noreturn, noinline)) void die(const char *code, const char
   err_out(&b, base);
 }
 
-static __attribute__((noreturn, noinline)) void fail(const char *code, u32 s, u32 e, const char *expected) {
+static u32 line_of(u32 pos) {
+  if (pos > g.srclen) pos = g.srclen;
+  u32 line = 1, fi = 0;
+  while (fi + 1 < g.nfiles && g.files[fi + 1].start <= pos) fi++;
+  for (u32 i = g.nfiles ? g.files[fi].start : 0; i < pos; i++) line += src[i] == '\n';
+  return line;
+}
+static void bsn(Bw *b, const u8 *s, u32 n) {
+  for (u32 i = 0; i < n && b->p < b->e; i++) *b->p++ = (char)(s[i] >= 0x20 ? s[i] : '?');
+}
+static __attribute__((noreturn, noinline)) void fail_ex(const char *code, u32 s, u32 e, const char *expected, const char *got_type, const char *hint) {
   u32 L = g.srclen;
   if (s > L) s = L;
   if (e < s) e = s;
@@ -364,7 +375,7 @@ static __attribute__((noreturn, noinline)) void fail(const char *code, u32 s, u3
   for (u32 i = g.nfiles ? g.files[fi].start : 0; i < s; i++) line += src[i] == '\n';
   const char *fpath = g.nfiles ? g.files[fi].path : g.inpath ? g.inpath : "";
   char *base = errbase();
-  Bw b = {base, base + 590};
+  Bw b = {base, base + ERR_BUF - 8};
   bs(&b, "{\"err\":\"");
   bs(&b, code);
   bs(&b, "\",\"file\":");
@@ -376,11 +387,237 @@ static __attribute__((noreturn, noinline)) void fail(const char *code, u32 s, u3
   bs(&b, "],\"line\":");
   bu(&b, line);
   bs(&b, ",\"expected\":");
-  bj(&b, (const u8 *)expected, slen(expected));
+  u32 en = slen(expected);
+  bj(&b, (const u8 *)expected, en > 450 ? 450 : en);
   bs(&b, ",\"got\":");
   bj(&b, src + s, e - s > 40 ? 40 : e - s);
+  if (got_type && *got_type) {
+    u32 tn = slen(got_type);
+    bs(&b, ",\"got_type\":");
+    bj(&b, (const u8 *)got_type, tn > 24 ? 24 : tn);
+  }
+  if (hint && *hint) {
+    u32 hn = slen(hint);
+    bs(&b, ",\"hint\":");
+    bj(&b, (const u8 *)hint, hn > 360 ? 360 : hn);
+  }
   bs(&b, "}");
   err_out(&b, base);
+}
+static __attribute__((noreturn, noinline)) void fail(const char *code, u32 s, u32 e, const char *expected) {
+  fail_ex(code, s, e, expected, 0, 0);
+}
+
+static u8 lcase(u8 c) { return (u8)(c >= 'A' && c <= 'Z' ? c + 32 : c); }
+static int ch_eq(u8 a, u8 b) {
+  a = lcase(a);
+  b = lcase(b);
+  return a == b || (a == '.' && b == '_') || (a == '_' && b == '.');
+}
+static u32 edit_dist(const u8 *a, u32 na, const u8 *b, u32 nb) {
+  if (na > 48) na = 48;
+  if (nb > 48) nb = 48;
+  u8 pp[49], p[49], c[49];
+  for (u32 j = 0; j <= nb; j++) pp[j] = p[j] = (u8)j;
+  for (u32 i = 0; i < na; i++) {
+    c[0] = (u8)(i + 1);
+    for (u32 j = 0; j < nb; j++) {
+      u8 v = (u8)(p[j] + (ch_eq(a[i], b[j]) ? 0 : 1));
+      if (p[j + 1] + 1 < v) v = (u8)(p[j + 1] + 1);
+      if (c[j] + 1 < v) v = (u8)(c[j] + 1);
+      if (i > 0 && j > 0 && ch_eq(a[i], b[j - 1]) && ch_eq(a[i - 1], b[j]) && pp[j - 1] + 1 < v) v = (u8)(pp[j - 1] + 1);
+      c[j + 1] = v;
+    }
+    memcpy(pp, p, nb + 1);
+    memcpy(p, c, nb + 1);
+  }
+  return p[nb];
+}
+static u32 fuzzy_score(const u8 *q, u32 nq, const u8 *cand, u32 nc) {
+  if (!nq || !nc) return 999;
+  u32 best = 999, d = edit_dist(q, nq, cand, nc);
+  u32 maxd = nq <= 2 ? 1 : nq <= 5 ? 2 : 3;
+  if (d <= maxd && (d < nq || (nq == 1 && d == 1 && nc == 2 && ch_eq(q[0], cand[0])))) {
+    u32 diff = nc > nq ? nc - nq : nq - nc;
+    best = d * 8 + (diff > 20 ? 20 : diff);
+  }
+  if (nq >= 2 && nc > nq) {
+    u32 extra = nc - nq > 20 ? 20 : nc - nq;
+    u32 k = 0;
+    while (k < nq && ch_eq(q[k], cand[k])) k++;
+    if (k == nq) {
+      u32 sc = (cand[nq] == '_' ? 4u : nq >= 3 ? 12u : 999u) + extra;
+      if (sc < best) best = sc;
+    }
+    k = 0;
+    while (k < nq && ch_eq(q[k], cand[nc - nq + k])) k++;
+    if (k == nq) {
+      u32 sc = (cand[nc - nq - 1] == '_' ? 5u : nq >= 3 ? 14u : 999u) + extra;
+      if (sc < best) best = sc;
+    }
+    if (nq >= 3 && best > 20 + extra) {
+      for (u32 off = 1; off + nq < nc; off++) {
+        k = 0;
+        while (k < nq && ch_eq(q[k], cand[off + k])) k++;
+        if (k == nq) { best = 20 + extra; break; }
+      }
+    }
+  } else if (nc >= 2 && nq > nc) {
+    u32 k = 0;
+    while (k < nc && ch_eq(q[k], cand[k])) k++;
+    if (k == nc && (q[nc] == '_' || q[nc] == '.')) {
+      u32 extra = nq - nc > 20 ? 20 : nq - nc;
+      u32 sc = 15 + extra;
+      if (sc < best) best = sc;
+    }
+  }
+  return best;
+}
+static const char *cast_hint(u8 got, u8 want) {
+  if (got == TI32 && want == TI) return "sext.i64 (signed) or zext.i64 (unsigned)";
+  if (got == TI && want == TI32) return "trunc.i32";
+  if (got == TB && want == TI) return "zext.i64";
+  if (got == TB && want == TI32) return "select.i32 %b, 1:i32, 0:i32 (or zext.i64 then trunc.i32)";
+  if (got == TI && want == TB) return "ne.i64 %x, 0:i64";
+  if (got == TI32 && want == TB) return "ne.i32 %x, 0:i32";
+  if ((got == TI || got == TI32) && want == TF) return "sitofp.f64";
+  if ((got == TI || got == TI32) && want == TF32) return "sitofp.f32";
+  if ((got == TF || got == TF32) && want == TI) return "fptosi.i64";
+  if ((got == TF || got == TF32) && want == TI32) return "fptosi.i32";
+  if (got == TF32 && want == TF) return "fpext.f64";
+  if (got == TF && want == TF32) return "fptrunc.f32";
+  if (got == TI && want == TP) return "inttoptr.ptr";
+  if (got == TP && want == TI) return "ptrtoint.i64";
+  if (got == TI32 && want == TP) return "zext.i64 then inttoptr.ptr";
+  if (got == TF32 && want == TV8) return "splat.f32x8";
+  if (got == TF32 && want == TV4) return "splat.f32x4";
+  if (got == TI32 && want == TI4) return "splat.i32x4";
+  if (got == TI && want == TI8) return "splat.i32x8";
+  if (got == TI && want == TU8) return "splat.u8x32";
+  if (got == TI8 && want == TV8) return "sitofp.f32x8 (or bitcast.f32x8)";
+  if (got == TV8 && want == TI8) return "fptosi.i32x8 (or bitcast.i32x8)";
+  if (got == TI4 && want == TV4) return "sitofp.f32x4 (or bitcast.f32x4)";
+  if (got == TV4 && want == TI4) return "fptosi.i32x4 (or bitcast.i32x4)";
+  if (got == TB && (want == TV8 || want == TI8 || want == TV4 || want == TI4)) return "vector select needs a lane mask from vector cmp (e.g. lt.f32x8)";
+  return 0;
+}
+static int is_lit_type(u8 t) { return t == TI || t == TI32 || t == TF || t == TF32 || t == TP || t == TB; }
+static __attribute__((noreturn, noinline)) void need_fail(u32 s, u32 e, u8 got, u8 want) {
+  char h[260];
+  Bw b = {h, h + 250};
+  const char *ch = cast_hint(got, want);
+  int is_lit = e > s && src[s] != '%' && src[s] != '$';
+  if (is_lit && is_lit_type(want)) {
+    u32 col = e;
+    while (col > s && src[col - 1] != ':') col--;
+    bs(&b, "use :");
+    bs(&b, tname[want]);
+    bs(&b, " literal");
+    if (want == TB) bs(&b, " (0:bool or 1:bool)");
+    else if (col > s + 1 && col - 1 - s <= 24 && (want == TF || want == TF32 || (got != TF && got != TF32))) {
+      bs(&b, " (e.g. ");
+      bsn(&b, src + s, col - 1 - s);
+      bs(&b, ":");
+      bs(&b, tname[want]);
+      bs(&b, ")");
+    }
+    if (ch) { bs(&b, " or convert with "); bs(&b, ch); }
+  } else if (ch) {
+    if (got == TB && (want == TV8 || want == TI8 || want == TV4 || want == TI4)) bs(&b, ch);
+    else if (want == TB && (got == TI || got == TI32)) { bs(&b, "compare with "); bs(&b, ch); }
+    else { bs(&b, "convert with "); bs(&b, ch); }
+  }
+  *b.p = 0;
+  fail_ex("type_mismatch", s, e, tname[want], tname[got], h[0] ? h : 0);
+}
+static void fmt_sig(Bw *b, u8 np, u64 sig, u8 ret) {
+  bs(b, "(");
+  for (u32 j = 0; j < np; j++) {
+    if (j) bs(b, ", ");
+    u8 pt = (u8)((sig >> (4 * j)) & 15);
+    bs(b, pt < NTYPES ? tname[pt] : "?");
+  }
+  bs(b, ") -> ");
+  bs(b, ret < NTYPES ? tname[ret] : "?");
+}
+static u32 item_name(u32 i, u32 *nn) {
+  u32 s = g.items[i].s + (g.items[i].kind == 3 ? 10 : 3), e = s;
+  while (e < g.items[i].e && src[e] != '(' && src[e] > 0x20) e++;
+  *nn = e - s;
+  return s;
+}
+static void fmt_item_sig(Bw *b, u32 it) {
+  u32 nn, ns = item_name(it, &nn), p = ns + nn, e = g.items[it].e;
+  bsn(b, src + ns, nn > 32 ? 32 : nn);
+  while (p < e && src[p] <= 0x20) p++;
+  if (p >= e || src[p] != '(') return;
+  p++;
+  bs(b, "(");
+  u32 np = 0;
+  while (p < e && src[p] != ')') {
+    while (p < e && src[p] <= 0x20) p++;
+    if (p >= e || src[p] == ')') break;
+    while (p < e && src[p] != ':' && src[p] != ')' && src[p] != '\n') p++;
+    if (p >= e || src[p] != ':') break;
+    p++;
+    while (p < e && src[p] <= 0x20) p++;
+    u32 ts = p;
+    while (p < e && src[p] > 0x20 && src[p] != ',' && src[p] != ')') p++;
+    if (np++) bs(b, ", ");
+    bsn(b, src + ts, p - ts > 10 ? 10 : p - ts);
+    while (p < e && src[p] != ',' && src[p] != ')') p++;
+    if (p < e && src[p] == ',') p++;
+  }
+  if (p < e && src[p] == ')') p++;
+  bs(b, ")");
+  while (p < e && src[p] <= 0x20) p++;
+  if (p + 2 <= e && src[p] == '-' && src[p + 1] == '>') {
+    p += 2;
+    while (p < e && src[p] <= 0x20) p++;
+    u32 rs = p;
+    while (p < e && src[p] > 0x20 && src[p] != '{') p++;
+    bs(b, " -> ");
+    bsn(b, src + rs, p - rs > 10 ? 10 : p - rs);
+  }
+}
+static int eq_lit(const u8 *p, u32 n, const char *lit) {
+  u32 m = slen(lit);
+  return n == m && !memcmp(p, lit, m);
+}
+static const char *unknown_type_hint_str(const u8 *p, u32 n) {
+  if (eq_lit(p, n, "u64") || eq_lit(p, n, "uint64") || eq_lit(p, n, "usize")) return "no unsigned types; use i64 with unsigned ops (ult/ule/ugt/uge/udiv/urem.i64)";
+  if (eq_lit(p, n, "u32") || eq_lit(p, n, "uint32") || eq_lit(p, n, "uint")) return "no unsigned types; use i32 with unsigned ops (ult/ule/ugt/uge/udiv/urem.i32)";
+  if (eq_lit(p, n, "u8") || eq_lit(p, n, "i8") || eq_lit(p, n, "byte") || eq_lit(p, n, "char")) return "no scalar byte type; use i64 with load8.i64/store8.i64 (or u8x32 for SIMD)";
+  if (eq_lit(p, n, "i16") || eq_lit(p, n, "u16") || eq_lit(p, n, "short")) return "no scalar 16-bit int type; use i64 with load16.i64/store16.i64";
+  if (eq_lit(p, n, "f16") || eq_lit(p, n, "half")) return "no scalar f16 type; use f32 with load16.f32/store16.f32";
+  if (eq_lit(p, n, "i1")) return "use bool (literals 0:bool or 1:bool)";
+  if (eq_lit(p, n, "int") || eq_lit(p, n, "long")) return "use i64 or i32";
+  if (eq_lit(p, n, "float")) return "use f32";
+  if (eq_lit(p, n, "double")) return "use f64";
+  if (eq_lit(p, n, "vec4") || eq_lit(p, n, "float4")) return "use f32x4";
+  if (eq_lit(p, n, "ivec4") || eq_lit(p, n, "uvec4") || eq_lit(p, n, "int4")) return "use i32x4";
+  return 0;
+}
+static __attribute__((noreturn, noinline)) void unknown_type_fail(u32 s, u32 e) {
+  const char *h = unknown_type_hint_str(src + s, e - s);
+  fail_ex("unknown_type", s, e, "i64|i32|f64|f32|f32x8|u8x32|i32x8|ptr|bool|void", 0, h ? h : "valid types: i64, i32, f64, f32, f32x4, i32x4, f32x8, u8x32, i32x8, ptr, bool, void");
+}
+static __attribute__((noreturn, noinline)) void call_sig_fail(u32 s, u32 e, const u8 *fn, u32 fnn, u8 fnp, u64 fsig, u8 fret, u8 na, u64 sig, u8 ret, u8 kind) {
+  char h[280];
+  Bw b = {h, h + 270};
+  if (kind == CK_SPAWN) {
+    bs(&b, "spawn target must be fn(ptr) -> void; ");
+    bsn(&b, fn, fnn > 32 ? 32 : fnn);
+    fmt_sig(&b, fnp, fsig, fret);
+  } else {
+    bs(&b, "expected ");
+    bsn(&b, fn, fnn > 32 ? 32 : fnn);
+    fmt_sig(&b, fnp, fsig, fret);
+    bs(&b, ", got ");
+    fmt_sig(&b, na, sig, ret);
+  }
+  *b.p = 0;
+  fail_ex("call_sig", s, e, "args/result matching fn signature", 0, h);
 }
 #define ASSERT(c, what) do { if (UNLIKELY(!(c))) die("internal", what); } while (0)
 
@@ -1052,10 +1289,22 @@ INL void slot_put(Slot *q, K16 k, u32 id, u32 s, u32 n) {
   *q = (Slot){k.a, k.b, id, w->gen, s, n};
   if (UNLIKELY(++w->hcount * 2 > w->hmask)) ht_grow();
 }
+static __attribute__((noreturn, noinline)) void redef_val_fail(u32 s, u32 e, const Slot *q) {
+  char h[180];
+  Bw b = {h, h + 170};
+  bs(&b, "first defined on line ");
+  bu(&b, line_of(q->s));
+  bs(&b, " as ");
+  u8 dt = q->id < w->nvals ? w->vals[q->id].type : TV;
+  bs(&b, dt < NTYPES ? tname[dt] : "?");
+  bs(&b, "; SSA values cannot be reassigned (use a fresh %name or a block param)");
+  *b.p = 0;
+  fail_ex("redefined_value", s, e, "unique SSA name", 0, h);
+}
 static u32 val_def(u32 s, u32 n, u8 t) {
   K16 k = keyn(src + s, n);
   Slot *q = nslot(k, src + s, n);
-  if (UNLIKELY(q->gen == w->gen)) fail("redefined_value", s, s + n, "unique SSA name");
+  if (UNLIKELY(q->gen == w->gen)) redef_val_fail(s, s + n, q);
   u32 id = val_new(t, 0, 0, s);
   slot_put(q, k, id, s, n);
   return id;
@@ -1073,7 +1322,12 @@ static u32 blk_get(u32 s, u32 n) {
   K16 k = keyn(src + s, n);
   Slot *q = nslot(k, src + s, n);
   if (q->gen == w->gen) return q->id;
-  if (UNLIKELY(!idok(src + s, n) || n > 65535)) fail("syntax", s, s + n, "block label");
+  if (UNLIKELY(!idok(src + s, n) || n > 65535)) {
+    const char *h = (n && (src[s] == '$' || src[s] == '%'))
+      ? "expected a block label (names use [A-Za-z_][A-Za-z0-9_]*); for conditional br use 'br %cond, then_blk, else_blk'"
+      : "block labels must match [A-Za-z_][A-Za-z0-9_]* (e.g. 'entry:' or 'loop(%i: i64):')";
+    fail_ex("syntax", s, s + n, "block label", 0, h);
+  }
   u32 id = blk_new(s, n);
   slot_put(q, k, id, s, n);
   return id;
@@ -1085,14 +1339,75 @@ static u32 anon_blk(void) {
   return b;
 }
 
+static Cst *cst_find(const u8 *p, u32 n);
+static __attribute__((noreturn, noinline)) void lit_syntax_fail(u32 s, u32 e) {
+  u32 n = e - s;
+  u64 tmp = 0;
+  char h[240];
+  Bw b = {h, h + 230};
+  u32 col = s;
+  while (col < e && src[col] != ':') col++;
+  if (n && pint(src + s, n, &tmp)) {
+    bs(&b, "integer literals require a :type suffix, e.g. ");
+    bsn(&b, src + s, n > 24 ? 24 : n);
+    bs(&b, ":i64 or ");
+    bsn(&b, src + s, n > 24 ? 24 : n);
+    bs(&b, ":i32 (no space before ':')");
+  } else if (n && pfloat(src + s, n, 0, &tmp)) {
+    bs(&b, "float literals require a :type suffix, e.g. ");
+    bsn(&b, src + s, n > 24 ? 24 : n);
+    bs(&b, ":f64 or ");
+    bsn(&b, src + s, n > 24 ? 24 : n);
+    bs(&b, ":f32");
+  } else if (eq_lit(src + s, n, "true") || eq_lit(src + s, n, "false")) {
+    bs(&b, "bool literals are 1:bool and 0:bool (not true/false)");
+  } else if (eq_lit(src + s, n, "null") || eq_lit(src + s, n, "nil")) {
+    bs(&b, "null pointer literal is 0:ptr");
+  } else if (n && src[s] == ':') {
+    bs(&b, "attach :type directly to literal with no space, e.g. 1:i64");
+  } else if (col < e) {
+    const char *th = unknown_type_hint_str(src + col + 1, e - col - 1);
+    if (th) bs(&b, th);
+    else bs(&b, "use valid literal:type (e.g. 0:i64, 0:i32, 0.0:f64, 0.0:f32, 0:ptr, 0:bool)");
+  } else if (n && idok(src + s, n)) {
+    if (cst_find(src + s, n)) {
+      bs(&b, "const needs '$' prefix: $");
+      bsn(&b, src + s, n > 32 ? 32 : n);
+    } else if (w && w->ht && n < 48) {
+      u8 pn[50];
+      pn[0] = '%';
+      memcpy(pn + 1, src + s, n);
+      Slot *q = nslot(keyn(pn, n + 1), pn, n + 1);
+      if (q->gen == w->gen) {
+        bs(&b, "SSA values require '%' prefix: %");
+        bsn(&b, src + s, n > 32 ? 32 : n);
+      } else bs(&b, "operands must be %value, literal:type (e.g. 0:i64), or $CONST");
+    } else bs(&b, "operands must be %value, literal:type (e.g. 0:i64), or $CONST");
+  } else {
+    bs(&b, "operands must be %value, literal:type (e.g. 0:i64), or $CONST");
+  }
+  *b.p = 0;
+  fail_ex("syntax", s, e, "operand: %value or literal:type", 0, h);
+}
+static __attribute__((noreturn, noinline)) void bad_lit_fail(u32 s, u32 ve, u8 t) {
+  const char *h = 0;
+  for (u32 i = s; i < ve; i++) if (src[i] == ',') { h = "put a space after comma between operands: '1:i64, 2:i64'"; break; }
+  if (!h) {
+    if (t == TV8 || t == TU8 || t == TI8 || t == TV4 || t == TI4) h = "no vector literals; broadcast a scalar with splat.<vec_type>";
+    else if (t == TB) h = "bool literals are only 0:bool or 1:bool";
+    else if (t == TI32) h = "i32 literal must be in -2147483648..4294967295 (no leading zeros; use 0x... for hex)";
+    else if (ve - s >= 2 && src[s] == '0' && src[s + 1] >= '0' && src[s + 1] <= '9') h = "no leading zeros on decimal integers (use 0x... for hex)";
+  }
+  fail_ex("bad_literal", s, ve, "valid i64|i32(-2^31..2^32-1)|f64|f32|ptr|bool(0/1) literal; f32x8 via splat", 0, h);
+}
 static __attribute__((noinline)) u8 lit_parse(u32 s, u32 e, u64 *out) {
   u32 n = e - s, tl;
   if (n >= 5 && src[e - 4] == ':') tl = 3;
   else if (n >= 6 && src[e - 5] == ':') tl = 4;
   else if (n >= 7 && src[e - 6] == ':') tl = 5;
-  else fail("syntax", s, e, "operand: %value or literal:type");
+  else lit_syntax_fail(s, e);
   int t = ptype(src + e - tl, tl);
-  if (t < 0) fail("unknown_type", e - tl, e, "i64|i32|f64|f32|f32x8|u8x32|i32x8|ptr|bool|void");
+  if (t < 0) unknown_type_fail(e - tl, e);
   u32 ln = n - tl - 1;
   u64 bits = 0;
   int ok = 0;
@@ -1103,7 +1418,7 @@ static __attribute__((noinline)) u8 lit_parse(u32 s, u32 e, u64 *out) {
     else if (t == TF) ok = pfloat(src + s, ln, 0, &bits);
     else if (t == TF32) ok = pfloat(src + s, ln, 1, &bits);
   }
-  if (!ok) fail("bad_literal", s, e - tl - 1, "valid i64|i32(-2^31..2^32-1)|f64|f32|ptr|bool(0/1) literal; f32x8 via splat");
+  if (!ok) bad_lit_fail(s, e - tl - 1, (u8)t);
   *out = bits;
   return (u8)t;
 }
@@ -1122,6 +1437,34 @@ static Cst *cst_find(const u8 *p, u32 n) {
     if (c->nn == n && !memcmp(src + c->ns, p, n)) return c;
   }
 }
+static __attribute__((noreturn, noinline)) void undef_const_fail(u32 s, u32 e) {
+  u32 qs = s + (s < e && src[s] == '$'), qn = e > qs ? e - qs : 0;
+  u32 best_sc[3] = {999, 999, 999}, best_i[3] = {0, 0, 0}, nb = 0;
+  for (u32 i = 0; i < g.ncst; i++) {
+    u32 sc = fuzzy_score(src + qs, qn, src + g.csts[i].ns, g.csts[i].nn);
+    if (sc >= 999) continue;
+    u32 pos = nb < 3 ? nb++ : 3;
+    while (pos > 0 && (sc < best_sc[pos - 1] || (sc == best_sc[pos - 1] && g.csts[i].ns < g.csts[best_i[pos - 1]].ns))) {
+      if (pos < 3) { best_sc[pos] = best_sc[pos - 1]; best_i[pos] = best_i[pos - 1]; }
+      pos--;
+    }
+    if (pos < 3) { best_sc[pos] = sc; best_i[pos] = i; }
+  }
+  char h[220];
+  Bw b = {h, h + 210};
+  if (nb) {
+    bs(&b, "did you mean: ");
+    for (u32 k = 0; k < nb && (!k || best_sc[k] <= best_sc[0] + 6); k++) {
+      if (k) bs(&b, ", ");
+      bs(&b, "$");
+      bsn(&b, src + g.csts[best_i[k]].ns, g.csts[best_i[k]].nn > 32 ? 32 : g.csts[best_i[k]].nn);
+      bs(&b, ":");
+      bs(&b, tname[g.csts[best_i[k]].t]);
+    }
+  }
+  *b.p = 0;
+  fail_ex("undef_const", s, e, "const declared with const NAME: TYPE = ...", 0, h[0] ? h : 0);
+}
 static Dat *dat_find(const u8 *p, u32 n) {
   if (!g.ndat) return 0;
   K16 k = keyn(p, n);
@@ -1138,9 +1481,9 @@ static void cst_resolve(Cst *c);
 static u32 dat_esize(u32 s, u32 e, u32 dt) {
   if (src[s] == '$') {
     Cst *d = cst_find(src + s + 1, e - s - 1);
-    if (!d) fail("undef_const", s, e, "const declared with const NAME: TYPE = ...");
+    if (!d) undef_const_fail(s, e);
     cst_resolve(d);
-    if (d->t != TI && d->t != TI32 && d->t != TF && d->t != TF32) fail("type_mismatch", s, e, "data element i64|i32|f64|f32|u8");
+    if (d->t != TI && d->t != TI32 && d->t != TF && d->t != TF32) fail_ex("type_mismatch", s, e, "data element i64|i32|f64|f32|u8", tname[d->t], 0);
     return dat_tsize(d->t);
   }
   if (e - s >= 4 && src[e - 3] == ':' && src[e - 2] == 'u' && src[e - 1] == '8') return 1;
@@ -1321,12 +1664,12 @@ static u64 cst_opnd(u32 s, u32 e, u8 t) {
   u8 ot;
   if (src[s] == '$') {
     Cst *d = cst_find(src + s + 1, e - s - 1);
-    if (!d) fail("undef_const", s, e, "const declared with const NAME: TYPE = ...");
+    if (!d) undef_const_fail(s, e);
     cst_resolve(d);
     ot = d->t;
     b = d->bits;
   } else ot = lit_parse(s, e, &b);
-  if (ot != t) fail("type_mismatch", s, e, tname[t]);
+  if (ot != t) need_fail(s, e, ot, t);
   return b;
 }
 static u32 cst_depth;
@@ -1344,7 +1687,7 @@ static void cst_resolve(Cst *c) {
   int ot = d < oe ? ptype(src + d + 1, oe - d - 1) : -1;
   int isint = ot == TI || ot == TI32, isflt = ot == TF || ot == TF32;
   if (op < 0 || !(isint || isflt) || (op == 3 && !isint) || (op == 4 && !isflt)) fail("bad_op_type", os, oe, "const op: add|sub|mul|shl.(i64|i32) or add|sub|mul|div.(f64|f32)");
-  if (ot != c->t) fail("type_mismatch", os, oe, tname[c->t]);
+  if (ot != c->t) fail_ex("type_mismatch", os, oe, tname[c->t], tname[ot], "const op type suffix must match the declared const type");
   if (c->ve[1] <= c->vs[1] || src[c->ve[1] - 1] != ',') fail("syntax", c->vs[1], c->ve[1], ",");
   u64 a = cst_opnd(c->vs[1], c->ve[1] - 1, (u8)ot), b = cst_opnd(c->vs[2], c->ve[2], (u8)ot);
   if (isint) {
@@ -1380,6 +1723,94 @@ static void cst_resolve(Cst *c) {
   c->st = 2;
   cst_depth--;
 }
+static __attribute__((noreturn, noinline)) void undef_val_fail(u32 s, u32 e) {
+  u32 n = e - s;
+  char h[280];
+  Bw b = {h, h + 270};
+  if (n >= 2 && src[e - 1] == ':') {
+    bs(&b, "do not annotate ': type' on uses/args; write '");
+    bsn(&b, src + s, n - 1 > 32 ? 32 : n - 1);
+    bs(&b, "' (types go only on defs and params)");
+    *b.p = 0;
+    fail_ex("undef_value", s, e, "%value defined earlier in this fn", 0, h);
+  }
+  if (n >= 2 && cst_find(src + s + 1, n - 1)) {
+    bs(&b, "use '$");
+    bsn(&b, src + s + 1, n - 1 > 32 ? 32 : n - 1);
+    bs(&b, "' for const (not '%");
+    bsn(&b, src + s + 1, n - 1 > 32 ? 32 : n - 1);
+    bs(&b, "')");
+    *b.p = 0;
+    fail_ex("undef_value", s, e, "%value defined earlier in this fn", 0, h);
+  }
+  u32 fwd = NONE;
+  if (n >= 2 && w->item_e > e) {
+    for (u32 p = e; p + n < w->item_e; p++) {
+      if (src[p] == '%' && (p == e || src[p - 1] <= 0x20 || src[p - 1] == '(') && !memcmp(src + p, src + s, n) && src[p + n] == ':') {
+        fwd = p;
+        break;
+      }
+    }
+  }
+  if (fwd != NONE) {
+    bsn(&b, src + s, n > 32 ? 32 : n);
+    bs(&b, " is defined later on line ");
+    bu(&b, line_of(fwd));
+    bs(&b, "; define before use or pass as a block param");
+    *b.p = 0;
+    fail_ex("undef_value", s, e, "%value defined earlier in this fn", 0, h);
+  }
+  const Slot *best_q[3] = {0, 0, 0}, *scope_q[4] = {0, 0, 0, 0};
+  u32 best_sc[3] = {999, 999, 999}, nb = 0, ndef = 0, ns_keep = 0;
+  if (w->ht) {
+    u32 gen = w->gen, m = w->hmask;
+    for (u32 i = 0; i <= m; i++) {
+      const Slot *q = &w->ht[i];
+      if (q->gen != gen || q->n < 2 || src[q->s] != '%') continue;
+      ndef++;
+      u32 sp = ns_keep < 4 ? ns_keep++ : 4;
+      while (sp > 0 && q->s < scope_q[sp - 1]->s) { if (sp < 4) scope_q[sp] = scope_q[sp - 1]; sp--; }
+      if (sp < 4) scope_q[sp] = q;
+      u32 sc = n >= 2 ? fuzzy_score(src + s + 1, n - 1, src + q->s + 1, q->n - 1) : 999;
+      if (sc >= 999) continue;
+      u32 pos = nb < 3 ? nb++ : 3;
+      while (pos > 0 && (sc < best_sc[pos - 1] || (sc == best_sc[pos - 1] && q->s < best_q[pos - 1]->s))) {
+        if (pos < 3) { best_sc[pos] = best_sc[pos - 1]; best_q[pos] = best_q[pos - 1]; }
+        pos--;
+      }
+      if (pos < 3) { best_sc[pos] = sc; best_q[pos] = q; }
+    }
+  }
+  if (nb) {
+    bs(&b, "did you mean: ");
+    for (u32 k = 0; k < nb && (!k || best_sc[k] <= best_sc[0] + 6); k++) {
+      if (k) bs(&b, ", ");
+      const Slot *q = best_q[k];
+      bsn(&b, src + q->s, q->n > 32 ? 32 : q->n);
+      bs(&b, ":");
+      bs(&b, q->id < w->nvals ? tname[w->vals[q->id].type] : "?");
+    }
+  } else if (ndef && ndef <= 4) {
+    bs(&b, "in scope: ");
+    for (u32 k = 0; k < ns_keep; k++) {
+      if (k) bs(&b, ", ");
+      const Slot *q = scope_q[k];
+      bsn(&b, src + q->s, q->n > 32 ? 32 : q->n);
+      bs(&b, ":");
+      bs(&b, q->id < w->nvals ? tname[w->vals[q->id].type] : "?");
+    }
+  } else if (!ndef) {
+    bs(&b, "no %values defined yet in this fn");
+  }
+  *b.p = 0;
+  fail_ex("undef_value", s, e, "%value defined earlier in this fn", 0, h[0] ? h : 0);
+}
+static __attribute__((noreturn, noinline)) void comma_fail(u32 pos) {
+  fail_ex("syntax", pos, pos, ",", 0, "attach ',' directly to the operand with a space after: 'a, b'");
+}
+static __attribute__((noreturn, noinline)) void nocomma_fail(u32 pos) {
+  fail_ex("syntax", pos, pos + 1, "end of operands", 0, "no trailing comma after the last operand");
+}
 INL Opnd operand(void) {
   u32 s = TKS, e = TKE;
   tp += 2;
@@ -1389,7 +1820,7 @@ INL Opnd operand(void) {
   u32 n = e - s;
   if (UNLIKELY(src[s] == '$')) {
     Cst *c = cst_find(src + s + 1, n - 1);
-    if (!c) fail("undef_const", s, e, "const declared with const NAME: TYPE = ...");
+    if (!c) undef_const_fail(s, e);
     return (Opnd){val_new(c->t, VF_CONST, c->bits, NONE), s, e, c->t, cm};
   }
   if (src[s] != '%') {
@@ -1410,14 +1841,14 @@ INL Opnd operand(void) {
     return literal(s, e, cm);
   }
   Slot *q = nslot(keyn(src + s, n), src + s, n);
-  if (UNLIKELY(q->gen != w->gen)) fail("undef_value", s, e, "%value defined earlier in this fn");
+  if (UNLIKELY(q->gen != w->gen)) undef_val_fail(s, e);
   Val *v = &w->vals[q->id];
   v->nuse++;
   return (Opnd){q->id, s, e, v->type, cm};
 }
-INL void need(Opnd o, u8 t) { if (UNLIKELY(o.type != t)) fail("type_mismatch", o.s, o.e, tname[t]); }
-INL void comma(Opnd o) { if (UNLIKELY(!o.comma)) fail("syntax", o.e, o.e, ","); }
-INL void nocomma(Opnd o) { if (UNLIKELY(o.comma)) fail("syntax", o.e, o.e + 1, "end of operands"); }
+INL void need(Opnd o, u8 t) { if (UNLIKELY(o.type != t)) need_fail(o.s, o.e, o.type, t); }
+INL void comma(Opnd o) { if (UNLIKELY(!o.comma)) comma_fail(o.e); }
+INL void nocomma(Opnd o) { if (UNLIKELY(o.comma)) nocomma_fail(o.e); }
 INL Ins mk(u8 op, u8 t) { return (Ins){.op = op, .t = t, .dst = NONE, .a = NONE, .b = NONE, .c = NONE, .aux = NONE, .aux2 = NONE, .scale = 1}; }
 INL void ins_push(Ins x) { *PUSH(w->ins, w->nins, w->cins) = x; }
 INL Ins *ins_slot(void) {
@@ -1437,12 +1868,12 @@ static u32 parse_params(int fn_style, u32 *ids, u8 *pt) {
   if (tok_is(')')) { tp += 2; return 0; }
   for (;;) {
     u32 s = TKS, e = TKE;
-    if (UNLIKELY(e - s < 3 || src[s] != '%' || src[e - 1] != ':')) fail("syntax", s, e, "%param:");
+    if (UNLIKELY(e - s < 3 || src[s] != '%' || src[e - 1] != ':')) fail_ex("syntax", s, e, "%param:", 0, "param syntax: '(%a: i64, %b: ptr)' (attach ':' to %name, ',' to type)");
     tp += 2;
     u32 t0 = TKS, t1 = TKE;
     int cm = t1 > t0 && src[t1 - 1] == ',';
     int t = ptype(src + t0, t1 - t0 - (u32)cm);
-    if (UNLIKELY(t < 0)) fail("unknown_type", t0, t1, "i64|i32|f64|f32|f32x8|u8x32|i32x8|ptr|bool|void");
+    if (UNLIKELY(t < 0)) unknown_type_fail(t0, t1 - (u32)cm);
     if (UNLIKELY(t == TV)) fail("type_mismatch", s, t1, "non-void param");
     tp += 2;
     u8 vfl = 0;
@@ -1510,7 +1941,7 @@ static void parse_br(int prob) {
   if (!prob && c0 != '%' && (u8)(c0 - '0') >= 10) {
     Ins x = mk(O_BR, TV);
     x.aux = parse_edge(&cm);
-    if (cm) fail("syntax", tp[-1], tp[-1], "end of br");
+    if (cm) fail_ex("syntax", tp[-1], tp[-1], "end of br", 0, "unconditional 'br target(args)' takes 1 target; conditional 'br %cond, then_blk(args), else_blk(args)' starts with bool %val or 0:bool/1:bool");
     ins_push(x);
     return;
   }
@@ -1521,9 +1952,9 @@ static void parse_br(int prob) {
   x.a = c.id;
   x.sub = pr;
   x.aux = parse_edge(&cm);
-  if (!cm) fail("syntax", tp[-1], tp[-1], ",");
+  if (!cm) fail_ex("syntax", tp[-1], tp[-1], ",", 0, "conditional br requires 2 targets: 'br %cond, true_blk(args), false_blk(args)'");
   x.aux2 = parse_edge(&cm);
-  if (cm) fail("syntax", tp[-1], tp[-1], "end of br");
+  if (cm) fail_ex("syntax", tp[-1], tp[-1], "end of br", 0, "conditional br takes exactly 2 targets: 'br %cond, true_blk(args), false_blk(args)'");
   ins_push(x);
 }
 
@@ -1537,9 +1968,50 @@ static const Tmpl *tmpl_find(u64 nh, const u8 *name, u32 nn) {
   }
   return 0;
 }
+static void suggest_fns_items(Bw *b, const u8 *q, u32 nq, int include_kernels) {
+  u32 best_sc[3] = {999, 999, 999}, best_it[3] = {0, 0, 0}, nb = 0;
+  for (u32 i = 0; i < g.nitems; i++) {
+    u8 k = g.items[i].kind;
+    if (k != 0 && !(include_kernels && k == 3)) continue;
+    u32 nn, ns = item_name(i, &nn);
+    u32 sc = fuzzy_score(q, nq, src + ns, nn);
+    if (sc >= 999) continue;
+    u32 pos = nb < 3 ? nb++ : 3;
+    while (pos > 0 && (sc < best_sc[pos - 1] || (sc == best_sc[pos - 1] && ns < item_name(best_it[pos - 1], &nn)))) {
+      if (pos < 3) { best_sc[pos] = best_sc[pos - 1]; best_it[pos] = best_it[pos - 1]; }
+      pos--;
+    }
+    if (pos < 3) { best_sc[pos] = sc; best_it[pos] = i; }
+  }
+  if (!nb) return;
+  bs(b, "did you mean: ");
+  for (u32 k = 0; k < nb && (!k || best_sc[k] <= best_sc[0] + 6); k++) {
+    if (k) bs(b, ", ");
+    fmt_item_sig(b, best_it[k]);
+  }
+}
+static __attribute__((noreturn, noinline)) void bad_fn_name_fail(u32 ns, u32 ne) {
+  u32 nn = ne - ns;
+  char h[320];
+  Bw b = {h, h + 310};
+  int has_dot = 0;
+  for (u32 i = ns; i < ne; i++) if (src[i] == '.') { has_dot = 1; break; }
+  if (nn && src[ns] == '%') {
+    bs(&b, "for indirect calls through a ptr value use 'icall %ptr(args)'");
+  } else if (has_dot) {
+    bs(&b, "fn names use '_' not '.'; ");
+    char *mark = b.p;
+    suggest_fns_items(&b, src + ns, nn, 0);
+    if (b.p == mark) bs(&b, "valid chars: [A-Za-z0-9_]");
+  } else {
+    bs(&b, "fn names must match [A-Za-z_][A-Za-z0-9_]*");
+  }
+  *b.p = 0;
+  fail_ex("syntax", ns, ne, "fn name", 0, h);
+}
 static int parse_call(Ins *x, u8 ret, u32 s0, u32 *res) {
   u32 ns = TKS, nn = TKE - TKS;
-  if (UNLIKELY(!idok(src + ns, nn))) fail("syntax", ns, TKE, "fn name");
+  if (UNLIKELY(!idok(src + ns, nn))) bad_fn_name_fail(ns, TKE);
   tp += 2;
   expect('(');
   x->op = O_CALL;
@@ -1561,7 +2033,7 @@ static int parse_call(Ins *x, u8 ret, u32 s0, u32 *res) {
   if (g.ntmpl) {
     const Tmpl *T = tmpl_find(fc.nh, src + ns, nn);
     if (T) {
-      if (fc.na != T->np || fc.sig != T->sig || ret != T->ret) fail("call_sig", s0, fc.e, "args/result matching fn signature");
+      if (fc.na != T->np || fc.sig != T->sig || ret != T->ret) call_sig_fail(s0, fc.e, src + T->ns, T->nn, T->np, T->sig, T->ret, fc.na, fc.sig, ret, CK_CALL);
       u32 args[MAXP];
       for (u32 j = 0; j < fc.na; j++) {
         args[j] = w->xargs[xa + j];
@@ -1635,12 +2107,253 @@ static u32 parse_str_lit(void) {
   return w->nfs - 1;
 }
 
-static __attribute__((noreturn, noinline)) void op_err(u32 s, u32 e) {
+static int scmp(const char *a, const char *b) {
+  while (*a && *a == *b) { a++; b++; }
+  return (u8)*a - (u8)*b;
+}
+static u32 op_name(const OpE *o, char out[17]) {
+  memcpy(out, &o->a, 8);
+  memcpy(out + 8, &o->b, 8);
+  out[16] = 0;
+  return slen(out);
+}
+static void fmt_cast_srcs(Bw *b, const OpE *o) {
+  if (o->sub == K_ZEXT) bs(b, "bool|i32");
+  else if (o->sub == K_SITOFP || o->sub == K_SITOFP32) bs(b, "i64|i32");
+  else if (o->sub == K_FPTOSI) bs(b, "f64|f32");
+  else if (o->sub == K_F32TOI32) bs(b, "f32|f64");
+  else if (o->sub == K_BITF2I && o->rt == TI) bs(b, "f32|f64");
+  else if (o->sub == K_BITI2F) bs(b, "i64|i32");
+  else bs(b, tname[o->t]);
+}
+static void fmt_op_entry(Bw *b, const OpE *o, const char *nm) {
+  bs(b, nm);
+  if (o->kw == KW_CAST && o->t != o->rt) {
+    bs(b, "(");
+    fmt_cast_srcs(b, o);
+    bs(b, ")");
+  }
+}
+static u32 collect_op_family(const u8 *base, u32 bl, u16 idx[32]) {
+  u32 nc = 0;
+  char nma[17], nmb[17];
+  for (u32 i = 0; i < 1024; i++) {
+    if (!g.ops[i].kw) continue;
+    u32 nl = op_name(&g.ops[i], nma);
+    if ((nl == bl && !memcmp(nma, base, bl)) || (nl > bl && nma[bl] == '.' && !memcmp(nma, base, bl))) {
+      if (nc < 32) idx[nc++] = (u16)i;
+    }
+  }
+  for (u32 i = 1; i < nc; i++) {
+    u16 cur = idx[i];
+    op_name(&g.ops[cur], nma);
+    u32 j = i;
+    while (j > 0) {
+      op_name(&g.ops[idx[j - 1]], nmb);
+      if (scmp(nmb, nma) <= 0) break;
+      idx[j] = idx[j - 1];
+      j--;
+    }
+    idx[j] = cur;
+  }
+  return nc;
+}
+static void fmt_op_family(Bw *b, const u16 *idx, u32 nc) {
+  char nm[17];
+  for (u32 k = 0; k < nc; k++) {
+    if (k) bs(b, ", ");
+    op_name(&g.ops[idx[k]], nm);
+    fmt_op_entry(b, &g.ops[idx[k]], nm);
+  }
+}
+static const char *op_alias_hint(const u8 *base, u32 bl) {
+  if (eq_lit(base, bl, "cmp") || eq_lit(base, bl, "icmp") || eq_lit(base, bl, "fcmp"))
+    return "no cmp op; write eq/ne/lt/le/gt/ge.<type> (or ult/ule/ugt/uge.i64|i32 for unsigned)";
+  if (eq_lit(base, bl, "sdiv") || eq_lit(base, bl, "idiv")) return "use div.<type> (signed) or udiv.<type> (unsigned)";
+  if (eq_lit(base, bl, "srem") || eq_lit(base, bl, "mod")) return "use rem.<type> (signed) or urem.<type> (unsigned)";
+  if (eq_lit(base, bl, "lshr")) return "use shr.<type> (logical right shift)";
+  if (eq_lit(base, bl, "ashr")) return "use sar.<type> (arithmetic right shift)";
+  if (eq_lit(base, bl, "neg") || eq_lit(base, bl, "fneg")) return "no neg op; use sub.<type> 0:<type>, %x";
+  if (eq_lit(base, bl, "not")) return "no not op; use xor.bool %x, 1:bool or xor.i64 %x, -1:i64";
+  if (eq_lit(base, bl, "mov") || eq_lit(base, bl, "copy")) return "no mov/copy op; use the SSA value directly (or add.i64 %x, 0:i64)";
+  if (eq_lit(base, bl, "fadd") || eq_lit(base, bl, "fsub") || eq_lit(base, bl, "fmul") || eq_lit(base, bl, "fdiv"))
+    return "use add/sub/mul/div.f64 or .f32";
+  if (eq_lit(base, bl, "iadd") || eq_lit(base, bl, "isub") || eq_lit(base, bl, "imul"))
+    return "use add/sub/mul.i64 or .i32";
+  if (eq_lit(base, bl, "gep")) return "use ptradd.ptr %base, %byte_offset_i64";
+  if (eq_lit(base, bl, "smin") || eq_lit(base, bl, "smax") || eq_lit(base, bl, "umin") || eq_lit(base, bl, "umax"))
+    return "no scalar int min/max; use lt/ult + select";
+  if (eq_lit(base, bl, "itofp") || eq_lit(base, bl, "uitofp")) return "use sitofp.f64 or sitofp.f32";
+  if (eq_lit(base, bl, "fptoui")) return "use fptosi.i64 or fptosi.i32";
+  if (eq_lit(base, bl, "br_if") || eq_lit(base, bl, "cbr") || eq_lit(base, bl, "cond_br"))
+    return "no br_if; use 'br %cond, true_blk(args), false_blk(args)'";
+  if (eq_lit(base, bl, "return")) return "use 'ret %val' (or 'ret' for void), not 'return'";
+  if (eq_lit(base, bl, "jmp") || eq_lit(base, bl, "jump") || eq_lit(base, bl, "goto"))
+    return "use 'br target' or 'br target(args)'";
+  return 0;
+}
+static void op_fuzzy_hint(Bw *b, const u8 *qbase, u32 qbl, int suf_t) {
+  char bnm[3][17], fnm[3][17];
+  u32 bsc[3] = {999, 999, 999}, btpref[3] = {1, 1, 1}, nb = 0;
+  char nm[17];
+  for (u32 i = 0; i < 1024; i++) {
+    if (!g.ops[i].kw) continue;
+    u32 nl = op_name(&g.ops[i], nm);
+    u32 bl = 0;
+    while (bl < nl && nm[bl] != '.') bl++;
+    u32 sc = fuzzy_score(qbase, qbl, (const u8 *)nm, bl);
+    if (sc >= 999) continue;
+    u32 tpref = (suf_t >= 0 && (g.ops[i].t == (u8)suf_t || g.ops[i].rt == (u8)suf_t)) ? 0u : 1u;
+    int dup = -1;
+    for (u32 k = 0; k < nb; k++)
+      if (slen(bnm[k]) == bl && !memcmp(bnm[k], nm, bl)) { dup = (int)k; break; }
+    if (dup >= 0) {
+      if (tpref < btpref[dup] || (tpref == btpref[dup] && scmp(nm, fnm[dup]) < 0)) {
+        btpref[dup] = tpref;
+        memcpy(fnm[dup], nm, nl + 1);
+      }
+      continue;
+    }
+    u32 pos = nb < 3 ? nb++ : 3;
+    while (pos > 0 && (sc < bsc[pos - 1] || (sc == bsc[pos - 1] && scmp(nm, fnm[pos - 1]) < 0))) {
+      if (pos < 3) {
+        bsc[pos] = bsc[pos - 1];
+        btpref[pos] = btpref[pos - 1];
+        memcpy(bnm[pos], bnm[pos - 1], 17);
+        memcpy(fnm[pos], fnm[pos - 1], 17);
+      }
+      pos--;
+    }
+    if (pos < 3) {
+      bsc[pos] = sc;
+      btpref[pos] = tpref;
+      memcpy(bnm[pos], nm, bl);
+      bnm[pos][bl] = 0;
+      memcpy(fnm[pos], nm, nl + 1);
+    }
+  }
+  if (!nb) return;
+  bs(b, "did you mean: ");
+  for (u32 k = 0; k < nb && (!k || bsc[k] <= bsc[0] + 6); k++) {
+    if (k) bs(b, ", ");
+    bs(b, fnm[k]);
+  }
+}
+static __attribute__((noreturn, noinline)) void op_err_t(u32 s, u32 e, int lhs_t) {
   u32 d = s;
   while (d < e && src[d] != '.') d++;
-  if (d == e) fail("syntax", s, e, "op.type");
-  if (ptype(src + d + 1, e - d - 1) < 0) fail("unknown_type", d + 1, e, "i64|i32|f64|f32|f32x8|u8x32|i32x8|ptr|bool|void");
-  fail("bad_op_type", s, e, "op defined for this type");
+  char h[360];
+  Bw b = {h, h + 350};
+  OpE *found = e - s <= 16 ? op_find(key16(src + s, e - s)) : 0;
+  if (found) {
+    bsn(&b, src + s, e - s > 24 ? 24 : e - s);
+    bs(&b, " is a statement/terminator (no '%dst: type ='); write it without assignment");
+    *b.p = 0;
+    fail_ex(d == e ? "syntax" : "bad_op_type", s, e, d == e ? "op.type" : "op defined for this type", 0, h);
+  }
+  u16 idx[32];
+  if (d == e) {
+    u32 nc = collect_op_family(src + s, e - s, idx);
+    if (nc) {
+      bs(&b, "missing .type suffix; valid: ");
+      fmt_op_family(&b, idx, nc);
+    } else {
+      const char *ah = op_alias_hint(src + s, e - s);
+      if (ah) bs(&b, ah);
+      else op_fuzzy_hint(&b, src + s, e - s, lhs_t);
+    }
+    *b.p = 0;
+    fail_ex("syntax", s, e, "op.type", 0, h[0] ? h : 0);
+  }
+  int suf_t = ptype(src + d + 1, e - d - 1);
+  if (suf_t < 0) {
+    u32 bl = d - s;
+    if (eq_lit(src + s, bl, "cmp") || eq_lit(src + s, bl, "icmp") || eq_lit(src + s, bl, "fcmp")) {
+      bs(&b, "no cmp.<pred>; write <pred>.<type>, e.g. ult.i64 %a, %b (ops: eq/ne/lt/le/gt/ge/ult/ule/ugt/uge)");
+    } else {
+      int has_dot2 = 0;
+      for (u32 i = d + 1; i < e; i++) if (src[i] == '.') { has_dot2 = 1; break; }
+      u32 nc = collect_op_family(src + s, bl, idx);
+      if (has_dot2) {
+        bs(&b, "ops take one .<type> suffix (casts name only result type)");
+        if (nc) { bs(&b, "; valid: "); fmt_op_family(&b, idx, nc); }
+      } else {
+        const char *th = unknown_type_hint_str(src + d + 1, e - d - 1);
+        if (th) bs(&b, th);
+        if (nc) {
+          if (th) bs(&b, "; ");
+          bs(&b, "valid: ");
+          fmt_op_family(&b, idx, nc);
+        }
+      }
+    }
+    *b.p = 0;
+    fail_ex("unknown_type", d + 1, e, "i64|i32|f64|f32|f32x8|u8x32|i32x8|ptr|bool|void", 0, h[0] ? h : 0);
+  }
+  u32 bl = d - s, nc = collect_op_family(src + s, bl, idx);
+  if (nc) {
+    bs(&b, "valid: ");
+    fmt_op_family(&b, idx, nc);
+    if ((eq_lit(src + s, bl, "min") || eq_lit(src + s, bl, "max")) && (suf_t == TI || suf_t == TI32)) {
+      bs(&b, "; for scalar ");
+      bs(&b, tname[suf_t]);
+      bs(&b, " use ");
+      bs(&b, eq_lit(src + s, bl, "min") ? "lt." : "gt.");
+      bs(&b, tname[suf_t]);
+      bs(&b, " + select.");
+      bs(&b, tname[suf_t]);
+    } else if ((eq_lit(src + s, bl, "loadu") || eq_lit(src + s, bl, "storeu")) && is_lit_type((u8)suf_t)) {
+      bs(&b, "; scalars use ");
+      bs(&b, eq_lit(src + s, bl, "loadu") ? "load." : "store.");
+      bs(&b, tname[suf_t]);
+    } else if ((eq_lit(src + s, bl, "ult") || eq_lit(src + s, bl, "ule") || eq_lit(src + s, bl, "ugt") || eq_lit(src + s, bl, "uge")) && (suf_t == TF || suf_t == TF32)) {
+      bs(&b, "; floats use lt/le/gt/ge.");
+      bs(&b, tname[suf_t]);
+    } else if ((eq_lit(src + s, bl, "load8") || eq_lit(src + s, bl, "load16") || eq_lit(src + s, bl, "load32")) && suf_t == TI32) {
+      bs(&b, "; returns zero-extended i64 (use trunc.i32 if i32 needed)");
+    }
+  } else {
+    const char *ah = op_alias_hint(src + s, bl);
+    if (ah) bs(&b, ah);
+    else op_fuzzy_hint(&b, src + s, bl, suf_t);
+  }
+  *b.p = 0;
+  fail_ex("bad_op_type", s, e, "op defined for this type", 0, h[0] ? h : 0);
+}
+static __attribute__((noreturn, noinline)) void cast_need_fail(const OpE *o, Opnd a) {
+  char h[260], nm[17];
+  Bw b = {h, h + 250};
+  op_name(o, nm);
+  if (a.type == o->rt) {
+    bs(&b, "operand is already ");
+    bs(&b, tname[a.type]);
+    bs(&b, "; no ");
+    bs(&b, nm);
+    bs(&b, " needed");
+  } else {
+    bs(&b, nm);
+    bs(&b, " accepts ");
+    fmt_cast_srcs(&b, o);
+    const char *ch = cast_hint(a.type, o->rt);
+    if (ch) { bs(&b, "; to convert "); bs(&b, tname[a.type]); bs(&b, " -> "); bs(&b, tname[o->rt]); bs(&b, " use "); bs(&b, ch); }
+  }
+  *b.p = 0;
+  fail_ex("type_mismatch", a.s, a.e, tname[o->t], tname[a.type], h);
+}
+static __attribute__((noreturn, noinline)) void lhs_type_fail(u32 s, u32 t1, u8 lhs_t, u8 op_rt) {
+  char h[260];
+  Bw b = {h, h + 250};
+  bs(&b, "LHS declared ");
+  bs(&b, tname[lhs_t]);
+  bs(&b, " but op returns ");
+  bs(&b, tname[op_rt]);
+  bs(&b, "; declare ': ");
+  bs(&b, tname[op_rt]);
+  bs(&b, "'");
+  const char *ch = cast_hint(op_rt, lhs_t);
+  if (ch) { bs(&b, " or convert with "); bs(&b, ch); }
+  *b.p = 0;
+  fail_ex("type_mismatch", s, t1, tname[op_rt], tname[lhs_t], h);
 }
 
 static int kernel_ok(const Ins *x);
@@ -1661,7 +2374,7 @@ static void tex_parse(Ins *x, u8 sub, u32 os, u32 oe) {
   }
   if (w->kernel == 1 || w->kernel == 2) return;
   if (!g.txfn_n[sub]) {
-    static char m[160];
+    char m[160];
     Bw b = {m, m + 150};
     bs(&b, "import \"std/tex.rig\" (on the CPU this op calls ");
     bs(&b, tx_names[sub]);
@@ -1708,7 +2421,7 @@ static u32 kcpu_addr(Ins **xp, u32 base, u32 off, int off_i32) {
 }
 static void kcpu_need(u32 n, u32 os, u32 oe, const char *fnm) {
   if (n) return;
-  static char m[160];
+  char m[160];
   Bw b = {m, m + 150};
   bs(&b, "import \"std/kcpu.rig\" (on the CPU this calls ");
   bs(&b, fnm);
@@ -1719,7 +2432,7 @@ static void kcpu_need(u32 n, u32 os, u32 oe, const char *fnm) {
 static void tr_call(Ins *x, u32 os, u32 oe) {
   u32 k = x->op == O_CAST ? (u32)(x->sub - K_SIN) : 10u + (x->sub - B_POW);
   if (!g.trfn_n[k]) {
-    static char m[160];
+    char m[160];
     Bw b = {m, m + 150};
     bs(&b, "import \"std/math.rig\" (on the CPU this op calls ");
     bs(&b, tr_names[k]);
@@ -1753,17 +2466,22 @@ static __attribute__((noreturn, noinline)) void kop_fail(u32 s, u32 e) {
 }
 static void parse_def(void) {
   u32 s = TKS, e = TKE;
-  if (UNLIKELY(e - s < 3 || src[e - 1] != ':')) fail("syntax", s, e, "%name:");
+  if (UNLIKELY(e - s < 3 || src[e - 1] != ':')) {
+    const char *h = (e > s && src[s] == '%' && tp[3] - tp[2] == 1 && src[tp[2]] == ':')
+      ? "attach ':' directly to %name with no space: '%name: type = op.type args'"
+      : "SSA definitions require an explicit type: '%name: type = op.type args'";
+    fail_ex("syntax", s, e, "%name:", 0, h);
+  }
   tp += 2;
   u32 t0 = TKS, t1 = TKE;
   int t = ptype(src + t0, t1 - t0);
-  if (UNLIKELY(t < 0)) fail("unknown_type", t0, t1, "i64|i32|f64|f32|f32x8|u8x32|i32x8|ptr|bool|void");
+  if (UNLIKELY(t < 0)) unknown_type_fail(t0, t1);
   tp += 2;
-  if (UNLIKELY(!tok_is('='))) fail("syntax", TKS, TKE, "=");
+  if (UNLIKELY(!tok_is('='))) fail_ex("syntax", TKS, TKE, "=", 0, "SSA definition syntax: '%name: type = op.type args'");
   tp += 2;
   u32 os = TKS, oe = TKE;
   OpE *o = oe - os <= 16 ? op_find(key16(src + os, oe - os)) : 0;
-  if (UNLIKELY(!o)) op_err(os, oe);
+  if (UNLIKELY(!o)) op_err_t(os, oe, t);
   tp += 2;
   Ins *x = ins_slot();
   u8 rt = o->rt;
@@ -1778,7 +2496,7 @@ static void parse_def(void) {
     nocomma(b);
     need(a, o->t);
     if ((o->t == TI8 || o->t == TI4) && o->sub >= B_SHL && o->sub <= B_SAR && b.type != o->t) {
-      if (b.type != TI) fail("type_mismatch", b.s, b.e, o->t == TI8 ? "i32x8 or i64 literal shift count" : "i32x4 or i64 literal shift count");
+      if (b.type != TI) fail_ex("type_mismatch", b.s, b.e, o->t == TI8 ? "i32x8 or i64 literal shift count" : "i32x4 or i64 literal shift count", tname[b.type], "vector shift count must be an i64 literal (e.g. 4:i64) or same vector type");
       if (!(w->vals[b.id].fl & VF_CONST)) fail("bad_literal", b.s, b.e, o->t == TI8 ? "i64 literal shift count (or an i32x8 per-lane count)" : "i64 literal shift count (or an i32x4 per-lane count)");
     } else need(b, o->t);
     x->op = o->kw == KW_BIN ? O_BIN : O_CMP;
@@ -1801,7 +2519,7 @@ static void parse_def(void) {
     else if (o->sub == K_SITOFP32 && at == TI32) x->sub = K_I32TOF32;
     else if (o->sub == K_SITOFP && at == TI32) x->sub = K_I32TOF64;
     else if (o->sub == K_F32TOI32 && at == TF) x->sub = K_F64TOI32;
-    else if (!(o->sub == K_BITI2F && at == TI32)) need(a, o->t);
+    else if (!(o->sub == K_BITI2F && at == TI32) && UNLIKELY(at != o->t)) cast_need_fail(o, a);
     x->a = a.id;
     break;
   }
@@ -1946,7 +2664,7 @@ static void parse_def(void) {
       if (parse_call(x, (u8)t, s, &rid)) {
         K16 k = keyn(src + s, e - s - 1);
         Slot *q = nslot(k, src + s, e - s - 1);
-        if (UNLIKELY(q->gen == w->gen)) fail("redefined_value", s, e - 1, "unique SSA name");
+        if (UNLIKELY(q->gen == w->gen)) redef_val_fail(s, e - 1, q);
         slot_put(q, k, rid, s, e - s - 1);
         w->vns[rid] = s;
         return;
@@ -2013,7 +2731,19 @@ static void parse_def(void) {
     if (ke - ks < 2 || src[ke - 1] != ',') fail("syntax", ks, ke, "kernel name,");
     u32 kn = ke - ks - 1, ki = 0;
     while (ki < g.nkern && !(g.kfns[ki].nn == kn && !memcmp(src + g.kfns[ki].ns, src + ks, kn))) ki++;
-    if (ki == g.nkern) fail("undef_fn", ks, ke - 1, "kernel fn");
+    if (ki == g.nkern) {
+      char h[260];
+      Bw b = {h, h + 250};
+      if (g.nkern) {
+        bs(&b, "defined kernels: ");
+        for (u32 j = 0; j < g.nkern && j < 6; j++) {
+          if (j) bs(&b, ", ");
+          bsn(&b, src + g.kfns[j].ns, g.kfns[j].nn > 32 ? 32 : g.kfns[j].nn);
+        }
+      } else bs(&b, "no kernel fn defined in this program");
+      *b.p = 0;
+      fail_ex("undef_fn", ks, ke - 1, "kernel fn", 0, h);
+    }
     tp += 2;
     u32 args[6];
     Opnd p = operand();
@@ -2160,7 +2890,15 @@ static void parse_def(void) {
     x->xa = w->nxargs;
     for (;;) {
       Opnd a = operand();
-      if (a.type != TI && a.type != TP) fail("type_mismatch", a.s, a.e, "i64|ptr");
+      if (a.type != TI && a.type != TP) {
+        const char *ch = cast_hint(a.type, TI);
+        char h[180];
+        Bw b = {h, h + 170};
+        if (ch) { bs(&b, "convert with "); bs(&b, ch); }
+        else bs(&b, "syscall arguments must be i64 or ptr");
+        *b.p = 0;
+        fail_ex("type_mismatch", a.s, a.e, "i64|ptr", tname[a.type], h);
+      }
       if (x->nx == 7) fail("too_many_args", a.s, a.e, "syscall nr + <=6 args");
       xpush(a.id);
       x->nx++;
@@ -2217,7 +2955,21 @@ static void parse_def(void) {
     if (d == fe) fail("syntax", fe, fe, ".");
     u32 k = 0, fl = fe - d - 1;
     while (k < S->nf && !(S->fn[k] == fl && !memcmp(src + S->fs[k], src + d + 1, fl))) k++;
-    if (k == S->nf) fail("undef_field", d + 1, fe, "field of this soa");
+    if (k == S->nf) {
+      char h[260];
+      Bw b = {h, h + 250};
+      bs(&b, "fields of ");
+      bsn(&b, src + S->ns, S->nn > 32 ? 32 : S->nn);
+      bs(&b, ": ");
+      for (u32 j = 0; j < S->nf; j++) {
+        if (j) bs(&b, ", ");
+        bsn(&b, src + S->fs[j], S->fn[j] > 24 ? 24 : S->fn[j]);
+        bs(&b, ":");
+        bs(&b, tname[S->ft[j]]);
+      }
+      *b.p = 0;
+      fail_ex("undef_field", d + 1, fe, "field of this soa", 0, h);
+    }
     Opnd p = operand();
     nocomma(p);
     need(p, TP);
@@ -2232,9 +2984,9 @@ static void parse_def(void) {
     x->aux = parse_str_lit();
     break;
   default:
-    op_err(os, oe);
+    op_err_t(os, oe, t);
   }
-  if (UNLIKELY(rt != t)) fail("type_mismatch", s, t1, tname[rt]);
+  if (UNLIKELY(rt != t)) lhs_type_fail(s, t1, (u8)t, rt);
   u32 id = val_def(s, e - s - 1, (u8)t);
   if (is_const) {
     w->vals[id].fl |= VF_CONST;
@@ -2363,12 +3115,63 @@ static void parse_contract(int ensure, u32 b) {
   w->term = 1;
 }
 
+static __attribute__((noreturn, noinline)) void missing_term_fail(u32 s, u32 e) {
+  u32 n = e - s;
+  char h[320];
+  Bw b = {h, h + 310};
+  const char *ah = op_alias_hint(src + s, n);
+  if (ah) {
+    bs(&b, ah);
+  } else if (n && (src[s] == '#' || src[s] == ';' || (n >= 2 && src[s] == '/' && src[s + 1] == '/'))) {
+    bs(&b, "Rig has no comment syntax (remove comments)");
+  } else if (eq_lit(src + s, n, "let") || eq_lit(src + s, n, "var") || eq_lit(src + s, n, "if")) {
+    bs(&b, "SSA defs use '%name: type = op.type ...'; branches use 'br %cond, then_blk, else_blk'");
+  } else if (n && src[e - 1] == ':') {
+    bs(&b, "end previous block with 'br target(args)' or 'ret' before starting block '");
+    bsn(&b, src + s, n - 1 > 24 ? 24 : n - 1);
+    bs(&b, ":'");
+  } else {
+    u32 d = s;
+    while (d < e && src[d] != '.') d++;
+    OpE *o = n <= 16 ? op_find(key16(src + s, n)) : 0;
+    if (o) {
+      bs(&b, "value-producing op '");
+      bsn(&b, src + s, n > 24 ? 24 : n);
+      bs(&b, "' requires '%dst: type = ...'");
+    } else if (d < e) {
+      u16 idx[32];
+      u32 nc = collect_op_family(src + s, d - s, idx);
+      if (nc) {
+        bs(&b, "invalid op/type; valid: ");
+        fmt_op_family(&b, idx, nc);
+        int suf_t = ptype(src + d + 1, e - d - 1);
+        if (eq_lit(src + s, d - s, "storeu") && suf_t >= 0 && is_lit_type((u8)suf_t)) {
+          bs(&b, "; scalars use store.");
+          bs(&b, tname[suf_t]);
+        }
+      } else {
+        const char *ah2 = op_alias_hint(src + s, d - s);
+        if (ah2) bs(&b, ah2);
+        else bs(&b, "end block with 'br'/'ret', or check op/statement spelling (defs start with '%name: type =')");
+      }
+    } else {
+      u16 idx[32];
+      u32 nc = collect_op_family(src + s, n, idx);
+      if (nc) {
+        bs(&b, "missing .type suffix on op; valid: ");
+        fmt_op_family(&b, idx, nc);
+      } else bs(&b, "end previous block with 'br target' or 'ret' before next block label");
+    }
+  }
+  *b.p = 0;
+  fail_ex("missing_terminator", s, s, "br|ret before next block", 0, h);
+}
 static void parse_label(u32 s, u32 e) {
   int colon = src[e - 1] == ':';
   u32 n = e - s - (u32)colon;
-  if (n == 2 && src[s] == 'f' && src[s + 1] == 'n') fail("syntax", s, e, "fn at line start");
-  if (n == 3 && !memcmp(src + s, "soa", 3)) fail("syntax", s, e, "soa at line start");
-  if (!w->term) fail("missing_terminator", s, s, "br|ret before next block");
+  if (n == 2 && src[s] == 'f' && src[s + 1] == 'n') fail_ex("syntax", s, e, "fn at line start", 0, "top-level 'fn' must start at column 0 with no leading spaces");
+  if (n == 3 && !memcmp(src + s, "soa", 3)) fail_ex("syntax", s, e, "soa at line start", 0, "top-level 'soa' must start at column 0 with no leading spaces");
+  if (!w->term) missing_term_fail(s, e);
   if (w->cur != NONE) w->blks[w->cur].last = w->nins;
   if (UNLIKELY(n == 0)) fail("syntax", s, e, "block label");
   u32 b = blk_get(s, n);
@@ -2397,7 +3200,7 @@ static void parse_label(u32 s, u32 e) {
         w->blks[b].align = (u8)v;
       } else break;
     }
-    if (!tok_is(':')) fail("syntax", TKS, TKE, ":");
+    if (!tok_is(':')) fail_ex("syntax", TKS, TKE, ":", 0, "block labels must end with ':', e.g. 'entry:' or 'loop(%i: i64):'");
     tp += 2;
   }
   Blk *B = &w->blks[b];
@@ -2419,7 +3222,7 @@ static void parse_body(void) {
     u32 s = TKS, e = TKE;
     u8 c0 = src[s];
     if (c0 == '%') {
-      if (UNLIKELY(w->term)) fail("unreachable", s, s, "block label before instruction");
+      if (UNLIKELY(w->term)) fail_ex("unreachable", s, s, "block label before instruction", 0, "instructions after br/ret need a block label (e.g. next:); pass block args in parens: 'br label(%arg)'");
       parse_def();
       continue;
     }
@@ -2427,7 +3230,7 @@ static void parse_body(void) {
     if (c0 == '}') { tp += 2; break; }
     OpE *o = e - s <= 16 ? op_find(key16(src + s, e - s)) : 0;
     if (o && o->kw == KW_CHECK && src[tp[2]] != '(') {
-      if (UNLIKELY(w->term)) fail("unreachable", s, s, "block label before instruction");
+      if (UNLIKELY(w->term)) fail_ex("unreachable", s, s, "block label before instruction", 0, "instructions after br/ret need a block label (e.g. next:)");
       tp += 2;
       Opnd c = operand();
       nocomma(c);
@@ -2437,7 +3240,7 @@ static void parse_body(void) {
       continue;
     }
     if (o && (o->kw == KW_BR || o->kw == KW_BRP || o->kw == KW_RET || o->kw == KW_CALL || o->kw == KW_STORE || o->kw == KW_ICALL || o->kw == KW_ASTORE || o->kw == KW_FENCE || o->kw == KW_LDSST || o->kw == KW_BARRIER || o->kw == KW_TEXST || o->kw == KW_MXSET)) {
-      if (UNLIKELY(w->term)) fail("unreachable", s, s, "block label before instruction");
+      if (UNLIKELY(w->term)) fail_ex("unreachable", s, s, "block label before instruction", 0, "instructions after br/ret need a block label (e.g. next:)");
       if (UNLIKELY(w->kernel == 1 || w->kernel == 2) && (o->kw == KW_ICALL || (o->kw == KW_ASTORE && o->t != TI32) || o->kw == KW_FENCE || o->kw == KW_MXSET || (o->kw == KW_STORE && !kernel_ok(&(Ins){.op = O_STORE, .t = o->t, .fl = o->sub == 1 ? F_UNAL : 0, .nx = o->sub > 1 ? nx_of[o->sub] : 0}))))
         kop_fail(s, e);
       tp += 2;
@@ -2504,12 +3307,12 @@ static void parse_body(void) {
         int has = TKE > TKS && src[TKS] != '}';
         for (u32 q = e; has && q < TKS; q++) has = src[q] != '\n';
         if (w->ret != TV) {
-          if (!has) fail("type_mismatch", s, e, tname[w->ret]);
+          if (!has) fail_ex("type_mismatch", s, e, tname[w->ret], "void", "fn returns non-void; pass a return operand: 'ret %val'");
           Opnd a = operand();
           nocomma(a);
           need(a, w->ret);
           x.a = a.id;
-        } else if (has && src[TKE - 1] != ':') fail("type_mismatch", TKS, TKE, "void");
+        } else if (has && src[TKE - 1] != ':') fail_ex("type_mismatch", TKS, TKE, "void", 0, "void fn must end with bare 'ret' (no operand)");
         if (w->post_blk != NONE) {
           Edge E = {.blk = w->post_blk, .xa = w->nxargs, .s = s, .e = tp[-1]};
           if (x.a != NONE) { xpush(x.a); E.na = 1; }
@@ -2849,11 +3652,51 @@ static void regalloc(u32 *order, u32 no, u32 *calls, u32 nc, Clob *oc, u32 noc, 
   w->vcsmask = vcsm;
 }
 
-static __attribute__((noreturn, noinline)) void undom(u32 u) {
+static __attribute__((noreturn, noinline)) void undom(u32 u, u32 use_blk, const u32 *rn) {
   u32 s = w->vns[u], e = s == NONE ? 0 : s + 1;
   if (s == NONE) s = w->fname_s, e = s + w->fname_n;
   else while (e < g.srclen && src[e] > 0x20 && src[e] != ',' && src[e] != ')' && src[e] != ':') e++;
-  fail("use_not_dominated", s, e, "def on every path from entry");
+  u32 db = NONE;
+  Val *X = &w->vals[u];
+  if (X->def != NONE) {
+    for (u32 i = 0; i < w->nblks; i++)
+      if (w->blks[i].first <= X->def && X->def < w->blks[i].last) { db = i; break; }
+  } else {
+    for (u32 i = 0; i < w->nblks && db == NONE; i++)
+      for (u32 j = 0; j < w->blks[i].np; j++)
+        if (w->bpar[w->blks[i].pa + j] == u) { db = i; break; }
+  }
+  char h[320];
+  Bw b = {h, h + 310};
+  if (db != NONE && w->blks[db].nn) {
+    bs(&b, "defined in ");
+    if (rn && rn[db] == NONE) bs(&b, "unreachable ");
+    bs(&b, "block '");
+    bsn(&b, src + w->blks[db].ns, w->blks[db].nn > 24 ? 24 : w->blks[db].nn);
+    bs(&b, "'");
+    if (use_blk < w->nblks && w->blks[use_blk].nn) {
+      if (db == use_blk) bs(&b, " after its use");
+      else {
+        bs(&b, ", which does not dominate use in block '");
+        bsn(&b, src + w->blks[use_blk].ns, w->blks[use_blk].nn > 24 ? 24 : w->blks[use_blk].nn);
+        bs(&b, "'; pass as a block param to '");
+        bsn(&b, src + w->blks[use_blk].ns, w->blks[use_blk].nn > 24 ? 24 : w->blks[use_blk].nn);
+        bs(&b, "' (e.g. ");
+        bsn(&b, src + w->blks[use_blk].ns, w->blks[use_blk].nn > 24 ? 24 : w->blks[use_blk].nn);
+        bs(&b, "(");
+        bsn(&b, src + s, e - s > 24 ? 24 : e - s);
+        bs(&b, ": ");
+        bs(&b, tname[X->type]);
+        bs(&b, "):) or define in a dominating block");
+      }
+    } else {
+      bs(&b, ", which does not dominate all uses; pass as a block param or define in a dominating block");
+    }
+  } else {
+    bs(&b, "value does not dominate all uses; pass as a block param or define in a dominating block");
+  }
+  *b.p = 0;
+  fail_ex("use_not_dominated", s, e, "def on every path from entry", 0, h);
 }
 
 static void analyze(void) {
@@ -2976,7 +3819,7 @@ static void analyze(void) {
     u32 uu = (u_); \
     Val *X = &V[uu]; \
     if (!(X->fl & VF_CONST)) { \
-      if (UNLIKELY(X->start == 0 || (X->off == k ? X->start >= pos : !(pre[X->off] <= pre[k] && pre[k] < pre[X->off] + sz[X->off])))) undom(uu); \
+      if (UNLIKELY(X->start == 0 || (X->off == k ? X->start >= pos : !(pre[X->off] <= pre[k] && pre[k] < pre[X->off] + sz[X->off])))) undom(uu, b, rn); \
       X->end = pos; \
       X->wt += wgt; \
     } \
@@ -4787,7 +5630,7 @@ static void parse_item(u32 s, u32 e) {
   if (UNLIKELY(TKE - TKS != 2 || src[TKS] != '-' || src[TKS + 1] != '>')) fail("syntax", TKS, TKE, "->");
   tp += 2;
   int rt = ptype(src + TKS, TKE - TKS);
-  if (UNLIKELY(rt < 0)) fail("unknown_type", TKS, TKE, "i64|i32|f64|f32|f32x8|u8x32|i32x8|ptr|bool|void");
+  if (UNLIKELY(rt < 0)) unknown_type_fail(TKS, TKE);
   w->ret = (u8)rt;
   tp += 2;
   w->inl = w->inl_depth = 0;
@@ -4950,18 +5793,59 @@ static void parse_item(u32 s, u32 e) {
   w->term = 1;
   expect('{');
   parse_body();
-  if (UNLIKELY(TKE != TKS)) fail("syntax", TKS, TKE, "fn|soa at line start");
+  if (UNLIKELY(TKE != TKS)) {
+    const char *h = (src[TKS] == '#' || src[TKS] == ';' || (TKE - TKS >= 2 && src[TKS] == '/' && src[TKS + 1] == '/'))
+      ? "Rig has no comment syntax (remove comments)"
+      : "top-level items (fn, kernel fn, soa, const, data, import) must start at column 0 with no leading spaces";
+    fail_ex("syntax", TKS, TKE, "fn|soa at line start", 0, h);
+  }
   if (UNLIKELY(w->first_user)) fail("empty_fn", ns, ns + nn, "at least one block");
-  if (UNLIKELY(!w->term)) fail("missing_terminator", tp[-2], tp[-1], "br|ret before }");
+  if (UNLIKELY(!w->term)) fail_ex("missing_terminator", tp[-2], tp[-1], "br|ret before }", 0, "every block must end with 'br target(args)' or 'ret' before '}'");
   w->blks[w->cur].last = w->nins;
   for (u32 i = 0; i < w->nblks; i++)
-    if (UNLIKELY(!w->blks[i].defined)) fail("undef_block", w->blks[i].ns, w->blks[i].ns + w->blks[i].nn, "defined block label");
+    if (UNLIKELY(!w->blks[i].defined)) {
+      u32 best_sc[3] = {999, 999, 999}, best_b[3] = {0, 0, 0}, nb = 0;
+      for (u32 j = 0; j < w->nblks; j++) {
+        if (!w->blks[j].defined || !w->blks[j].nn) continue;
+        u32 sc = fuzzy_score(src + w->blks[i].ns, w->blks[i].nn, src + w->blks[j].ns, w->blks[j].nn);
+        if (sc >= 999) continue;
+        u32 pos = nb < 3 ? nb++ : 3;
+        while (pos > 0 && (sc < best_sc[pos - 1] || (sc == best_sc[pos - 1] && w->blks[j].ns < w->blks[best_b[pos - 1]].ns))) {
+          if (pos < 3) { best_sc[pos] = best_sc[pos - 1]; best_b[pos] = best_b[pos - 1]; }
+          pos--;
+        }
+        if (pos < 3) { best_sc[pos] = sc; best_b[pos] = j; }
+      }
+      char h[220];
+      Bw b = {h, h + 210};
+      if (nb) {
+        bs(&b, "did you mean: ");
+        for (u32 k = 0; k < nb && (!k || best_sc[k] <= best_sc[0] + 6); k++) {
+          if (k) bs(&b, ", ");
+          bsn(&b, src + w->blks[best_b[k]].ns, w->blks[best_b[k]].nn > 24 ? 24 : w->blks[best_b[k]].nn);
+        }
+      }
+      *b.p = 0;
+      fail_ex("undef_block", w->blks[i].ns, w->blks[i].ns + w->blks[i].nn, "defined block label", 0, h[0] ? h : 0);
+    }
   for (u32 i = 0; i < w->nedges; i++) {
     Edge *E = &w->edges[i];
     Blk *B = &w->blks[E->blk];
     int ok = E->na == B->np;
     for (u32 j = 0; ok && j < E->na; j++) ok = w->vals[w->xargs[E->xa + j]].type == w->vals[w->bpar[B->pa + j]].type;
-    if (UNLIKELY(!ok)) fail("block_args", E->s, E->e, "args matching block params");
+    if (UNLIKELY(!ok)) {
+      char h[280];
+      Bw b = {h, h + 270};
+      bs(&b, "block '");
+      bsn(&b, src + B->ns, B->nn > 24 ? 24 : B->nn);
+      bs(&b, "' expects (");
+      for (u32 j = 0; j < B->np; j++) { if (j) bs(&b, ", "); bs(&b, tname[w->vals[w->bpar[B->pa + j]].type]); }
+      bs(&b, "), got (");
+      for (u32 j = 0; j < E->na; j++) { if (j) bs(&b, ", "); bs(&b, tname[w->vals[w->xargs[E->xa + j]].type]); }
+      bs(&b, ")");
+      *b.p = 0;
+      fail_ex("block_args", E->s, E->e, "args matching block params", 0, h);
+    }
   }
   w->ph[PH_LEX] += t1 - t0;
   w->ph[PH_PARSE] += __rdtsc() - t1;
@@ -5788,12 +6672,6 @@ typedef struct { u32 from, to, s, e; u64 sig; u8 na, ret; } GCall;
 static GFn *gfns;
 static GCall *gcalls;
 static u32 ngfn, ngc, cgc, *gfn_of_item, *fitem_ht, fitem_mask;
-static u32 item_name(u32 i, u32 *nn) {
-  u32 s = g.items[i].s + (g.items[i].kind == 3 ? 10 : 3), e = s;
-  while (e < g.items[i].e && src[e] != '(' && src[e] > 0x20) e++;
-  *nn = e - s;
-  return s;
-}
 static void fitem_init(void) {
   u32 n = 0;
   for (u32 i = 0; i < g.nitems; i++) n += g.items[i].kind == 0 || g.items[i].kind == 3;
@@ -5819,7 +6697,14 @@ static u32 gfn_ref(const FCall *fc, u32 from) {
     u32 s = item_name(fitem_ht[h] - 1, &nn);
     if (nn == fc->nn && !memcmp(src + s, src + fc->ns, nn)) { it = fitem_ht[h] - 1; break; }
   }
-  if (it == NONE) fail("undef_fn", fc->ns, fc->ns + fc->nn, "defined fn");
+  if (it == NONE) {
+    char h[320];
+    Bw b = {h, h + 310};
+    suggest_fns_items(&b, src + fc->ns, fc->nn, 0);
+    if (b.p == h) bs(&b, "no matching fn in scope; check spelling or add import \"std/...\"");
+    *b.p = 0;
+    fail_ex("undef_fn", fc->ns, fc->ns + fc->nn, "defined fn", 0, h);
+  }
   if (g.items[it].kind == 3) fail("call_sig", fc->s, fc->e, "kernels run on the GPU via std/gpu.rig, not called");
   if (gfn_of_item[it] == NONE) { gfn_of_item[it] = ngfn; gfns[ngfn++] = (GFn){.item = it, .id = sid()}; }
   if (ngc == cgc) die("limit_exceeded", "kernel calls");
@@ -5863,7 +6748,10 @@ static void kernel_calls_check(void) {
   for (u32 i = 0; i < ngc; i++) {
     GCall *c = &gcalls[i];
     GFn *F = &gfns[c->to];
-    if (c->na != F->np || c->sig != F->sig || c->ret != F->ret) fail("call_sig", c->s, c->e, "args/result matching fn signature");
+    if (c->na != F->np || c->sig != F->sig || c->ret != F->ret) {
+      u32 fnn, fns = item_name(F->item, &fnn);
+      call_sig_fail(c->s, c->e, src + fns, fnn, F->np, F->sig, F->ret, c->na, c->sig, c->ret, CK_CALL);
+    }
   }
   u32 *off = tz(4ull * (ngfn + 2)), *adj = TA(u32, ngc + 1), *fill = tz(4ull * (ngfn + 1));
   u32 *stk = TA(u32, ngfn + 1), *it = tz(4ull * (ngfn + 1));
@@ -6819,7 +7707,7 @@ static int emit_spirv_try(u32 gi) {
       for (u32 j = 0; j < nu; j++) {
         if (vals[us[j]].fl & VF_CONST) continue;
         u32 db = dblk[us[j]];
-        if (db == NONE || rnum[db] == NONE || !dominates(idom, 0, db, b)) undom(us[j]);
+        if (db == NONE || rnum[db] == NONE || !dominates(idom, 0, db, b)) undom(us[j], b, rnum);
       }
     }
   }
@@ -7558,7 +8446,13 @@ static u32 scan_block(u32 lo, u32 hi, Item *it, u32 *lines_out) {
 static void scan_finish(Item *it, u32 n, u32 lines) {
   u32 L = g.srclen;
   u32 first = n ? it[0].s : L;
-  for (u32 i = 0; i < first; i++) if (src[i] > 0x20) fail("syntax", i, i, "fn|soa at line start");
+  for (u32 i = 0; i < first; i++)
+    if (src[i] > 0x20) {
+      const char *h = (src[i] == '#' || src[i] == ';' || (i + 1 < L && src[i] == '/' && src[i + 1] == '/'))
+        ? "Rig has no comment syntax (remove comments)"
+        : "top-level items (fn, kernel fn, soa, const, data, import) must start at column 0 with no leading spaces";
+      fail_ex("syntax", i, i, "fn|soa at line start", 0, h);
+    }
   const __m256i nlv = _mm256_set1_epi8('\n'), atv = _mm256_set1_epi8('@');
   for (u32 i = 0; i < n; i++) {
     it[i].e = i + 1 < n ? it[i + 1].s : L;
@@ -8263,8 +9157,39 @@ int rigc_main(long *sp) {
     for (u32 i = 0; i < C->ncr; i++) {
       CallRef *r = &C->crefs[i];
       FnRec *F = fn_lookup(fht, fmask, r->nh, r->np, r->nn);
-      if (UNLIKELY(!F)) fail("undef_fn", r->ns, r->ns + r->nn, "defined fn");
-      if (UNLIKELY(r->kind != CK_ADDR && (r->na != F->np || r->sig != F->sig || r->ret != F->ret))) fail("call_sig", r->s, r->e, "args/result matching fn signature");
+      if (UNLIKELY(!F)) {
+        FnRec *best_f[3] = {0, 0, 0};
+        u32 best_sc[3] = {999, 999, 999}, nb = 0;
+        for (u32 cc = 0; cc < g.nchunks; cc++)
+          for (u32 j = 0; j < g.chunks[cc].nfns; j++) {
+            FnRec *cand = &g.chunks[cc].fns[j];
+            if (cand->kernel && r->kind != CK_ADDR) continue;
+            u32 sc = fuzzy_score(r->np, r->nn, src + cand->ns, cand->nn);
+            if (sc >= 999) continue;
+            u32 pos = nb < 3 ? nb++ : 3;
+            while (pos > 0 && (sc < best_sc[pos - 1] || (sc == best_sc[pos - 1] && cand->ns < best_f[pos - 1]->ns))) {
+              if (pos < 3) { best_sc[pos] = best_sc[pos - 1]; best_f[pos] = best_f[pos - 1]; }
+              pos--;
+            }
+            if (pos < 3) { best_sc[pos] = sc; best_f[pos] = cand; }
+          }
+        char h[320];
+        Bw b = {h, h + 310};
+        if (nb) {
+          bs(&b, "did you mean: ");
+          for (u32 k = 0; k < nb && (!k || best_sc[k] <= best_sc[0] + 6); k++) {
+            if (k) bs(&b, ", ");
+            bsn(&b, src + best_f[k]->ns, best_f[k]->nn > 32 ? 32 : best_f[k]->nn);
+            fmt_sig(&b, best_f[k]->np, best_f[k]->sig, best_f[k]->ret);
+          }
+        } else {
+          bs(&b, "no matching fn in scope; check spelling or add import \"std/...\"");
+        }
+        *b.p = 0;
+        fail_ex("undef_fn", r->ns, r->ns + r->nn, "defined fn", 0, h);
+      }
+      if (UNLIKELY(r->kind != CK_ADDR && (r->na != F->np || r->sig != F->sig || r->ret != F->ret)))
+        call_sig_fail(r->s, r->e, src + F->ns, F->nn, F->np, F->sig, F->ret, r->na, r->sig, r->ret, r->kind);
       if (UNLIKELY(F->kernel == 1 || (F->kernel && r->kind != CK_ADDR))) fail("call_sig", r->s, r->e, "kernels run via gpu_dispatch (std/gpu.rig) or cpu_dispatch (std/kcpu.rig), not called");
       r->tgt = F;
       u32 rel = (g.chunks[F->chunk].base + F->off) - (C->base + r->at + 4);
@@ -8290,11 +9215,42 @@ int rigc_main(long *sp) {
     for (u32 c = 0; c < g.nchunks; c++)
       for (u32 i = 0; i < g.chunks[c].nfns; i++) {
         FnRec *F = &g.chunks[c].fns[i];
-        const char *why = (F->eff_decl & D_PURE) && (F->eff & (E_WRITE | E_SYS | E_IND)) ? "pure: fn or a callee writes memory, does a syscall or an indirect call"
-                        : (F->eff_decl & D_NOSYS) && (F->eff & E_SYS) ? "no_syscall: fn or a callee does a syscall/spawn/icall"
-                        : (F->eff_decl & D_NOALLOC) && (F->eff & E_ALLOC) ? "no_alloc: fn or a callee does alloca/icall"
-                        : (F->eff_decl & D_LEAF) && (F->eff_local & E_CALL) ? "leaf: fn makes a call" : 0;
-        if (why) fail("effect_violation", F->eff_s, F->eff_e, why);
+        u8 bad_mask = 0;
+        const char *why = 0;
+        if ((F->eff_decl & D_PURE) && (F->eff & (E_WRITE | E_SYS | E_IND))) { bad_mask = E_WRITE | E_SYS | E_IND; why = "pure: fn or a callee writes memory, does a syscall or an indirect call"; }
+        else if ((F->eff_decl & D_NOSYS) && (F->eff & E_SYS)) { bad_mask = E_SYS; why = "no_syscall: fn or a callee does a syscall/spawn/icall"; }
+        else if ((F->eff_decl & D_NOALLOC) && (F->eff & E_ALLOC)) { bad_mask = E_ALLOC; why = "no_alloc: fn or a callee does alloca/icall"; }
+        else if ((F->eff_decl & D_LEAF) && (F->eff_local & E_CALL)) { bad_mask = E_CALL; why = "leaf: fn makes a call"; }
+        if (why) {
+          char h[260];
+          Bw b = {h, h + 250};
+          FnRec *culprit = 0;
+          if (!(F->eff_local & bad_mask)) {
+            for (u32 k = 0; k < F->ncr; k++) {
+              CallRef *r = &g.chunks[c].crefs[F->cr0 + k];
+              if (r->kind == CK_ADDR) continue;
+              FnRec *T = (FnRec *)r->tgt;
+              if (T->eff & bad_mask) { culprit = T; break; }
+            }
+          }
+          if (culprit) {
+            bs(&b, "caused by call to ");
+            bsn(&b, src + culprit->ns, culprit->nn > 32 ? 32 : culprit->nn);
+            bs(&b, " (does: ");
+            int any = 0;
+            for (u32 m = 0; does_names[m]; m++) if (culprit->eff & (1u << m)) { if (any++) bs(&b, ","); bs(&b, does_names[m]); }
+            bs(&b, "); remove call or relax effects [...]");
+          } else {
+            bs(&b, "fn ");
+            bsn(&b, src + F->ns, F->nn > 32 ? 32 : F->nn);
+            bs(&b, " itself does: ");
+            int any = 0;
+            for (u32 m = 0; does_names[m]; m++) if (F->eff_local & (1u << m)) { if (any++) bs(&b, ","); bs(&b, does_names[m]); }
+            bs(&b, "; remove offending op or relax effects [...]");
+          }
+          *b.p = 0;
+          fail_ex("effect_violation", F->eff_s, F->eff_e, why, 0, h);
+        }
       }
   }
   if (g.spirv_path) {
