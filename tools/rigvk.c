@@ -1100,7 +1100,7 @@ static void cache_open(void) {
   k = fnv(k, &props.deviceID, 4);
   k = fnv(k, &props.driverVersion, 4);
   k = fnv(k, props.pipelineCacheUUID, VK_UUID_SIZE);
-  uint64_t cfg[5] = {exe_hash(), *ctl(C_TEXTURES), *ctl(C_ATOMIC_ADD), (uint64_t)export_support, *ctl(C_STORAGE16)};
+  uint64_t cfg[6] = {exe_hash(), *ctl(C_TEXTURES), *ctl(C_ATOMIC_ADD), (uint64_t)export_support, *ctl(C_STORAGE16), *ctl(C_NONUNIFORM)};
   pcache_key = fnv(k, cfg, sizeof cfg);
   snprintf(pcache_file, sizeof pcache_file, "%s/rigvk-%016llx.pc", pcache_dir, (unsigned long long)pcache_key);
   size_t len = 0, n = 0;
