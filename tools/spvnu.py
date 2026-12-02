@@ -8,7 +8,7 @@ for ln in dis:
     if m: names[m.group(1)] = m.group(2)
     m = re.match(r'\s*OpDecorate (%\w+) NonUniform$', ln)
     if m: dec.add(m.group(1))
-    m = re.match(r'\s*OpCapability (\w*NonUniform\w*)', ln)
+    m = re.match(r'\s*OpCapability (ShaderNonUniform|\w+ArrayNonUniformIndexing)$', ln)
     if m: caps.append(m.group(1))
 out, cur, k, used, half = [], None, 0, set(), 0
 loads, chains = {}, set()

@@ -2077,8 +2077,9 @@ static int nu_refuse(void) {
     i += wc;
   }
   if ((!need_s || nu_sampled) && (!need_t || nu_storage)) return 0;
-  fprintf(stderr, "{\"err\":\"rigvk_nonuniform_unsupported\",\"need\":\"%s\"}\n",
-          need_s && !nu_sampled ? "shaderSampledImageArrayNonUniformIndexing" : "shaderStorageImageArrayNonUniformIndexing");
+  int ms = need_s && !nu_sampled, mt = need_t && !nu_storage;
+  fprintf(stderr, "{\"err\":\"rigvk_nonuniform_unsupported\",\"need\":\"%s%s%s\"}\n", ms ? "shaderSampledImageArrayNonUniformIndexing" : "",
+          ms && mt ? "+" : "", mt ? "shaderStorageImageArrayNonUniformIndexing" : "");
   return 1;
 }
 static int mod_refuse(void) { return gc_refuse() || nu_refuse(); }

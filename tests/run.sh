@@ -384,6 +384,12 @@ if command -v spirv-dis >/dev/null; then
   [ "$nu" = "tk:0 plain:0 fn0:1 caps=ShaderNonUniform,SampledImageArrayNonUniformIndexing" ] && ok spirv:nonuniform:helper_param || bad spirv:nonuniform:helper_param "$nu"
   nu=$(printf '%%5 = OpFunction %%v None %%t\n%%9 = OpAccessChain %%p %%x %%y\n%%10 = OpLoad %%i %%9\nOpFunctionEnd\nOpDecorate %%9 NonUniform\nOpDecorate %%10 NonUniform\n' | python3 tools/spvnu.py)
   [ "$nu" = "fn0:0 caps= stray=2" ] && ok spirv:nonuniform:checker_sees_stray || bad spirv:nonuniform:checker_sees_stray "$nu"
+  nu=$(printf '%%5 = OpFunction %%v None %%t\n%%9 = OpAccessChain %%p %%x %%y\n%%10 = OpLoad %%i %%9\n%%11 = OpImageRead %%f %%10 %%c\nOpFunctionEnd\nOpDecorate %%10 NonUniform\n' | python3 tools/spvnu.py)
+  [ "$nu" = "fn0:0 caps= stray=1 half=1" ] && ok spirv:nonuniform:checker_sees_half || bad spirv:nonuniform:checker_sees_half "$nu"
+  nu=$(printf '%%5 = OpFunction %%v None %%t\n%%10 = OpLoad %%i %%9\nOpImageWrite %%10 %%c %%v\nOpFunctionEnd\n' | python3 tools/spvnu.py); c=$?
+  [ "$c" = 1 ] && [ "$nu" = "bad: image operand %10 not loaded from an access chain" ] && ok spirv:nonuniform:checker_needs_chain || bad spirv:nonuniform:checker_needs_chain "$c $nu"
+  nu=$(spirv-dis "$T/e2e_subgroup.spv" | python3 tools/spvnu.py | sed 's/.* caps=/caps=/')
+  [ "$nu" = "caps=" ] && ok spirv:nonuniform:subgroup_caps_not_counted || bad spirv:nonuniform:subgroup_caps_not_counted "$nu"
   cat > "$T/nu_uni.rig" <<'NUEOF'
 import "std/tex.rig"
 const NK: i32 = 2:i32
@@ -451,8 +457,9 @@ if [ -n "$VI" ] && make -s build/rigvk >/dev/null 2>&1; then
   if [ "$c" = 0 ] && [ "${nuo%%prepare=*}" = "nonuniform=0 " ]; then echo '{"test":"gpu:nonuniform","skipped":"device lacks non-uniform texture indexing"}'
   else [ "$c" = 0 ] && [ "$nuo" = "$(python3 tools/nuref.py; printf 'gpu_out_mismatch=0\ngpu_img_mismatch=0')" ] && [ ! -s "$T/nu.err" ] && ok gpu:nonuniform || bad gpu:nonuniform "exit $c $nuo $(head -c 300 "$T/nu.err")"; fi
   nuo=$(RIGVK_NO_NONUNIFORM=1 timeout 60 "$T/gpu_e2e_nonuniform" 2>"$T/nu.err"); c=$?
-  [ "$c" = 0 ] && [ "$nuo" = "nonuniform=0 prepare=-1" ] && [ "$(cat "$T/nu.err")" = "$(printf '%s\n%s' '{"err":"rigvk_nonuniform_unsupported","need":"shaderSampledImageArrayNonUniformIndexing"}' '{"err":"rigvk_invalid_step"}')" ] \
-    && ok gpu:nonuniform:refused_without_feature || bad gpu:nonuniform:refused_without_feature "exit $c $nuo $(head -c 300 "$T/nu.err")"
+  if [ "$c" = 0 ] && [ "${nuo%% *}" = "skip=no_textures" ]; then echo '{"test":"gpu:nonuniform:refused_without_feature","skipped":"no textures"}'
+  else [ "$c" = 0 ] && [ "$nuo" = "nonuniform=0 prepare=-1" ] && [ "$(cat "$T/nu.err")" = "$(printf '%s\n%s' '{"err":"rigvk_nonuniform_unsupported","need":"shaderSampledImageArrayNonUniformIndexing+shaderStorageImageArrayNonUniformIndexing"}' '{"err":"rigvk_invalid_step"}')" ] \
+    && ok gpu:nonuniform:refused_without_feature || bad gpu:nonuniform:refused_without_feature "exit $c $nuo $(head -c 300 "$T/nu.err")"; fi
   RIGVK_NO_STORAGE16=1 timeout 60 "$T/gpu_e2e_half" skip-ok; c1=$?; RIGVK_NO_STORAGE16=1 timeout 60 "$T/gpu_e2e_half"; c2=$?
   [ "$c1" = 0 ] && [ "$c2" = 19 ] && ok gpu:e2e_half:no_storage16_reported || bad gpu:e2e_half:no_storage16_reported "$c1 $c2"
   hc=$(timeout 60 "$T/gpu_e2e_half" count); c=$?; hn=$(echo "$hc" | sed -n 's/^{"half_self_readback_unrounded":\([0-9]*\),"of":4096}$/\1/p')
