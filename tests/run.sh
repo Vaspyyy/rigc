@@ -378,10 +378,12 @@ if command -v spirv-dis >/dev/null; then
   other=0; for k in kernels e2e $GPU_E2E $GPU_VAL; do [ "$k" = e2e_noinline ] || other=$((other + $(spirv-dis "$T/$k.spv" | grep -c 'DontInline'))); done
   [ "$ni" = 1 ] && [ "$other" = 0 ] && ok spirv:noinline:dontinline_exactly_marked || bad spirv:noinline:dontinline_exactly_marked "marked $ni others $other"
   nu=$(spirv-dis "$T/e2e_nonuniform.spv" | python3 tools/spvnu.py)
-  [ "$nu" = "nu_pick:6 nu_walk:0 u_pc:0 u_phi:2 fn0:0 fn1:0 fn2:2 caps=ShaderNonUniform,SampledImageArrayNonUniformIndexing,StorageImageArrayNonUniformIndexing" ] \
+  [ "$nu" = "nu_pick:3 nu_walk:0 u_pc:0 u_phi:1 fn0:0 fn1:0 fn2:1 caps=ShaderNonUniform,SampledImageArrayNonUniformIndexing,StorageImageArrayNonUniformIndexing" ] \
     && ok spirv:nonuniform:sites || bad spirv:nonuniform:sites "$nu"
   nu=$(spirv-dis "$T/tex_ops.spv" | python3 tools/spvnu.py)
-  [ "$nu" = "tk:0 plain:0 fn0:2 caps=ShaderNonUniform,SampledImageArrayNonUniformIndexing" ] && ok spirv:nonuniform:helper_param || bad spirv:nonuniform:helper_param "$nu"
+  [ "$nu" = "tk:0 plain:0 fn0:1 caps=ShaderNonUniform,SampledImageArrayNonUniformIndexing" ] && ok spirv:nonuniform:helper_param || bad spirv:nonuniform:helper_param "$nu"
+  nu=$(printf '%%5 = OpFunction %%v None %%t\n%%9 = OpAccessChain %%p %%x %%y\n%%10 = OpLoad %%i %%9\nOpFunctionEnd\nOpDecorate %%9 NonUniform\nOpDecorate %%10 NonUniform\n' | python3 tools/spvnu.py)
+  [ "$nu" = "fn0:0 caps= stray=2" ] && ok spirv:nonuniform:checker_sees_stray || bad spirv:nonuniform:checker_sees_stray "$nu"
   cat > "$T/nu_uni.rig" <<'NUEOF'
 import "std/tex.rig"
 const NK: i32 = 2:i32
