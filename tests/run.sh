@@ -451,7 +451,8 @@ if [ -n "$VI" ] && make -s build/rigvk >/dev/null 2>&1; then
   done
   [ "$(cat "$T/e2e_spec.run.err")" = '{"rigvk_unprepared_spec":"sk","spec":{"0":7}}' ] && ok gpu:e2e_spec:one_unprepared_line || bad gpu:e2e_spec:one_unprepared_line "$(head -c 300 "$T/e2e_spec.run.err")"
   nuo=$(timeout 60 "$T/gpu_e2e_nonuniform" 2>"$T/nu.err"); c=$?
-  [ "$c" = 0 ] && [ "$nuo" = "$(python3 tools/nuref.py; printf 'gpu_out_mismatch=0\ngpu_img_mismatch=0')" ] && [ ! -s "$T/nu.err" ] && ok gpu:nonuniform || bad gpu:nonuniform "exit $c $nuo $(head -c 300 "$T/nu.err")"
+  if [ "$c" = 0 ] && [ "${nuo%%prepare=*}" = "nonuniform=0 " ]; then echo '{"test":"gpu:nonuniform","skipped":"device lacks non-uniform texture indexing"}'
+  else [ "$c" = 0 ] && [ "$nuo" = "$(python3 tools/nuref.py; printf 'gpu_out_mismatch=0\ngpu_img_mismatch=0')" ] && [ ! -s "$T/nu.err" ] && ok gpu:nonuniform || bad gpu:nonuniform "exit $c $nuo $(head -c 300 "$T/nu.err")"; fi
   nuo=$(RIGVK_NO_NONUNIFORM=1 timeout 60 "$T/gpu_e2e_nonuniform" 2>"$T/nu.err"); c=$?
   [ "$c" = 0 ] && [ "$nuo" = "nonuniform=0 prepare=-1" ] && [ "$(cat "$T/nu.err")" = "$(printf '%s\n%s' '{"err":"rigvk_nonuniform_unsupported","need":"shaderSampledImageArrayNonUniformIndexing"}' '{"err":"rigvk_invalid_step"}')" ] \
     && ok gpu:nonuniform:refused_without_feature || bad gpu:nonuniform:refused_without_feature "exit $c $nuo $(head -c 300 "$T/nu.err")"
