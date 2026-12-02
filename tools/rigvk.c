@@ -28,7 +28,7 @@ enum {
   C_DEV_BASE = 64, C_HEAP_OFF = 72, C_READY = 80, C_MODE = 88, C_FORCE_COPY = 96, C_PC = 128, C_NAME = 256, PC_BYTES = 128
 };
 enum { CMD_DISPATCH = 1, CMD_QUIT = 2, CMD_SUBMIT, CMD_PREPARE, CMD_TEX_CREATE, CMD_TEX_DESTROY, CMD_TEX_EXPORT, CMD_TEX_INFO };
-enum { C_SUBGROUP = 848, C_STORAGE16 = 856, C_SPEC = 864, STEP_INDIRECT = 11, STEP_INDIRECT_REUSE = 12, MAX_PUBLISHED = 16 };
+enum { C_SUBGROUP = 848, C_STORAGE16 = 856, C_SPEC = 864, C_NONUNIFORM = 936, STEP_INDIRECT = 11, STEP_INDIRECT_REUSE = 12, MAX_PUBLISHED = 16 };
 enum { CMD_CHAIN = 13, CMD_CHAIN_POLL = 14, CMD_CHAIN_WAIT = 15, CMD_CHAIN_STEPS = 16, NCHAIN = 4 };
 enum { C_GC_COUNT = 816, C_GC_ON = 824, C_GC_REC = 2048, GC_MAX = 256, GC_REC = 32, GC_COPY = 16, GC_PRINT = 8, PC_RING = 128 };
 enum { CMD_TIMELINE = 9, C_SIGNAL = 792, C_TL_FD = 800, C_TL_MODE = 808, TL_SYNC_FILE = 1, TL_CPU = 2 };
@@ -76,7 +76,7 @@ static VkBuffer gcbuf;
 static VkDeviceMemory gcmem;
 static uint8_t *gcmap;
 static uint64_t gc_addr;
-static int gc_ok;
+static int gc_ok, nu_sampled, nu_storage;
 static int trace_time;
 static uint64_t now_us(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000 + (uint64_t)t.tv_nsec / 1000; }
 static void trace(const char *what, const char *name, uint64_t t0) { if (trace_time) fprintf(stderr, "{\"rigvk_time\":\"%s\",\"name\":\"%s\",\"us\":%llu}\n", what, name, (unsigned long long)(now_us() - t0)); }
@@ -776,7 +776,8 @@ static void init_vulkan(void) {
   f2.features.shaderFloat64 = VK_TRUE;
   VkPhysicalDeviceShaderAtomicFloatFeaturesEXT atomic = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_FLOAT_FEATURES_EXT};
   int atomic_ext = has_ext(VK_EXT_SHADER_ATOMIC_FLOAT_EXTENSION_NAME);
-  VkPhysicalDeviceVulkan11Features q11 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, .pNext = atomic_ext ? &atomic : NULL};
+  VkPhysicalDeviceVulkan12Features q12 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, .pNext = atomic_ext ? &atomic : NULL};
+  VkPhysicalDeviceVulkan11Features q11 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, .pNext = &q12};
   VkPhysicalDeviceFeatures2 supported = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &q11};
   vkGetPhysicalDeviceFeatures2(pd, &supported);
   const char *no16 = getenv("RIGVK_NO_STORAGE16");
@@ -790,6 +791,13 @@ static void init_vulkan(void) {
     lim->maxPerStageDescriptorStorageImages >= TEX_COUNT && lim->maxDescriptorSetStorageImages >= TEX_COUNT && lim->maxPerStageResources >= 2*TEX_COUNT;
   f2.features.shaderStorageImageReadWithoutFormat = f2.features.shaderStorageImageWriteWithoutFormat = texture_support;
   f2.features.shaderSampledImageArrayDynamicIndexing = f2.features.shaderStorageImageArrayDynamicIndexing = texture_support;
+  const char *nonu = getenv("RIGVK_NO_NONUNIFORM");
+  int nonu_off = nonu && *nonu && strcmp(nonu, "0");
+  nu_sampled = texture_support && !nonu_off && q12.shaderSampledImageArrayNonUniformIndexing;
+  nu_storage = texture_support && !nonu_off && q12.shaderStorageImageArrayNonUniformIndexing;
+  f12.shaderSampledImageArrayNonUniformIndexing = (VkBool32)nu_sampled;
+  f12.shaderStorageImageArrayNonUniformIndexing = (VkBool32)nu_storage;
+  *ctl(C_NONUNIFORM) = (uint64_t)(nu_sampled | nu_storage << 1);
   const char *exts[24];
   uint32_t next = 0;
   if (host_import) exts[next++] = VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME;
@@ -2056,6 +2064,24 @@ static int gc_refuse(void) {
   fprintf(stderr, "{\"err\":\"rigvk_contracts_unsupported\",\"need\":\"maxPushConstantsSize >= 136\"}\n");
   return 1;
 }
+static int nu_refuse(void) {
+  uint64_t off = *ctl(C_SPV_OFF), nbytes = *ctl(off), nwords = nbytes / 4;
+  if (off != 4096 || nbytes > 1048576-8) return 0;
+  const uint32_t *w = (const uint32_t *)(shm + off + 8);
+  int need_s = 0, need_t = 0;
+  for (uint64_t i = 5; i < nwords;) {
+    uint32_t wc = w[i] >> 16, op = w[i] & 0xffff;
+    if (!wc || i + wc > nwords) break;
+    if (op == 17 && wc == 2) { need_s |= w[i + 1] == 5307; need_t |= w[i + 1] == 5309; }
+    else if (op != 17 && op != 10 && op != 11 && op != 14) break;
+    i += wc;
+  }
+  if ((!need_s || nu_sampled) && (!need_t || nu_storage)) return 0;
+  fprintf(stderr, "{\"err\":\"rigvk_nonuniform_unsupported\",\"need\":\"%s\"}\n",
+          need_s && !nu_sampled ? "shaderSampledImageArrayNonUniformIndexing" : "shaderStorageImageArrayNonUniformIndexing");
+  return 1;
+}
+static int mod_refuse(void) { return gc_refuse() || nu_refuse(); }
 
 static int gc_report(void) {
   if (!gc_ok) return 0;
@@ -2098,7 +2124,7 @@ static int record_compute_step(Step *s, uint64_t *hash, VkPipeline *bound) {
     if (!memchr(s->name, 0, sizeof s->name) || (s->kind == 1 && (s->a > max[0] || s->b > max[1] || s->c > max[2]))) return invalid();
     Region args = {0};
     if (s->kind != 1) { args = region(s->a, 12); if (!args.buffer || (args.offset & 3)) return invalid(); }
-    if (!*hash) { *hash = module_hash(); if (gc_refuse()) return invalid(); }
+    if (!*hash) { *hash = module_hash(); if (mod_refuse()) return invalid(); }
     VkPipeline p = get_pipeline(s->name, *hash, s->smask, s->sval, 0);
     if (p != *bound) { vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p); *bound = p; }
     vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, PC_BYTES, s->pc);
@@ -3055,7 +3081,7 @@ int main(int argc, char **argv) {
       memcpy(step.sval, shm+C_SPEC+8, sizeof step.sval);
       *ctl(C_STATUS) = submit(&step, 1);
     } else if (c == CMD_PREPARE) {
-      if (gc_refuse()) *ctl(C_STATUS) = invalid();
+      if (mod_refuse()) *ctl(C_STATUS) = invalid();
       else if (shm[C_NAME]) { get_pipeline((char *)shm+C_NAME, module_hash(), *ctl(C_SPEC), (const uint32_t *)(shm+C_SPEC+8), 1); *ctl(C_STATUS) = 0; }
       else *ctl(C_STATUS) = prepare_all();
     } else if (c == CMD_TEX_CREATE || c == CMD_TEX_DESTROY || c == CMD_TEX_EXPORT) *ctl(C_STATUS) = texture_request(c == CMD_TEX_EXPORT ? 2 : c == CMD_TEX_CREATE);
