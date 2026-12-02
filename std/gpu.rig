@@ -49,6 +49,7 @@ const GPU_SUBGROUP: i64 = 848:i64
 const GPU_STORAGE16: i64 = 856:i64
 const GPU_SPEC: i64 = 864:i64
 const GPU_SPEC_BYTES: i64 = 72:i64
+const GPU_NONUNIFORM: i64 = 936:i64
 const GPU_PCACHE: i64 = 776:i64
 const GPU_PCACHE_BYTES: i64 = 784:i64
 const GPU_PCACHE_OFF: i64 = 0:i64
@@ -707,6 +708,13 @@ entry:
 fn gpu_storage16(%g: ptr) -> i64 {
 entry:
   %p: ptr = ptradd.ptr %g, $GPU_STORAGE16
+  %v: i64 = load.i64 %p
+  ret %v
+}
+
+fn gpu_tex_nonuniform(%g: ptr) -> i64 {
+entry:
+  %p: ptr = ptradd.ptr %g, $GPU_NONUNIFORM
   %v: i64 = load.i64 %p
   ret %v
 }

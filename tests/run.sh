@@ -331,7 +331,7 @@ if [ -d /usr/include/vk_video ]; then
     && ok vkstd:regen || bad vkstd:regen "std/vkvideo.rig differs from the headers in /usr/include/vk_video"
 else echo '{"test":"vkstd:regen","skipped":"no /usr/include/vk_video"}'; fi
 GPU_E2E="e2e_texture_heap e2e_calls e2e_vram stencil e2e_fpops e2e_math e2e_cfg e2e_i32 e2e_trans e2e_vec4 e2e_vec4ops e2e_i32x4 e2e_uns e2e_atomics e2e_atomicf e2e_shared e2e_tex e2e_kcpu e2e_async e2e_export e2e_cfg2 e2e_noinline e2e_nestloop e2e_subgroup e2e_bricks e2e_half e2e_spec e2e_gpool e2e_wave2"
-GPU_VAL="dup_types tex_ops e2e_pcache e2e_signal e2e_listcost e2e_contract video e2e_chain"
+GPU_VAL="dup_types tex_ops e2e_pcache e2e_signal e2e_listcost e2e_contract video e2e_chain e2e_nonuniform"
 export RIGVK_PIPELINE_CACHE="$T/pcache_suite"
 export RIGVK_VRAM_WAIT_MS="${RIGVK_VRAM_WAIT_MS:-20000}"
 gpu_q=${RIGVK_GPU_SLOTS-machine}; unset RIGVK_GPU_SLOTS
@@ -380,7 +380,42 @@ if command -v spirv-dis >/dev/null; then
   ni=$(spirv-dis "$T/e2e_noinline.spv" | grep -c 'OpFunction .*DontInline')
   other=0; for k in kernels e2e $GPU_E2E $GPU_VAL; do [ "$k" = e2e_noinline ] || other=$((other + $(spirv-dis "$T/$k.spv" | grep -c 'DontInline'))); done
   [ "$ni" = 1 ] && [ "$other" = 0 ] && ok spirv:noinline:dontinline_exactly_marked || bad spirv:noinline:dontinline_exactly_marked "marked $ni others $other"
+  nu=$(spirv-dis "$T/e2e_nonuniform.spv" | python3 tools/spvnu.py)
+  [ "$nu" = "nu_pick:6 nu_walk:0 u_pc:0 u_phi:2 fn0:0 fn1:0 fn2:2 caps=ShaderNonUniform,SampledImageArrayNonUniformIndexing,StorageImageArrayNonUniformIndexing" ] \
+    && ok spirv:nonuniform:sites || bad spirv:nonuniform:sites "$nu"
+  nu=$(spirv-dis "$T/tex_ops.spv" | python3 tools/spvnu.py)
+  [ "$nu" = "tk:0 plain:0 fn0:2 caps=ShaderNonUniform,SampledImageArrayNonUniformIndexing" ] && ok spirv:nonuniform:helper_param || bad spirv:nonuniform:helper_param "$nu"
+  cat > "$T/nu_uni.rig" <<'NUEOF'
+import "std/tex.rig"
+const NK: i32 = 2:i32
+kernel fn ku(%out: ptr, %slot: i64, %pk: i64) -> void {
+entry:
+  %pick: bool = ne.i64 %pk, 0:i64
+  %uvw: f32x4 = splat.f32x4 0.5:f32
+  %s1: i64 = add.i64 %slot, 1:i64
+  %s32: i32 = trunc.i32 %s1
+  %sp: i32 = spec.i32 0:i64, 1:i32
+  %sel: i32 = select.i32 %pick, %s32, %sp
+  %a: f32x4 = tex3d.f32x4 %sel, %uvw, 0.0:f32
+  %b: f32x4 = tex3d.f32x4 $NK, %uvw, 0.0:f32
+  %c: f32x4 = tex2d.f32x4 3:i32, %uvw, 0.0:f32
+  %d: f32x4 = imgload3d.f32x4 %s32, 0:i32, 0:i32, 0:i32
+  %e: f32x4 = add.f32x4 %a, %b
+  %f: f32x4 = add.f32x4 %c, %d
+  %g: f32x4 = add.f32x4 %e, %f
+  imgstore2d.f32x4 %sp, 0:i32, 0:i32, %g
+  storeu.f32x4 %out, %g
+  ret
+}
+NUEOF
+  nu="compile failed"; $R "$T/nu_uni.rig" --spirv "$T/nu_uni.spv" && spirv-val --target-env vulkan1.2 "$T/nu_uni.spv" && nu=$(spirv-dis "$T/nu_uni.spv" | python3 tools/spvnu.py) \
+    && [ "$nu" = "ku:0 caps=" ] && ok spirv:nonuniform:uniform_slots_plain || bad spirv:nonuniform:uniform_slots_plain "$nu"
 fi
+want=$(python3 tools/nuref.py)
+for f in "" "--regs 0" "--threads 3 --chunk 1"; do
+  $R tests/gpu/e2e_nonuniform.rig -o "$T/nu_cpu" $f && got=$("$T/nu_cpu" cpu); c=$?
+  [ "$c" = 0 ] && [ "$got" = "$want" ] && ok "nonuniform:cpu_oracle:${f:-default}" || bad "nonuniform:cpu_oracle:${f:-default}" "exit $c $got"
+done
 if command -v spirv-val >/dev/null; then
   for k in kernels e2e $GPU_E2E $GPU_VAL; do
     spirv-val --target-env vulkan1.2 "$T/$k.spv" 2>"$T/$k.val" && ok "spirv_val:$k" || bad "spirv_val:$k" "$(head -3 "$T/$k.val")"
@@ -413,6 +448,11 @@ if [ -n "$VI" ] && make -s build/rigvk >/dev/null 2>&1; then
     RIGVK_GPU_SLOT_VRAM_MB=${sw:-${RIGVK_GPU_SLOT_VRAM_MB-}} timeout 60 "$T/gpu_$k" >"$T/$k.out" 2>"$T/$k.run.err" && [ ! -s "$T/$k.out" ] && ok "gpu:$k" || bad "gpu:$k" "failed $(head -c 300 "$T/$k.run.err")"
   done
   [ "$(cat "$T/e2e_spec.run.err")" = '{"rigvk_unprepared_spec":"sk","spec":{"0":7}}' ] && ok gpu:e2e_spec:one_unprepared_line || bad gpu:e2e_spec:one_unprepared_line "$(head -c 300 "$T/e2e_spec.run.err")"
+  nuo=$(timeout 60 "$T/gpu_e2e_nonuniform" 2>"$T/nu.err"); c=$?
+  [ "$c" = 0 ] && [ "$nuo" = "$(python3 tools/nuref.py; printf 'gpu_out_mismatch=0\ngpu_img_mismatch=0')" ] && [ ! -s "$T/nu.err" ] && ok gpu:nonuniform || bad gpu:nonuniform "exit $c $nuo $(head -c 300 "$T/nu.err")"
+  nuo=$(RIGVK_NO_NONUNIFORM=1 timeout 60 "$T/gpu_e2e_nonuniform" 2>"$T/nu.err"); c=$?
+  [ "$c" = 0 ] && [ "$nuo" = "nonuniform=0 prepare=-1" ] && [ "$(cat "$T/nu.err")" = "$(printf '%s\n%s' '{"err":"rigvk_nonuniform_unsupported","need":"shaderSampledImageArrayNonUniformIndexing"}' '{"err":"rigvk_invalid_step"}')" ] \
+    && ok gpu:nonuniform:refused_without_feature || bad gpu:nonuniform:refused_without_feature "exit $c $nuo $(head -c 300 "$T/nu.err")"
   RIGVK_NO_STORAGE16=1 timeout 60 "$T/gpu_e2e_half" skip-ok; c1=$?; RIGVK_NO_STORAGE16=1 timeout 60 "$T/gpu_e2e_half"; c2=$?
   [ "$c1" = 0 ] && [ "$c2" = 19 ] && ok gpu:e2e_half:no_storage16_reported || bad gpu:e2e_half:no_storage16_reported "$c1 $c2"
   hc=$(timeout 60 "$T/gpu_e2e_half" count); c=$?; hn=$(echo "$hc" | sed -n 's/^{"half_self_readback_unrounded":\([0-9]*\),"of":4096}$/\1/p')

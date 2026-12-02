@@ -7956,6 +7956,19 @@ static int emit_spirv_try(u32 gi) {
   }
   u32 *vid = TA(u32, nvals + 1), *lbl = TA(u32, nb + nunr + 1);
   for (u32 v = 0; v < nvals; v++) vid[v] = (vals[v].fl & VF_CONST) ? NONE : sid();
+  u8 *nuni = TA(u8, nvals + 1);
+  for (u32 v = 0; v < nvals; v++) nuni[v] = !(vals[v].fl & VF_CONST);
+  if (!helper) for (u32 i = 0; i < np_; i++) nuni[w->pids[i]] = 0;
+  for (u32 k = 0; k < nr; k++)
+    for (u32 i = blks[rpo[k]].first; i < blks[rpo[k]].last; i++) {
+      Ins *x = &ins[i];
+      if (x->dst == NONE) continue;
+      if (x->op == O_SPEC) { nuni[x->dst] = 0; continue; }
+      if (x->op != O_BIN && x->op != O_CMP && x->op != O_CAST && x->op != O_FMA && x->op != O_SEL && x->op != O_PTRADD) continue;
+      u32 nu = uses_of(x, us), any = 0;
+      for (u32 j = 0; j < nu; j++) any |= nuni[us[j]];
+      nuni[x->dst] = (u8)any;
+    }
   for (u32 b = 0; b < nb + nunr; b++) lbl[b] = sid();
   u32 pcvar = 0, fnid = helper ? gfns[gi].id : sid(), ftype = st_fn;
   if (helper) {
@@ -8226,6 +8239,12 @@ static int emit_spirv_try(u32 gi) {
         tex_types();
         u32 sub = x->sub, d3 = sub == TX_S3 || sub == TX_L3 || sub == TX_W3, samp = sub <= TX_S2, b = (d3 ? 0 : 2) + !samp;
         u32 pe = sid(), im = sid(), co = sid(), *xa = &xargs[x->xa];
+        if (nuni[xa[0]]) {
+          spv_need(2048, 5301, 0);
+          spv_need(samp ? 4096 : 8192, samp ? 5307 : 5309, 0);
+          sop(SB_DEC, 71, 3); spw(SB_DEC, pe); spw(SB_DEC, 5300);
+          sop(SB_DEC, 71, 3); spw(SB_DEC, im); spw(SB_DEC, 5300);
+        }
         sop(F0, 65, 5); spw(F0, tx_eptr[b]); spw(F0, pe); spw(F0, tx_var[b]); spw(F0, VOP(xa[0]));
         sop(F0, 61, 4); spw(F0, tx_ty[b]); spw(F0, im); spw(F0, pe);
         if (samp) {
