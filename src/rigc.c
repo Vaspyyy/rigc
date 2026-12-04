@@ -25,7 +25,7 @@ register u32 *tp __asm__("r13");
 #define MAXP 16
 #define MAXT 64
 #define ERR_BUF 2048u
-#define RIGC_VERSION 7u
+#define RIGC_VERSION 8u
 
 enum { SYS_read = 0, SYS_write = 1, SYS_open = 2, SYS_close = 3, SYS_fstat = 5, SYS_mmap = 9, SYS_munmap = 11, SYS_writev = 20, SYS_madvise = 28,
        SYS_clone = 56, SYS_exit = 60, SYS_unlink = 87, SYS_fchmod = 91, SYS_futex = 202, SYS_sched_getaffinity = 204, SYS_clock_gettime = 228,
@@ -4679,20 +4679,17 @@ static void sg_traps(void) {
   for (u32 k = 0; k < w->nsg; k++) {
     const Ins *x = &w->ins[w->sgi[k]];
     bind(w->sgl[k]);
-    char *msg = ra(&w->meta, 256, 1);
-    Bw b = {msg, msg + 255};
-    bs(&b, "{\"err\":\"stack_smash\",\"fn\":\"");
-    for (u32 i = 0; i < w->fname_n && i < 64; i++) *b.p++ = (char)src[w->fname_s + i];
-    bs(&b, "\",\"alloca\":\"");
-    u32 ne = (u32)x->disp;
-    while (src[ne] > 0x20) ne++;
-    ne--;
-    if (ne > (u32)x->disp + 64) ne = (u32)x->disp + 64;
-    for (u32 i = (u32)x->disp; i < ne; i++) {
-      if (src[i] == '\\' || src[i] == '"') *b.p++ = '\\';
-      *b.p++ = (char)src[i];
-    }
-    bs(&b, "\",\"base_ptr\":\"0x");
+    u32 name = (u32)x->disp, end = name;
+    while (src[end] > 0x20) end++;
+    u32 name_len = end - name - 1; /* exclude the definition's final colon */
+    u64 cap = 64 + 6ull * (w->fname_n + (u64)name_len);
+    char *msg = ra(&w->meta, cap, 1);
+    Bw b = {msg, msg + cap};
+    bs(&b, "{\"err\":\"stack_smash\",\"fn\":");
+    bj(&b, src + w->fname_s, w->fname_n);
+    bs(&b, ",\"alloca\":");
+    bj(&b, src + name, name_len);
+    bs(&b, ",\"base_ptr\":\"0x");
     u32 n = (u32)(b.p - msg);
     e8(0x48); e8(0x8D); e8(0x3D);
     *PUSH(w->fsr, w->nfsr, w->cfsr) = (StrRef){coff(), n, (const u8 *)msg, 1};
@@ -9161,7 +9158,7 @@ static u32 emit_sg_runtime(u8 *buf, u32 *out_sg_trap, u32 *out_start, int main_a
   B(0x72, 0x00); PATCH8(OFF() - 1, s_lp);
   PATCH8(s_j, OFF());
   B(0x4C, 0x01, 0xFB, 0x48, 0x83, 0xE4, 0xF0, 0x48, 0x81, 0xEC, 0x00, 0x02, 0x00, 0x00);
-  B(0x48, 0x89, 0xE7, 0x4C, 0x89, 0xE6, 0x4C, 0x89, 0xE9, 0xF3, 0xA4);
+  B(0x48, 0x89, 0xE7); /* format only the numeric suffix into the stack buffer */
   B(0x4C, 0x89, 0xF0); CALL_AT(fmt_hex);
   COPY_LIT(0);
   B(0x4C, 0x89, 0xF8); CALL_AT(fmt_dec);
@@ -9171,7 +9168,10 @@ static u32 emit_sg_runtime(u8 *buf, u32 *out_sg_trap, u32 *out_start, int main_a
   B(0x89, 0xE8); CALL_AT(fmt_hex);
   COPY_LIT(5);
   B(0x48, 0x89, 0xFA, 0x48, 0x29, 0xE2, 0x48, 0x89, 0xE6);
-  B(0xBF, 0x02, 0x00, 0x00, 0x00, 0xB8, 0x01, 0x00, 0x00, 0x00, 0x0F, 0x05);
+  /* writev(2, {{r12,r13}, {rsi,rdx}}, 2): the static JSON prefix may
+     contain arbitrarily long names. Push the two iovecs in reverse order. */
+  B(0x52, 0x56, 0x41, 0x55, 0x41, 0x54, 0x48, 0x89, 0xE6);
+  B(0xBA, 2, 0, 0, 0, 0xBF, 2, 0, 0, 0, 0xB8, 20, 0, 0, 0, 0x0F, 0x05);
   B(0xBF, 0x86, 0x00, 0x00, 0x00, 0xB8, 0xE7, 0x00, 0x00, 0x00, 0x0F, 0x05);
 
   u32 sig_rest = OFF();

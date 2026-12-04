@@ -1084,6 +1084,42 @@ W3SG
   [ "$c" = 134 ] && python3 -c 'import json,sys; d=json.loads(sys.argv[1]); assert d["err"]=="stack_smash" and d["fn"]=="smash4" and d["alloca"]=="%buf" and d["buf_size"]==16 and d["smash_offset"]==int(sys.argv[2]) and int(d["wrote_u32"],16)==int(sys.argv[3],16) and int(d["base_ptr"],16)>0' "$o" "$w3off" "$w3hex" 2>/dev/null \
     && ok "wave3_ops:sg_4byte_off$w3off" || bad "wave3_ops:sg_4byte_off$w3off" "exit $c $o"
 done
+# A prefix longer than the runtime formatting buffer exercises both iovecs.
+python3 - "$T" <<'W3NAMES' && ok wave3_ops:sg_full_names || bad wave3_ops:sg_full_names failed
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+root = Path(sys.argv[1])
+fn = "smash_" + "f" * 700
+name = "%buf_" + "b" * 320
+source = root / "w3_long.rig"
+source.write_text(f"""fn {fn}() -> i64 {{
+entry:
+  {name}: ptr = alloca 16:i64
+  store.ptr {name}, {name}
+  %written: i64 = syscall 1:i64, 1:i64, {name}, 8:i64
+  %end: ptr = ptradd.ptr {name}, 20:i64
+  store.i32 %end, 305419896:i32
+  ret 0:i64
+}}
+fn main() -> i64 {{
+entry:
+  %r: i64 = call {fn}()
+  ret %r
+}}
+""")
+exe = root / "w3_long"
+subprocess.run(["build/rigc", source, "-o", exe, "--stack-guard"], check=True)
+result = subprocess.run([exe], capture_output=True)
+assert result.returncode == 134
+report = json.loads(result.stderr)
+assert report["fn"] == fn and report["alloca"] == name
+assert len(result.stdout) == 8
+assert int(report["base_ptr"], 16) == int.from_bytes(result.stdout, "little")
+assert report["smash_offset"] == 20 and int(report["wrote_u32"], 16) == 0x12345678
+W3NAMES
 cat > "$T/w3_segv.rig" <<'W3SEGV'
 fn main() -> i64 {
 entry:
