@@ -1,0 +1,5 @@
+fn main(%acc: i64) -> i64 {
+entry:
+  %acc2: i64 = add.i64 %acc, 1:i64
+  ret %ac2
+}

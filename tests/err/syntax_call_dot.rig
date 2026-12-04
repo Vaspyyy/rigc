@@ -1,0 +1,8 @@
+import "std/str.rig"
+
+fn main(%p: ptr) -> i64 {
+entry:
+  %b: bool = call str.eq(%p, 1:i64, %p, 1:i64)
+  %r: i64 = zext.i64 %b
+  ret %r
+}

@@ -1,0 +1,441 @@
+fn t_minmax64(%a: i64, %b: i64) -> i64 {
+entry:
+  %mn: i64 = min.i64 %a, %b
+  %mx: i64 = max.i64 %a, %b
+  %umn: i64 = umin.i64 %a, %b
+  %umx: i64 = umax.i64 %a, %b
+  %s1: i64 = add.i64 %mn, %mx
+  %s2: i64 = xor.i64 %umn, %umx
+  %r: i64 = xor.i64 %s1, %s2
+  ret %r
+}
+
+fn t_minmax64_imm(%x: i64) -> i64 {
+entry:
+  %a: i64 = min.i64 %x, 10:i64
+  %b: i64 = max.i64 -5:i64, %a
+  %c: i64 = umin.i64 %x, 100:i64
+  %d: i64 = umax.i64 5000000000:i64, %c
+  %e: i64 = min.i64 %x, %x
+  %f: i64 = max.i64 -100:i64, 200:i64
+  %s1: i64 = add.i64 %b, %c
+  %s2: i64 = sub.i64 %d, 5000000000:i64
+  %s3: i64 = add.i64 %s1, %s2
+  %s4: i64 = add.i64 %s3, %e
+  %r: i64 = add.i64 %s4, %f
+  ret %r
+}
+
+fn t_minmax32(%a: i32, %b: i32) -> i32 {
+entry:
+  %mn: i32 = min.i32 %a, %b
+  %mx: i32 = max.i32 %a, %b
+  %umn: i32 = umin.i32 %a, %b
+  %umx: i32 = umax.i32 %a, %b
+  %sm: i32 = max.i32 %a, %a
+  %s1: i32 = xor.i32 %mn, %mx
+  %s2: i32 = xor.i32 %umn, %umx
+  %s3: i32 = xor.i32 %s1, %s2
+  %r: i32 = add.i32 %s3, %sm
+  ret %r
+}
+
+fn t_abs_coalesced(%a: i64) -> i64 {
+entry:
+  %r: i64 = abs.i64 %a
+  ret %r
+}
+
+fn t_abs32_coalesced(%a: i32) -> i32 {
+entry:
+  %r: i32 = abs.i32 %a
+  ret %r
+}
+
+fn t_abs_inplace(%a: i64, %b: i32) -> i64 {
+entry:
+  %aa: i64 = abs.i64 %a
+  %ab: i32 = abs.i32 %b
+  %ab64: i64 = sext.i64 %ab
+  %r: i64 = add.i64 %aa, %ab64
+  ret %r
+}
+
+fn t_abs_keep(%a: i64, %b: i32) -> i64 {
+entry:
+  %aa: i64 = abs.i64 %a
+  %ab: i32 = abs.i32 %b
+  %ab64: i64 = sext.i64 %ab
+  %b64: i64 = sext.i64 %b
+  %s1: i64 = add.i64 %aa, %a
+  %s2: i64 = add.i64 %ab64, %b64
+  %r: i64 = add.i64 %s1, %s2
+  ret %r
+}
+
+fn t_clamp_i64(%x: i64, %lo: i64, %hi: i64) -> i64 {
+entry:
+  %r: i64 = clamp.i64 %x, %lo, %hi
+  ret %r
+}
+
+fn t_clamp_i32(%x: i32, %lo: i32, %hi: i32) -> i32 {
+entry:
+  %r: i32 = clamp.i32 %x, %lo, %hi
+  ret %r
+}
+
+fn t_uclamp_i64(%x: i64, %lo: i64, %hi: i64) -> i64 {
+entry:
+  %r: i64 = uclamp.i64 %x, %lo, %hi
+  ret %r
+}
+
+fn t_uclamp_i32(%x: i32, %lo: i32, %hi: i32) -> i32 {
+entry:
+  %r: i32 = uclamp.i32 %x, %lo, %hi
+  ret %r
+}
+
+fn t_clamp_f32(%x: f32, %lo: f32, %hi: f32) -> f32 {
+entry:
+  %r: f32 = clamp.f32 %x, %lo, %hi
+  ret %r
+}
+
+fn t_clamp_f64(%x: f64, %lo: f64, %hi: f64) -> f64 {
+entry:
+  %r: f64 = clamp.f64 %x, %lo, %hi
+  ret %r
+}
+
+fn t_elem_ptr_load(%a64: ptr, %a32: ptr, %i: i64) -> i64 {
+entry:
+  %p64: ptr = elem_ptr.i64 %a64, %i
+  %v64: i64 = load.i64 %p64
+  %p32: ptr = elem_ptr.i32 %a32, %i
+  %v32: i32 = load.i32 %p32
+  %v32_64: i64 = sext.i64 %v32
+  %r: i64 = add.i64 %v64, %v32_64
+  ret %r
+}
+
+fn t_elem_ptr_strides(%base: ptr, %idx: i64) -> i64 {
+entry:
+  %b0: i64 = ptrtoint.i64 %base
+  %p_i32: ptr = elem_ptr.i32 %base, %idx
+  %p_f32: ptr = elem_ptr.f32 %base, %idx
+  %p_i64: ptr = elem_ptr.i64 %base, %idx
+  %p_f64: ptr = elem_ptr.f64 %base, %idx
+  %p_ptr: ptr = elem_ptr.ptr %base, %idx
+  %p_v4: ptr = elem_ptr.f32x4 %base, %idx
+  %p_i4: ptr = elem_ptr.i32x4 %base, %idx
+  %p_v8: ptr = elem_ptr.f32x8 %base, %idx
+  %p_i8: ptr = elem_ptr.i32x8 %base, %idx
+  %p_u8: ptr = elem_ptr.u8x32 %base, %idx
+  %d_i32: i64 = sub.i64 %b0, %b0
+  %e_i32: i64 = ptrtoint.i64 %p_i32
+  %o_i32: i64 = sub.i64 %e_i32, %b0
+  %w4: i64 = mul.i64 %idx, 4:i64
+  %ok1: bool = eq.i64 %o_i32, %w4
+  check %ok1
+  %ok2: bool = eq.ptr %p_i32, %p_f32
+  check %ok2
+  %e_i64: i64 = ptrtoint.i64 %p_i64
+  %o_i64: i64 = sub.i64 %e_i64, %b0
+  %w8: i64 = mul.i64 %idx, 8:i64
+  %ok3: bool = eq.i64 %o_i64, %w8
+  check %ok3
+  %ok4: bool = eq.ptr %p_i64, %p_f64
+  check %ok4
+  %ok5: bool = eq.ptr %p_i64, %p_ptr
+  check %ok5
+  %e_v4: i64 = ptrtoint.i64 %p_v4
+  %o_v4: i64 = sub.i64 %e_v4, %b0
+  %w16: i64 = mul.i64 %idx, 16:i64
+  %ok6: bool = eq.i64 %o_v4, %w16
+  check %ok6
+  %ok7: bool = eq.ptr %p_v4, %p_i4
+  check %ok7
+  %e_v8: i64 = ptrtoint.i64 %p_v8
+  %o_v8: i64 = sub.i64 %e_v8, %b0
+  %w32: i64 = mul.i64 %idx, 32:i64
+  %ok8: bool = eq.i64 %o_v8, %w32
+  check %ok8
+  %ok9: bool = eq.ptr %p_v8, %p_i8
+  check %ok9
+  %ok10: bool = eq.ptr %p_v8, %p_u8
+  check %ok10
+  ret %d_i32
+}
+
+fn main() -> i64 {
+entry:
+  %imin64: i64 = shl.i64 1:i64, 63:i64
+  %imax64: i64 = sub.i64 %imin64, 1:i64
+  %neg1_64: i64 = sub.i64 0:i64, 1:i64
+  %zero64: i64 = add.i64 0:i64, 0:i64
+
+  %mn64_a: i64 = min.i64 %imin64, %imax64
+  %c0: bool = eq.i64 %mn64_a, %imin64
+  check %c0
+  %mx64_a: i64 = max.i64 %imin64, %imax64
+  %c1: bool = eq.i64 %mx64_a, %imax64
+  check %c1
+  %umn64_a: i64 = umin.i64 %imin64, %imax64
+  %c2: bool = eq.i64 %umn64_a, %imax64
+  check %c2
+  %umx64_a: i64 = umax.i64 %imin64, %imax64
+  %c3: bool = eq.i64 %umx64_a, %imin64
+  check %c3
+  %umn64_b: i64 = umin.i64 %neg1_64, %zero64
+  %c4: bool = eq.i64 %umn64_b, 0:i64
+  check %c4
+  %umx64_b: i64 = umax.i64 %neg1_64, %imin64
+  %c5: bool = eq.i64 %umx64_b, %neg1_64
+  check %c5
+  %mn64_eq: i64 = min.i64 %imin64, %imin64
+  %c6: bool = eq.i64 %mn64_eq, %imin64
+  check %c6
+
+  %mm64: i64 = call t_minmax64(%imin64, %imax64)
+  %want_mm64: i64 = add.i64 %imin64, %imax64
+  %want_mm64_x: i64 = xor.i64 %imax64, %imin64
+  %want_mm64_r: i64 = xor.i64 %want_mm64, %want_mm64_x
+  %c7: bool = eq.i64 %mm64, %want_mm64_r
+  check %c7
+
+  %imm64_1: i64 = call t_minmax64_imm(25:i64)
+  %c8: bool = eq.i64 %imm64_1, 260:i64
+  check %c8
+  %imm64_2: i64 = call t_minmax64_imm(-99:i64)
+  %c9: bool = eq.i64 %imm64_2, 196:i64
+  check %c9
+
+  %imin32: i32 = shl.i32 1:i32, 31:i32
+  %imax32: i32 = sub.i32 %imin32, 1:i32
+  %neg1_32: i32 = sub.i32 0:i32, 1:i32
+  %zero32: i32 = add.i32 0:i32, 0:i32
+
+  %mn32_a: i32 = min.i32 %imin32, %imax32
+  %c10: bool = eq.i32 %mn32_a, %imin32
+  check %c10
+  %mx32_a: i32 = max.i32 %imin32, %imax32
+  %c11: bool = eq.i32 %mx32_a, %imax32
+  check %c11
+  %umn32_a: i32 = umin.i32 %imin32, %imax32
+  %c12: bool = eq.i32 %umn32_a, %imax32
+  check %c12
+  %umx32_a: i32 = umax.i32 %imin32, %imax32
+  %c13: bool = eq.i32 %umx32_a, %imin32
+  check %c13
+  %umn32_b: i32 = umin.i32 %neg1_32, %zero32
+  %c14: bool = eq.i32 %umn32_b, 0:i32
+  check %c14
+  %umx32_b: i32 = umax.i32 %neg1_32, %imin32
+  %c15: bool = eq.i32 %umx32_b, %neg1_32
+  check %c15
+  %mm32: i32 = call t_minmax32(%imin32, %imax32)
+  %c16: bool = eq.i32 %mm32, %imin32
+  check %c16
+
+  %a64_0: i64 = call t_abs_coalesced(0:i64)
+  %c17: bool = eq.i64 %a64_0, 0:i64
+  check %c17
+  %a64_p: i64 = call t_abs_coalesced(%imax64)
+  %c18: bool = eq.i64 %a64_p, %imax64
+  check %c18
+  %imin64_p1: i64 = add.i64 %imin64, 1:i64
+  %a64_n: i64 = call t_abs_coalesced(%imin64_p1)
+  %c19: bool = eq.i64 %a64_n, %imax64
+  check %c19
+  %a64_min: i64 = call t_abs_coalesced(%imin64)
+  %c20: bool = eq.i64 %a64_min, %imin64
+  check %c20
+  %a64_imm: i64 = abs.i64 -9223372036854775807:i64
+  %c21: bool = eq.i64 %a64_imm, %imax64
+  check %c21
+  %a64_imm_min: i64 = abs.i64 -9223372036854775808:i64
+  %c22: bool = eq.i64 %a64_imm_min, %imin64
+  check %c22
+
+  %a32_0: i32 = call t_abs32_coalesced(0:i32)
+  %c23: bool = eq.i32 %a32_0, 0:i32
+  check %c23
+  %a32_p: i32 = call t_abs32_coalesced(%imax32)
+  %c24: bool = eq.i32 %a32_p, %imax32
+  check %c24
+  %imin32_p1: i32 = add.i32 %imin32, 1:i32
+  %a32_n: i32 = call t_abs32_coalesced(%imin32_p1)
+  %c25: bool = eq.i32 %a32_n, %imax32
+  check %c25
+  %a32_min: i32 = call t_abs32_coalesced(%imin32)
+  %c26: bool = eq.i32 %a32_min, %imin32
+  check %c26
+  %a32_imm: i32 = abs.i32 -2147483647:i32
+  %c27: bool = eq.i32 %a32_imm, %imax32
+  check %c27
+  %a32_imm_min: i32 = abs.i32 -2147483648:i32
+  %c28: bool = eq.i32 %a32_imm_min, %imin32
+  check %c28
+
+  %ak1: i64 = call t_abs_keep(-17:i64, -23:i32)
+  %c29: bool = eq.i64 %ak1, 0:i64
+  check %c29
+  %ak2: i64 = call t_abs_keep(17:i64, 23:i32)
+  %c30: bool = eq.i64 %ak2, 80:i64
+  check %c30
+  %ak3: i64 = call t_abs_keep(%imin64, %imin32)
+  %ak3_w32: i64 = sext.i64 %imin32
+  %ak3_w: i64 = add.i64 %ak3_w32, %ak3_w32
+  %c31: bool = eq.i64 %ak3, %ak3_w
+  check %c31
+  %ai1: i64 = call t_abs_inplace(-17:i64, -23:i32)
+  %c31a: bool = eq.i64 %ai1, 40:i64
+  check %c31a
+  %ai2: i64 = call t_abs_inplace(17:i64, 0:i32)
+  %c31b: bool = eq.i64 %ai2, 17:i64
+  check %c31b
+  %ai3: i64 = call t_abs_inplace(%imin64, %imin32)
+  %ai3_w: i64 = add.i64 %imin64, %ak3_w32
+  %c31c: bool = eq.i64 %ai3, %ai3_w
+  check %c31c
+
+  %cl64_lo: i64 = call t_clamp_i64(%imin64, -10:i64, 20:i64)
+  %c32: bool = eq.i64 %cl64_lo, -10:i64
+  check %c32
+  %cl64_mid: i64 = call t_clamp_i64(7:i64, -10:i64, 20:i64)
+  %c33: bool = eq.i64 %cl64_mid, 7:i64
+  check %c33
+  %cl64_hi: i64 = call t_clamp_i64(%imax64, -10:i64, 20:i64)
+  %c34: bool = eq.i64 %cl64_hi, 20:i64
+  check %c34
+  %cl64_inv: i64 = call t_clamp_i64(5:i64, 20:i64, 10:i64)
+  %c35: bool = eq.i64 %cl64_inv, 10:i64
+  check %c35
+
+  %cl32_lo: i32 = call t_clamp_i32(%imin32, -10:i32, 20:i32)
+  %c36: bool = eq.i32 %cl32_lo, -10:i32
+  check %c36
+  %cl32_hi: i32 = call t_clamp_i32(%imax32, -10:i32, 20:i32)
+  %c37: bool = eq.i32 %cl32_hi, 20:i32
+  check %c37
+  %cl32_inv: i32 = call t_clamp_i32(-50:i32, 20:i32, 10:i32)
+  %c38: bool = eq.i32 %cl32_inv, 10:i32
+  check %c38
+
+  %ucl64_a: i64 = call t_uclamp_i64(%neg1_64, 5:i64, %imin64)
+  %c39: bool = eq.i64 %ucl64_a, %imin64
+  check %c39
+  %ucl64_b: i64 = call t_uclamp_i64(2:i64, 5:i64, %imin64)
+  %c40: bool = eq.i64 %ucl64_b, 5:i64
+  check %c40
+  %ucl64_c: i64 = call t_uclamp_i64(%imax64, 5:i64, %imin64)
+  %c41: bool = eq.i64 %ucl64_c, %imax64
+  check %c41
+  %ucl32_a: i32 = call t_uclamp_i32(%neg1_32, 5:i32, %imin32)
+  %c42: bool = eq.i32 %ucl32_a, %imin32
+  check %c42
+  %ucl32_b: i32 = call t_uclamp_i32(2:i32, 5:i32, %imin32)
+  %c43: bool = eq.i32 %ucl32_b, 5:i32
+  check %c43
+
+  %cf32_1: f32 = call t_clamp_f32(-5.5:f32, -2.0:f32, 3.0:f32)
+  %c44: bool = eq.f32 %cf32_1, -2.0:f32
+  check %c44
+  %cf32_2: f32 = call t_clamp_f32(9.5:f32, -2.0:f32, 3.0:f32)
+  %c45: bool = eq.f32 %cf32_2, 3.0:f32
+  check %c45
+  %cf32_3: f32 = call t_clamp_f32(1.25:f32, -2.0:f32, 3.0:f32)
+  %c46: bool = eq.f32 %cf32_3, 1.25:f32
+  check %c46
+  %cf32_nan: f32 = call t_clamp_f32(nan:f32, -2.0:f32, 3.0:f32)
+  %c47: bool = eq.f32 %cf32_nan, -2.0:f32
+  check %c47
+  %cf32_nz: f32 = call t_clamp_f32(-0.0:f32, 0.0:f32, 1.0:f32)
+  %cf32_nzb: i32 = bitcast.i32 %cf32_nz
+  %c48: bool = eq.i32 %cf32_nzb, 0:i32
+  check %c48
+  %cf32_pz: f32 = call t_clamp_f32(0.0:f32, -1.0:f32, -0.0:f32)
+  %cf32_pzb: i32 = bitcast.i32 %cf32_pz
+  %c49: bool = eq.i32 %cf32_pzb, -2147483648:i32
+  check %c49
+  %cf32_inv: f32 = call t_clamp_f32(0.0:f32, 5.0:f32, 2.0:f32)
+  %c50: bool = eq.f32 %cf32_inv, 2.0:f32
+  check %c50
+
+  %cf64_1: f64 = call t_clamp_f64(-inf:f64, -10.0:f64, 10.0:f64)
+  %c51: bool = eq.f64 %cf64_1, -10.0:f64
+  check %c51
+  %cf64_2: f64 = call t_clamp_f64(inf:f64, -10.0:f64, 10.0:f64)
+  %c52: bool = eq.f64 %cf64_2, 10.0:f64
+  check %c52
+  %cf64_nan: f64 = call t_clamp_f64(nan:f64, -3.5:f64, 4.5:f64)
+  %c53: bool = eq.f64 %cf64_nan, -3.5:f64
+  check %c53
+  %cf64_nz: f64 = call t_clamp_f64(-0.0:f64, 0.0:f64, 1.0:f64)
+  %cf64_nzb: i64 = bitcast.i64 %cf64_nz
+  %c54: bool = eq.i64 %cf64_nzb, 0:i64
+  check %c54
+  %cf64_pz: f64 = call t_clamp_f64(0.0:f64, -1.0:f64, -0.0:f64)
+  %cf64_pzb: i64 = bitcast.i64 %cf64_pz
+  %c55: bool = eq.i64 %cf64_pzb, %imin64
+  check %c55
+
+  %buf: ptr = alloca 256:i64
+  %st0: i64 = call t_elem_ptr_strides(%buf, 0:i64)
+  %st1: i64 = call t_elem_ptr_strides(%buf, 1:i64)
+  %st2: i64 = call t_elem_ptr_strides(%buf, 3:i64)
+  %st3: i64 = call t_elem_ptr_strides(%buf, -2:i64)
+  %st4: i64 = call t_elem_ptr_strides(%buf, 1000000000:i64)
+
+  %b0: i64 = ptrtoint.i64 %buf
+  %pc_big: ptr = elem_ptr.f32x8 %buf, 1000000000:i64
+  %ec_big: i64 = ptrtoint.i64 %pc_big
+  %oc_big: i64 = sub.i64 %ec_big, %b0
+  %c56: bool = eq.i64 %oc_big, 32000000000:i64
+  check %c56
+
+  %w64: ptr = elem_ptr.i64 %buf, 3:i64
+  store.i64 %w64, 100:i64
+  %buf32: ptr = alloca 64:i64
+  %w32: ptr = elem_ptr.i32 %buf32, 3:i64
+  store.i32 %w32, -13:i32
+  %ep_r: i64 = call t_elem_ptr_load(%buf, %buf32, 3:i64)
+  %c57: bool = eq.i64 %ep_r, 87:i64
+  check %c57
+
+  %mid64: ptr = elem_ptr.i64 %buf, 5:i64
+  %back_c: ptr = elem_ptr.i64 %mid64, -2:i64
+  %back_v: i64 = load.i64 %back_c
+  %c58: bool = eq.i64 %back_v, 100:i64
+  check %c58
+  %neg2: i64 = sub.i64 0:i64, 2:i64
+  %back_r: ptr = elem_ptr.i64 %mid64, %neg2
+  %back_rv: i64 = load.i64 %back_r
+  %c59: bool = eq.i64 %back_rv, 100:i64
+  check %c59
+
+  %v4: f32x4 = vec4.f32x4 1.0:f32, 2.0:f32, 3.0:f32, 4.0:f32
+  %pv4: ptr = elem_ptr.f32x4 %buf, 2:i64
+  store.f32x4 %pv4, %v4
+  %lv4: f32x4 = load.f32x4 %pv4
+  %e2: f32 = extract.f32 %lv4, 2:i64
+  %c60: bool = eq.f32 %e2, 3.0:f32
+  check %c60
+
+  %v8: f32x8 = splat.f32x8 7.5:f32
+  %pv8: ptr = elem_ptr.f32x8 %buf, 3:i64
+  store.f32x8 %pv8, %v8
+  %pf32: ptr = elem_ptr.f32 %buf, 24:i64
+  %lf32: f32 = load.f32 %pf32
+  %c61: bool = eq.f32 %lf32, 7.5:f32
+  check %c61
+
+  %keep0: i64 = add.i64 %st0, %st1
+  %keep1: i64 = add.i64 %st2, %st3
+  %keep2: i64 = add.i64 %keep0, %keep1
+  %keep3: i64 = add.i64 %keep2, %st4
+  %retv: i64 = add.i64 42:i64, %keep3
+  ret %retv
+}

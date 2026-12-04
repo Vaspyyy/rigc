@@ -1,0 +1,5 @@
+fn main(%a: i64) -> i64 {
+entry:
+  %x: i64 = add.i64 %a, 42
+  ret %x
+}

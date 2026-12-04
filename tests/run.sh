@@ -56,6 +56,19 @@ err() {
   done
 }
 
+err_diag() {
+  name=$1 code_want=$2 gt_want=$3 hint_want=$4
+  o1=$($R "tests/err/$name.rig" -o "$T/err_$name" --threads 1 --chunk 1 2>&1); c1=$?
+  o3=$($R "tests/err/$name.rig" -o "$T/err_$name" --threads 3 --chunk 1 2>&1); c3=$?
+  if [ "$c1" = 1 ] && [ "$c3" = 1 ] && [ "$o1" = "$o3" ] \
+    && echo "$o1" | grep -qF "\"err\":\"$code_want\"" \
+    && { [ -z "$gt_want" ] || echo "$o1" | grep -qF "\"got_type\":\"$gt_want\""; } \
+    && echo "$o1" | grep -qF "$hint_want" \
+    && echo "$o1" | python3 -c 'import json,sys; d=json.loads(sys.stdin.read()); assert "hint" in d' 2>/dev/null; then
+    ok "err_diag:$name"
+  else bad "err_diag:$name" "$o1 | $o3"; fi
+}
+
 run exit42 42
 size=$(wc -c < "$T/exit42")
 [ "$size" -lt 2048 ] && ok exit42:size || bad exit42:size "$size"
@@ -256,14 +269,17 @@ $R tests/rig/contract_ens_fail.rig -o "$T/nocontracts" --no-contracts && "$T/noc
 [ "$c" = 251 ] && ok contract:no_contracts || bad contract:no_contracts "exit $c"
 
 RF=--stack-guard; run stack_guard 0; RF=
-ops stack_guard '49 83 e3 c0 +\sand +r11,0xffffffffffffffc0' '49 c7 83 00 01 00 00 +\smov +QWORD PTR \[r11\+0x100\],0xffffffffa5a5a5a5' \
-  '49 81 bb 00 01 00 00 +\scmp +QWORD PTR \[r11\+0x100\],0xffffffffa5a5a5a5'
+ops stack_guard '49 83 e3 c0 +\sand +r11,0xffffffffffffffc0' '41 c7 83 00 01 00 00 +\smov +DWORD PTR \[r11\+0x100\],0xa5a5a5a5' \
+  '41 c7 83 04 01 00 00 +\smov +DWORD PTR \[r11\+0x104\],0xa5a5a5a5' \
+  '41 81 bb 00 01 00 00 +\scmp +DWORD PTR \[r11\+0x100\],0xa5a5a5a5' \
+  '41 81 bb 04 01 00 00 +\scmp +DWORD PTR \[r11\+0x104\],0xa5a5a5a5'
 for f in "--threads 1" "--regs 0 --threads 3 --chunk 1"; do
   $R tests/rig/stack_guard.rig -o "$T/sg_v" --stack-guard $f 2>/dev/null || bad "stack_guard:smash:compile:$f" "compile"
-  for m in 1:main:%st 2:main:%st 3:smash:%buf 4:main:%ib:x; do
-    a=${m%%:*}; r=${m#*:}; fn=${r%%:*}; al=${r#*:}
+  for m in 1:main:256:%st 2:main:256:%st 3:smash:100:%buf 4:main:64:%ib:x; do
+    a=${m%%:*}; r=${m#*:}; fn=${r%%:*}; r=${r#*:}; sz=${r%%:*}; al=${r#*:}
     e=$("$T/sg_v" $a 2>&1 >/dev/null); c=$?
-    [ "$c" = 134 ] && [ "$e" = "{\"err\":\"stack_smash\",\"fn\":\"$fn\",\"alloca\":\"$al\"}" ] && ok "stack_guard:smash$a:$f" || bad "stack_guard:smash$a:$f" "$c $e"
+    [ "$c" = 134 ] && python3 -c 'import json,sys; d=json.loads(sys.argv[1]); assert d["err"]=="stack_smash" and d["fn"]==sys.argv[2] and d["alloca"]==sys.argv[3] and d["buf_size"]==int(sys.argv[4]) and d["smash_offset"]==int(sys.argv[4]) and int(d["base_ptr"],16)>0 and int(d["wrote_u32"],16)!=0xa5a5a5a5' "$e" "$fn" "$al" "$sz" 2>/dev/null \
+      && ok "stack_guard:smash$a:$f" || bad "stack_guard:smash$a:$f" "$c $e"
   done
 done
 python3 -c '
@@ -314,7 +330,7 @@ if [ -d /usr/include/vk_video ]; then
   python3 tools/vkstd_gen.py > "$T/vkstd_gen.c" && cc -std=c11 -O0 -Wall -Wextra -Werror -o "$T/vkstd_gen" "$T/vkstd_gen.c" && "$T/vkstd_gen" > "$T/vkvideo.rig" && cmp -s "$T/vkvideo.rig" std/vkvideo.rig \
     && ok vkstd:regen || bad vkstd:regen "std/vkvideo.rig differs from the headers in /usr/include/vk_video"
 else echo '{"test":"vkstd:regen","skipped":"no /usr/include/vk_video"}'; fi
-GPU_E2E="e2e_texture_heap e2e_calls e2e_vram stencil e2e_fpops e2e_math e2e_cfg e2e_i32 e2e_trans e2e_vec4 e2e_vec4ops e2e_i32x4 e2e_uns e2e_atomics e2e_atomicf e2e_shared e2e_tex e2e_kcpu e2e_async e2e_export e2e_cfg2 e2e_noinline e2e_nestloop e2e_subgroup e2e_bricks e2e_half e2e_spec e2e_gpool"
+GPU_E2E="e2e_texture_heap e2e_calls e2e_vram stencil e2e_fpops e2e_math e2e_cfg e2e_i32 e2e_trans e2e_vec4 e2e_vec4ops e2e_i32x4 e2e_uns e2e_atomics e2e_atomicf e2e_shared e2e_tex e2e_kcpu e2e_async e2e_export e2e_cfg2 e2e_noinline e2e_nestloop e2e_subgroup e2e_bricks e2e_half e2e_spec e2e_gpool e2e_wave2"
 GPU_VAL="dup_types tex_ops e2e_pcache e2e_signal e2e_listcost e2e_contract video e2e_chain"
 export RIGVK_PIPELINE_CACHE="$T/pcache_suite"
 export RIGVK_VRAM_WAIT_MS="${RIGVK_VRAM_WAIT_MS:-20000}"
@@ -346,6 +362,13 @@ if command -v spirv-dis >/dev/null; then
   done
   [ -z "$hm" ] && [ "$(echo "$hd" | grep -c 'FPRoundingMode RTE')" = 2 ] && [ "$(echo "$hd" | grep -c 'OpStore .* Aligned 2')" = 3 ] && ! spirv-dis "$T/e2e_uns.spv" 2>/dev/null | grep -q StorageBuffer16BitAccess \
     && ok spirv:e2e_half:storage16 || bad spirv:e2e_half:storage16 "missing$hm"
+  w2d=$(spirv-dis "$T/e2e_wave2.spv" 2>/dev/null); w2m=""
+  for w in 'ExtInst %uint %1 SAbs' 'ExtInst %uint %1 SMin' 'ExtInst %uint %1 SMax' 'ExtInst %uint %1 UMin' 'ExtInst %uint %1 UMax' \
+           'ExtInst %ulong %1 SAbs' 'ExtInst %ulong %1 SMin' 'ExtInst %ulong %1 SMax' 'ExtInst %ulong %1 UMin' 'ExtInst %ulong %1 UMax' \
+           'ExtInst %float %1 FMax' 'ExtInst %float %1 FMin' 'ExtInst %double %1 FMax' 'ExtInst %double %1 FMin' 'OpShiftLeftLogical %ulong'; do
+    echo "$w2d" | grep -q "$w" || w2m="$w2m [$w]"
+  done
+  [ -z "$w2m" ] && ok spirv:e2e_wave2:ops || bad spirv:e2e_wave2:ops "missing$w2m"
 fi
 python3 - "$T/gpu_e2e" "$T/e2e.spv" <<'PY' && ok spirv:e2e:embedded || bad spirv:e2e:embedded "blob not in binary"
 import sys
@@ -971,7 +994,7 @@ err shift_count_type type_mismatch
 err shift_count_var bad_literal
 err vsel_bool_mask type_mismatch
 err vsel_mask_type type_mismatch
-err min_i64 bad_op_type
+err min_bool bad_op_type
 err not_in_kernel_vmath not_in_kernel
 err not_in_kernel_vsel not_in_kernel
 spirv-dis "$T/kernels.spv" 2>/dev/null | grep -q 'ExtInst %double %1 Sqrt' && ok spirv:glsl_sqrt || { command -v spirv-dis >/dev/null && bad spirv:glsl_sqrt missing || echo '{"test":"spirv:glsl","skipped":"spirv-dis not installed"}'; }
@@ -1008,6 +1031,138 @@ err undef_fn
 err unreachable
 err redefined_fn
 err bad_unroll
+
+run wave2_ops 42
+ops wave2_ops 'cmovg +r[a-z0-9]+,r[a-z0-9]+' 'cmovl +r[a-z0-9]+,r[a-z0-9]+' 'cmova +r[a-z0-9]+,r[a-z0-9]+' 'cmovb +r[a-z0-9]+,r[a-z0-9]+' \
+  'cmovs +[er][a-z0-9]+,[er][a-z0-9]+' 'cmovns +[er][a-z0-9]+,r11d?' 'neg +[er][a-z0-9]+' \
+  'vmaxss +xmm0,xmm0,xmm1' 'vminss +xmm0,xmm0,xmm2' 'vmaxsd +xmm0,xmm0,xmm1' 'vminsd +xmm0,xmm0,xmm2' \
+  'DWORD PTR \[rsi\+rdx\*4\]' 'QWORD PTR \[rdi\+rdx\*8\]'
+$R tests/rig/wave2_ops.rig -o "$T/wave2_sg" --stack-guard && "$T/wave2_sg"; [ $? = 42 ] && ok wave2_ops:stack_guard || bad wave2_ops:stack_guard "exit $?"
+cat > "$T/w2_oob.rig" <<'W2EOF'
+fn main() -> i64 {
+entry:
+  %buf: ptr = alloca 64:i64
+  %oob: ptr = elem_ptr.i64 %buf, 8:i64
+  store.i64 %oob, 1:i64
+  ret 0:i64
+}
+W2EOF
+$R "$T/w2_oob.rig" -o "$T/w2_oob" --stack-guard && o=$("$T/w2_oob" 2>&1); c=$?
+[ "$c" = 134 ] && python3 -c 'import json,sys; d=json.loads(sys.argv[1]); assert d["err"]=="stack_smash" and d["fn"]=="main" and d["alloca"]=="%buf" and d["buf_size"]==64 and d["smash_offset"]==64 and int(d["wrote_u32"],16)==1 and int(d["base_ptr"],16)>0' "$o" 2>/dev/null \
+  && ok wave2_ops:elem_ptr_stack_smash || bad wave2_ops:elem_ptr_stack_smash "exit $c $o"
+
+run wave3_ops 42
+ops wave3_ops 'vextractf128 +xmm15,ymm[0-9]+,0x1' 'vextracti128 +xmm15,ymm[0-9]+,0x1' \
+  'vaddps +xmm15,xmm15,xmm[0-9]+' 'vpaddd +xmm15,xmm15,xmm[0-9]+' \
+  'vhaddps +xmm[0-9]+,xmm[0-9]+,xmm[0-9]+' 'vphaddd +xmm15,xmm[0-9]+,xmm[0-9]+' \
+  'vpbroadcastd +ymm[0-9]+,xmm[0-9]+' 'vpsrlvd +ymm[0-9]+,ymm[0-9]+,YMMWORD PTR \[rip\+0x' \
+  'vpand +ymm[0-9]+,ymm[0-9]+,YMMWORD PTR \[rip\+0x' 'vpmovzxbd +ymm[0-9]+,QWORD PTR \[' \
+  'vcvtph2ps +ymm[0-9]+,XMMWORD PTR \[' 'vcvtps2ph +XMMWORD PTR \[.*\],ymm[0-9]+,0x0'
+$R tests/rig/wave3_ops.rig -o "$T/wave3_sg" --stack-guard && "$T/wave3_sg"; [ $? = 42 ] && ok wave3_ops:stack_guard || bad wave3_ops:stack_guard "exit $?"
+$R tests/gpu/wave3_spv.rig --spirv "$T/wave3_spv.spv" 2>"$T/w3spv.err" && $R tests/gpu/wave3_spv.rig --spirv "$T/wave3_spv2.spv" 2>>"$T/w3spv.err" \
+  && cmp -s "$T/wave3_spv.spv" "$T/wave3_spv2.spv" && ok wave3_ops:spirv_deterministic || bad wave3_ops:spirv_deterministic "$(head -c 200 "$T/w3spv.err")"
+if command -v spirv-val >/dev/null; then
+  spirv-val --target-env vulkan1.2 "$T/wave3_spv.spv" 2>"$T/w3spv.val" && ok wave3_ops:spirv_val || bad wave3_ops:spirv_val "$(head -3 "$T/w3spv.val")"
+fi
+for w3case in "16:3735928559:0xdeadbeef" "20:305419896:0x12345678"; do
+  w3off=${w3case%%:*}; w3r=${w3case#*:}; w3val=${w3r%%:*}; w3hex=${w3r#*:}
+  cat > "$T/w3_sg_$w3off.rig" <<W3SG
+fn smash4() -> i64 {
+entry:
+  %buf: ptr = alloca 16:i64
+  %p: ptr = ptradd.ptr %buf, $w3off:i64
+  store.i32 %p, $w3val:i32
+  ret 0:i64
+}
+fn main() -> i64 {
+entry:
+  %r: i64 = call smash4()
+  ret %r
+}
+W3SG
+  $R "$T/w3_sg_$w3off.rig" -o "$T/w3_sg_$w3off" --stack-guard && o=$("$T/w3_sg_$w3off" 2>&1); c=$?
+  [ "$c" = 134 ] && python3 -c 'import json,sys; d=json.loads(sys.argv[1]); assert d["err"]=="stack_smash" and d["fn"]=="smash4" and d["alloca"]=="%buf" and d["buf_size"]==16 and d["smash_offset"]==int(sys.argv[2]) and int(d["wrote_u32"],16)==int(sys.argv[3],16) and int(d["base_ptr"],16)>0' "$o" "$w3off" "$w3hex" 2>/dev/null \
+    && ok "wave3_ops:sg_4byte_off$w3off" || bad "wave3_ops:sg_4byte_off$w3off" "exit $c $o"
+done
+# A prefix longer than the runtime formatting buffer exercises both iovecs.
+python3 - "$T" <<'W3NAMES' && ok wave3_ops:sg_full_names || bad wave3_ops:sg_full_names failed
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+root = Path(sys.argv[1])
+fn = "smash_" + "f" * 700
+name = "%buf_" + "b" * 320
+source = root / "w3_long.rig"
+source.write_text(f"""fn {fn}() -> i64 {{
+entry:
+  {name}: ptr = alloca 16:i64
+  store.ptr {name}, {name}
+  %written: i64 = syscall 1:i64, 1:i64, {name}, 8:i64
+  %end: ptr = ptradd.ptr {name}, 20:i64
+  store.i32 %end, 305419896:i32
+  ret 0:i64
+}}
+fn main() -> i64 {{
+entry:
+  %r: i64 = call {fn}()
+  ret %r
+}}
+""")
+exe = root / "w3_long"
+subprocess.run(["build/rigc", source, "-o", exe, "--stack-guard"], check=True)
+result = subprocess.run([exe], capture_output=True)
+assert result.returncode == 134
+report = json.loads(result.stderr)
+assert report["fn"] == fn and report["alloca"] == name
+assert len(result.stdout) == 8
+assert int(report["base_ptr"], 16) == int.from_bytes(result.stdout, "little")
+assert report["smash_offset"] == 20 and int(report["wrote_u32"], 16) == 0x12345678
+W3NAMES
+cat > "$T/w3_segv.rig" <<'W3SEGV'
+fn main() -> i64 {
+entry:
+  %p: ptr = inttoptr.ptr 74560:i64
+  %v: i64 = load.i64 %p
+  ret %v
+}
+W3SEGV
+$R "$T/w3_segv.rig" -o "$T/w3_segv_on" --stack-guard && o=$("$T/w3_segv_on" 2>&1); c=$?
+[ "$c" = 139 ] && python3 -c 'import json,sys; d=json.loads(sys.argv[1]); assert d["err"]=="segfault" and int(d["fault_addr"],16)==74560 and int(d["rip"],16)>=0x400000' "$o" 2>/dev/null \
+  && ok wave3_ops:sg_segfault_json || bad wave3_ops:sg_segfault_json "exit $c $o"
+$R "$T/w3_segv.rig" -o "$T/w3_segv_off" && o_off=$("$T/w3_segv_off" 2>&1); c_off=$?
+sz_on=$(wc -c < "$T/w3_segv_on"); sz_off=$(wc -c < "$T/w3_segv_off")
+[ "$c_off" != 0 ] && [ -z "$o_off" ] && [ "$sz_off" -lt "$sz_on" ] && nops w3_segv_off 'a5 a5 a5 a5' && ok wave3_ops:sg_off_clean || bad wave3_ops:sg_off_clean "c=$c_off o=$o_off sz=$sz_off/$sz_on"
+
+err_diag bad_op_type bad_op_type "" "valid: loadu.f32x4, loadu.f32x8, loadu.i32x4, loadu.i32x8, loadu.u8x32; scalars use load.i64"
+err_diag min_bool bad_op_type "" "valid: min.f32, min.f32x4, min.f32x8, min.f64, min.i32, min.i32x4, min.i32x8, min.i64, min.u8x32"
+err_diag uclamp_f32 bad_op_type "" "valid: uclamp.i32, uclamp.i64; floats use clamp.f32"
+err_diag elem_ptr_bool bad_op_type "" "valid: elem_ptr.f32, elem_ptr.f32x4, elem_ptr.f32x8, elem_ptr.f64, elem_ptr.i32, elem_ptr.i32x4, elem_ptr.i32x8, elem_ptr.i64, elem_ptr.ptr, elem_ptr.u8x32"
+err_diag reject_neg bad_op_type "" "no neg op; use sub.<type> 0:<type>, %x"
+err_diag reject_not bad_op_type "" "no not op; use xor.bool %x, 1:bool or xor.i64 %x, -1:i64"
+err_diag reject_inc bad_op_type "" "no inc/dec op; use add.<type> %x, 1:<type> or sub.<type> %x, 1:<type>"
+err_diag reject_gid64 bad_op_type "" "valid: global_id, global_id.i32"
+err_diag bad_op_type_vec bad_op_type "" "valid: mul.f32, mul.f32x4, mul.f32x8, mul.f64, mul.i32, mul.i32x4, mul.i32x8, mul.i64"
+err_diag type_mismatch type_mismatch f64 "LHS declared f64 but op returns i64; declare ': i64' or convert with sitofp.f64"
+err_diag type_mismatch_i32 type_mismatch i64 "use :i32 literal (e.g. 1:i32) or convert with trunc.i32"
+err_diag type_mismatch_ssa type_mismatch i32 "convert with sext.i64 (signed) or zext.i64 (unsigned)"
+err_diag type_mismatch_cast type_mismatch bool "sext.i64 accepts i32; to convert bool -> i64 use zext.i64"
+err_diag vsel_bool_mask type_mismatch bool "vector select needs a lane mask"
+err_diag undef_fn_typo undef_fn "" "did you mean: str_eq(ptr, i64, ptr, i64) -> bool"
+err_diag undef_val_typo undef_value "" "did you mean: %acc:i64, %acc2:i64"
+err_diag undef_val_fwd undef_value "" "%later is defined later on line 4"
+err_diag use_not_dominated use_not_dominated "" "defined in block 'a', which does not dominate use in block 'b'"
+err_diag redefined_value redefined_value "" "first defined on line 3 as i64"
+err_diag effect_violation effect_violation "" "caused by call to noisy (does: syscall)"
+err_diag call_sig call_sig "" "expected f(i64) -> i64, got (f64) -> i64"
+err_diag block_args block_args "" "block 'l' expects (), got (i64)"
+err_diag syntax_bare_lit syntax "" "integer literals require a :type suffix, e.g. 42:i64 or 42:i32"
+err_diag syntax_br_if missing_terminator "" "no br_if; use 'br %cond, true_blk(args), false_blk(args)'"
+err_diag syntax_label_colon syntax "" "block labels must end with ':'"
+err_diag syntax_call_dot syntax "" "did you mean: str_eq(ptr, i64, ptr, i64) -> bool"
+err_diag bad_op_cmp unknown_type "" "no cmp.<pred>; write <pred>.<type>"
+err_diag bad_op_cast_dot unknown_type "" "valid: sext.i64(i32)"
 
 map=$($R tests/rig/fib.rig --map)
 echo "$map" | grep -q '"name":"fib","params":\["i64"\],"ret":"i64"' && ok map:fib || bad map:fib "$map"

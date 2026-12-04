@@ -1,0 +1,6 @@
+fn main(%x: f32) -> i64 {
+entry:
+  %c: f32 = uclamp.f32 %x, 0.0:f32, 1.0:f32
+  %r: i64 = fptosi.i64 %c
+  ret %r
+}

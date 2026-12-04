@@ -1,0 +1,6 @@
+fn main(%p: ptr, %i: i64) -> i64 {
+entry:
+  %q: ptr = elem_ptr.bool %p, %i
+  %r: i64 = ptrtoint.i64 %q
+  ret %r
+}

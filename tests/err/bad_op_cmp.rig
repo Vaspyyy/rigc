@@ -1,0 +1,6 @@
+fn main(%a: i64, %b: i64) -> i64 {
+entry:
+  %c: bool = cmp.ult %a, %b
+  %r: i64 = zext.i64 %c
+  ret %r
+}
