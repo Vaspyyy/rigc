@@ -1,0 +1,27 @@
+kernel fn wave3_spv(%fin: ptr, %iin: ptr, %words: ptr, %out: ptr) -> void workgroup [64, 1, 1] {
+entry:
+  %g: i64 = global_id 0:i64
+  %g16: i64 = shl.i64 %g, 4:i64
+  %fp: ptr = ptradd.ptr %fin, %g16
+  %fv: f32x4 = load.f32x4 %fp
+  %fs: f32 = hsum.f32x4 %fv
+
+  %ip: ptr = ptradd.ptr %iin, %g16
+  %iv: i32x4 = load.i32x4 %ip
+  %is: i32 = hsum.i32x4 %iv
+
+  %g4: i64 = shl.i64 %g, 2:i64
+  %wp: ptr = ptradd.ptr %words, %g4
+  %w: i32 = load.i32 %wp
+  %lo: i32x4 = unpack_u4_lo.i32x4 %w
+  %hi: i32x4 = unpack_u4_hi.i32x4 %w
+  %lh: i32x4 = add.i32x4 %lo, %hi
+  %ls: i32 = hsum.i32x4 %lh
+
+  %tot_i: i32 = add.i32 %is, %ls
+  %tot_f: f32 = sitofp.f32 %tot_i
+  %res: f32 = add.f32 %fs, %tot_f
+  %op: ptr = ptradd.ptr %out, %g4
+  store.f32 %op, %res
+  ret
+}
