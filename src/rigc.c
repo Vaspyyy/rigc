@@ -600,7 +600,7 @@ static const char *unknown_type_hint_str(const u8 *p, u32 n) {
 }
 static __attribute__((noreturn, noinline)) void unknown_type_fail(u32 s, u32 e) {
   const char *h = unknown_type_hint_str(src + s, e - s);
-  fail_ex("unknown_type", s, e, "i64|i32|f64|f32|f32x8|u8x32|i32x8|ptr|bool|void", 0, h ? h : "valid types: i64, i32, f64, f32, f32x4, i32x4, f32x8, u8x32, i32x8, ptr, bool, void");
+  fail_ex("unknown_type", s, e, "i64|i32|f64|f32|f32x4|i32x4|f32x8|u8x32|i32x8|ptr|bool|void", 0, h ? h : "valid types: i64, i32, f64, f32, f32x4, i32x4, f32x8, u8x32, i32x8, ptr, bool, void");
 }
 static __attribute__((noreturn, noinline)) void call_sig_fail(u32 s, u32 e, const u8 *fn, u32 fnn, u8 fnp, u64 fsig, u8 fret, u8 na, u64 sig, u8 ret, u8 kind) {
   char h[280];
@@ -2325,7 +2325,7 @@ static __attribute__((noreturn, noinline)) void op_err_t(u32 s, u32 e, int lhs_t
       }
     }
     *b.p = 0;
-    fail_ex("unknown_type", d + 1, e, "i64|i32|f64|f32|f32x8|u8x32|i32x8|ptr|bool|void", 0, h[0] ? h : 0);
+    fail_ex("unknown_type", d + 1, e, "i64|i32|f64|f32|f32x4|i32x4|f32x8|u8x32|i32x8|ptr|bool|void", 0, h[0] ? h : 0);
   }
   u32 bl = d - s, nc = collect_op_family(src + s, bl, idx);
   if (nc) {
@@ -2495,7 +2495,7 @@ static __attribute__((noreturn, noinline)) void kop_fail(u32 s, u32 e) {
   bs(&b, w->kernel == 1 ? "kernel-legal op (kernel " : "kernel-legal op (fn ");
   for (u32 k = 0; k < w->fname_n && k < 64; k++) *b.p++ = (char)src[w->fname_s + k];
   bs(&b, w->kernel == 1 ? " runs on the GPU)" : " is called from a kernel, so it also runs on the GPU)");
-  bs(&b, ": int/bool/f32/f64 ops, cmp, select, min/max/umin/umax/clamp/uclamp/abs, casts (no splat/movemask/popcnt/tzcnt/lzcnt/bswap), sqrt/floor/fma, load/store.{i64,i32,ptr,f32,f64}, ptradd/elem_ptr, call, br, ret");
+  bs(&b, ": int/bool/f32/f64 ops, cmp, select, min/max/umin/umax/clamp/uclamp/abs, casts (no splat/movemask/popcnt/tzcnt/lzcnt/bswap), sqrt/floor/fma, load/store.{i64,i32,ptr,f32,f64}, load32/store32.i64, ptradd/elem_ptr, call, br, ret");
   *b.p = 0;
   fail("not_in_kernel", s, e, m);
 }
@@ -4681,7 +4681,7 @@ static void sg_traps(void) {
     bind(w->sgl[k]);
     u32 name = (u32)x->disp, end = name;
     while (src[end] > 0x20) end++;
-    u32 name_len = end - name - 1; /* exclude the definition's final colon */
+    u32 name_len = end - name - 1;
     u64 cap = 64 + 6ull * (w->fname_n + (u64)name_len);
     char *msg = ra(&w->meta, cap, 1);
     Bw b = {msg, msg + cap};
@@ -9187,7 +9187,7 @@ static u32 emit_sg_runtime(u8 *buf, u32 *out_sg_trap, u32 *out_start, int main_a
   B(0x72, 0x00); PATCH8(OFF() - 1, s_lp);
   PATCH8(s_j, OFF());
   B(0x4C, 0x01, 0xFB, 0x48, 0x83, 0xE4, 0xF0, 0x48, 0x81, 0xEC, 0x00, 0x02, 0x00, 0x00);
-  B(0x48, 0x89, 0xE7); /* format only the numeric suffix into the stack buffer */
+  B(0x48, 0x89, 0xE7);
   B(0x4C, 0x89, 0xF0); CALL_AT(fmt_hex);
   COPY_LIT(0);
   B(0x4C, 0x89, 0xF8); CALL_AT(fmt_dec);
@@ -9197,8 +9197,6 @@ static u32 emit_sg_runtime(u8 *buf, u32 *out_sg_trap, u32 *out_start, int main_a
   B(0x89, 0xE8); CALL_AT(fmt_hex);
   COPY_LIT(5);
   B(0x48, 0x89, 0xFA, 0x48, 0x29, 0xE2, 0x48, 0x89, 0xE6);
-  /* writev(2, {{r12,r13}, {rsi,rdx}}, 2): the static JSON prefix may
-     contain arbitrarily long names. Push the two iovecs in reverse order. */
   B(0x52, 0x56, 0x41, 0x55, 0x41, 0x54, 0x48, 0x89, 0xE6);
   B(0xBA, 2, 0, 0, 0, 0xBF, 2, 0, 0, 0, 0xB8, 20, 0, 0, 0, 0x0F, 0x05);
   B(0xBF, 0x86, 0x00, 0x00, 0x00, 0xB8, 0xE7, 0x00, 0x00, 0x00, 0x0F, 0x05);

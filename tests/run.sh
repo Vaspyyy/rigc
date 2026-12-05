@@ -330,7 +330,7 @@ if [ -d /usr/include/vk_video ]; then
   python3 tools/vkstd_gen.py > "$T/vkstd_gen.c" && cc -std=c11 -O0 -Wall -Wextra -Werror -o "$T/vkstd_gen" "$T/vkstd_gen.c" && "$T/vkstd_gen" > "$T/vkvideo.rig" && cmp -s "$T/vkvideo.rig" std/vkvideo.rig \
     && ok vkstd:regen || bad vkstd:regen "std/vkvideo.rig differs from the headers in /usr/include/vk_video"
 else echo '{"test":"vkstd:regen","skipped":"no /usr/include/vk_video"}'; fi
-GPU_E2E="e2e_texture_heap e2e_calls e2e_vram stencil e2e_fpops e2e_math e2e_cfg e2e_i32 e2e_trans e2e_vec4 e2e_vec4ops e2e_i32x4 e2e_uns e2e_atomics e2e_atomicf e2e_shared e2e_tex e2e_kcpu e2e_async e2e_export e2e_cfg2 e2e_noinline e2e_nestloop e2e_subgroup e2e_bricks e2e_half e2e_spec e2e_gpool e2e_wave2"
+GPU_E2E="e2e_texture_heap e2e_calls e2e_vram stencil e2e_fpops e2e_math e2e_cfg e2e_i32 e2e_trans e2e_vec4 e2e_vec4ops e2e_i32x4 e2e_uns e2e_atomics e2e_atomicf e2e_shared e2e_tex e2e_kcpu e2e_async e2e_export e2e_cfg2 e2e_noinline e2e_nestloop e2e_subgroup e2e_bricks e2e_half e2e_spec e2e_gpool e2e_wave2 e2e_wave3"
 GPU_VAL="dup_types tex_ops e2e_pcache e2e_signal e2e_listcost e2e_contract video e2e_chain e2e_nonuniform"
 export RIGVK_PIPELINE_CACHE="$T/pcache_suite"
 export RIGVK_VRAM_WAIT_MS="${RIGVK_VRAM_WAIT_MS:-20000}"
@@ -369,6 +369,8 @@ if command -v spirv-dis >/dev/null; then
     echo "$w2d" | grep -q "$w" || w2m="$w2m [$w]"
   done
   [ -z "$w2m" ] && ok spirv:e2e_wave2:ops || bad spirv:e2e_wave2:ops "missing$w2m"
+  w3c=$(spirv-dis "$T/e2e_wave3.spv" 2>/dev/null | sed -n 's/^ *%[0-9a-z_]* = \(Op[A-Za-z]*\) \(%[a-z0-9]*\).*/\1 \2/p' | grep -E '^Op(ShiftRightLogical %v4uint|BitwiseAnd %v4uint|FAdd %float|IAdd %uint)$' | sort | uniq -c | tr -s ' ' | tr '\n' ';')
+  [ "$w3c" = " 2 OpBitwiseAnd %v4uint; 3 OpFAdd %float; 3 OpIAdd %uint; 2 OpShiftRightLogical %v4uint;" ] && ok spirv:e2e_wave3:ops || bad spirv:e2e_wave3:ops "$w3c"
 fi
 python3 - "$T/gpu_e2e" "$T/e2e.spv" <<'PY' && ok spirv:e2e:embedded || bad spirv:e2e:embedded "blob not in binary"
 import sys
@@ -965,6 +967,11 @@ ops vec4ops 'c4 e3 79 21 c1 10 +\svinsertps +xmm0,xmm0,xmm1,0x10' 'c4 c3 79 04 c
   'c5 fb 10 47 04 +\svmovsd +xmm0,QWORD PTR \[rdi\+0x4\]' 'c4 e3 79 21 47 0c 20 +\svinsertps +xmm0,xmm0,DWORD PTR \[rdi\+0xc\],0x20'
 run u32ops 6 "$(python3 tools/vecref.py u32ops)"
 run half 7 "$(python3 tools/vecref.py half)"
+run half8 8 "$(python3 tools/vecref.py half8)"
+ops half8 'vcvtps2ph +XMMWORD PTR \[[a-z0-9]+\],ymm[0-9]+,0x0' 'vcvtph2ps +ymm[0-9]+,XMMWORD'
+run clampfp 6 "$(python3 tools/vecref.py clampfp)"
+run wave3ref 3 "$(python3 tools/vecref.py wave3)"
+ops wave3ref 'vhaddps +xmm' 'vphaddd +xmm' 'vextractf128 +xmm' 'vextracti128 +xmm' 'vpsrlvd +xmm' 'vpsrlvd +ymm' 'vpand +xmm'
 ops half 'c5 f9 ef c0 +\svpxor +xmm0,xmm0,xmm0' 'c4 e2 79 13 c0 +\svcvtph2ps +xmm0,xmm0' 'c5 f9 c4 83 fe 0f 00 +\svpinsrw +xmm0,xmm0,WORD PTR \[rbx\+0xffe\],0x0' 'c4 c3 79 1d c7 00 +\svcvtps2ph +xmm15,xmm0,0x0' \
   'c4 63 79 15 bb fe 0f +\svpextrw +WORD PTR \[rbx\+0xffe\],xmm15,0x0' 'c4 e2 79 13 83 f8 0f +\svcvtph2ps +xmm0,QWORD PTR \[rbx\+0xff8\]' \
   'c4 e3 79 1d 83 f8 0f +\svcvtps2ph +QWORD PTR \[rbx\+0xff8\],xmm0,0x0' '66 c7 03 00 7c +\smov +WORD PTR \[rbx\],0x7c00'
@@ -1099,6 +1106,7 @@ ops wave2_ops 'cmovg +r[a-z0-9]+,r[a-z0-9]+' 'cmovl +r[a-z0-9]+,r[a-z0-9]+' 'cmo
   'cmovs +[er][a-z0-9]+,[er][a-z0-9]+' 'cmovns +[er][a-z0-9]+,r11d?' 'neg +[er][a-z0-9]+' \
   'vmaxss +xmm0,xmm0,xmm1' 'vminss +xmm0,xmm0,xmm2' 'vmaxsd +xmm0,xmm0,xmm1' 'vminsd +xmm0,xmm0,xmm2' \
   'DWORD PTR \[rsi\+rdx\*4\]' 'QWORD PTR \[rdi\+rdx\*8\]'
+ops wave2_ops 'cmovg +e[a-z0-9]+,e[a-z0-9]+' 'cmovl +e[a-z0-9]+,e[a-z0-9]+' 'cmova +e[a-z0-9]+,e[a-z0-9]+' 'cmovb +e[a-z0-9]+,e[a-z0-9]+' 'shl +r[a-z0-9]+,0x4$' 'shl +r[a-z0-9]+,0x5$'
 $R tests/rig/wave2_ops.rig -o "$T/wave2_sg" --stack-guard && "$T/wave2_sg"; [ $? = 42 ] && ok wave2_ops:stack_guard || bad wave2_ops:stack_guard "exit $?"
 cat > "$T/w2_oob.rig" <<'W2EOF'
 fn main() -> i64 {
@@ -1146,7 +1154,6 @@ W3SG
   [ "$c" = 134 ] && python3 -c 'import json,sys; d=json.loads(sys.argv[1]); assert d["err"]=="stack_smash" and d["fn"]=="smash4" and d["alloca"]=="%buf" and d["buf_size"]==16 and d["smash_offset"]==int(sys.argv[2]) and int(d["wrote_u32"],16)==int(sys.argv[3],16) and int(d["base_ptr"],16)>0' "$o" "$w3off" "$w3hex" 2>/dev/null \
     && ok "wave3_ops:sg_4byte_off$w3off" || bad "wave3_ops:sg_4byte_off$w3off" "exit $c $o"
 done
-# A prefix longer than the runtime formatting buffer exercises both iovecs.
 python3 - "$T" <<'W3NAMES' && ok wave3_ops:sg_full_names || bad wave3_ops:sg_full_names failed
 import json
 from pathlib import Path

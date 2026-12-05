@@ -1,0 +1,78 @@
+fn hexout(%v: i64, %nd: i64, %end: i64) -> void {
+entry:
+  %buf: ptr = alloca 32:i64
+  br dig(0:i64)
+dig(%k: i64):
+  %r: i64 = sub.i64 %nd, %k
+  %r1: i64 = sub.i64 %r, 1:i64
+  %sh: i64 = shl.i64 %r1, 2:i64
+  %s: i64 = shr.i64 %v, %sh
+  %d: i64 = and.i64 %s, 15:i64
+  %big: bool = gt.i64 %d, 9:i64
+  %adj: i64 = select.i64 %big, 87:i64, 48:i64
+  %c: i64 = add.i64 %d, %adj
+  %p: ptr = ptradd.ptr %buf, %k
+  store8.i64 %p, %c
+  %k2: i64 = add.i64 %k, 1:i64
+  %more: bool = lt.i64 %k2, %nd
+  br %more, dig(%k2), fin
+fin:
+  %pe: ptr = ptradd.ptr %buf, %nd
+  store8.i64 %pe, %end
+  %n1: i64 = add.i64 %nd, 1:i64
+  %wr: i64 = syscall 1:i64, 1:i64, %buf, %n1
+  ret
+}
+
+data cv: f32 [ 0x7fc00000:i32, 0xff800000:i32, -1.5, -0.0, 0.0, 2.5, 0x7f800000:i32 ]
+data dv: f64 [ 0x7ff8000000000000:i64, 0xfff0000000000000:i64, -1.5, -0.0, 0.0, 2.5, 0x7ff0000000000000:i64 ]
+
+fn one(%i: i64, %j: i64, %k: i64) -> void {
+entry:
+  %c: ptr = data cv
+  %d: ptr = data dv
+  %i4: i64 = shl.i64 %i, 2:i64
+  %j4: i64 = shl.i64 %j, 2:i64
+  %k4: i64 = shl.i64 %k, 2:i64
+  %pi: ptr = ptradd.ptr %c, %i4
+  %pj: ptr = ptradd.ptr %c, %j4
+  %pk: ptr = ptradd.ptr %c, %k4
+  %x: f32 = load.f32 %pi
+  %lo: f32 = load.f32 %pj
+  %hi: f32 = load.f32 %pk
+  %r: f32 = clamp.f32 %x, %lo, %hi
+  %rb: i32 = bitcast.i32 %r
+  %rz: i64 = zext.i64 %rb
+  call hexout(%rz, 8:i64, 32:i64)
+  %i8: i64 = shl.i64 %i, 3:i64
+  %j8: i64 = shl.i64 %j, 3:i64
+  %k8: i64 = shl.i64 %k, 3:i64
+  %qi: ptr = ptradd.ptr %d, %i8
+  %qj: ptr = ptradd.ptr %d, %j8
+  %qk: ptr = ptradd.ptr %d, %k8
+  %xd: f64 = load.f64 %qi
+  %lod: f64 = load.f64 %qj
+  %hid: f64 = load.f64 %qk
+  %rd: f64 = clamp.f64 %xd, %lod, %hid
+  %rdb: i64 = bitcast.i64 %rd
+  call hexout(%rdb, 16:i64, 10:i64)
+  ret
+}
+
+fn main() -> i64 {
+entry:
+  br l(0:i64)
+l(%n: i64):
+  %more: bool = lt.i64 %n, 343:i64
+  br %more, b, done
+b:
+  %i: i64 = udiv.i64 %n, 49:i64
+  %r: i64 = urem.i64 %n, 49:i64
+  %j: i64 = udiv.i64 %r, 7:i64
+  %k: i64 = urem.i64 %r, 7:i64
+  call one(%i, %j, %k)
+  %n2: i64 = add.i64 %n, 1:i64
+  br l(%n2)
+done:
+  ret 6:i64
+}

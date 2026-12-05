@@ -478,11 +478,9 @@ def tex():
     out.append('%x' % sum(h << (16 * k) for k, h in enumerate(hs)))
     print('\n'.join(out))
 
-def half():
+def half_model():
     import re
     from fractions import Fraction
-    src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'tests', 'rig', 'half.rig')).read()
-    vals = [int(x, 16) for x in re.findall(r'0x([0-9a-f]+):i32', re.search(r'data hin: i32 \[(.*?)\]', src).group(1))]
     def rne(q):
         n = q.numerator // q.denominator
         r = q - n
@@ -504,6 +502,18 @@ def half():
         if e == 31: return sg | 0x7f800000 | ((m << 13) | (0x400000 if m else 0))
         v = Fraction(m) * Fraction(2) ** -24 if e == 0 else Fraction(m | 1024) * Fraction(2) ** (e - 25)
         return sg | struct.unpack('<I', struct.pack('<f', float(v)))[0]
+    return f2h, h2f
+
+
+def hin(name):
+    import re
+    src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'tests', 'rig', name)).read()
+    return [int(x, 16) for x in re.findall(r'0x([0-9a-f]+):i32', re.search(r'data hin: i32 \[(.*?)\]', src).group(1))]
+
+
+def half():
+    f2h, h2f = half_model()
+    vals = hin('half.rig')
     out, hs = [], [f2h(b) for b in vals]
     for h in hs: out.append('%04x %08x' % (h, h2f(h)))
     for j in range(len(hs) // 4): out.append(' '.join('%08x' % h2f(hs[4 * j + k]) for k in range(4)))
@@ -514,4 +524,51 @@ def half():
     print('\n'.join(out))
 
 
-{'half': half, 'i32x4': i32x4, 'u32ops': u32ops, 'vec4ops': vec4ops, 'tex': tex, 'f32x4': f32x4, 'i32': i32, 'fpops': fpops, 'vecfp': vecfp, 'vecshift': vecshift, 'scalarfp': scalarfp}[sys.argv[1]]()
+def half8():
+    f2h, h2f = half_model()
+    vals = hin('half8.rig')
+    out = []
+    for j in range(len(vals) // 8):
+        hs = [f2h(b) for b in vals[8 * j:8 * j + 8]]
+        out.append(' '.join('%04x' % h for h in hs))
+        out.append(' '.join('%08x' % h2f(h) for h in hs))
+    print('\n'.join(out))
+
+
+def wave3():
+    def f32(x): return struct.unpack('<f', struct.pack('<f', x))[0]
+    def bits(x): return struct.unpack('<I', struct.pack('<f', x))[0]
+    def add(a, b): return f32(a + b)
+    def h4(v): return add(add(v[0], v[1]), add(v[2], v[3]))
+    def h8(v): return h4([add(v[i], v[i + 4]) for i in range(4)])
+    out = []
+    for v in F8:
+        v = [f32(x) for x in v]
+        out.append('%08x %08x' % (bits(h8(v)), bits(h4(v[:4]))))
+    for v in I8:
+        out.append('%08x %08x' % (sum(v) & 0xffffffff, sum(v[:4]) & 0xffffffff))
+    for w in U4:
+        out.append(' '.join('%x' % ((w >> (4 * k)) & 15) for k in range(8)))
+    print('\n'.join(out))
+
+
+F8 = [[16777216.0, 1.0, 1.0, 1.0, -16777216.0, 1.0, 0.5, 0.25], [1.5, 16777216.0, -3.0, 0.75, 2.0, -16777216.0, 1.0, 3.0],
+      [65536.0, 0.001953125, -65536.0, 0.001953125, 3.0, -0.5, 7.25, 1024.0], [33554432.0, 3.0, 5.0, -33554432.0, 1.0, 1.0, 1.0, 1.0]]
+I8 = [[0x7fffffff, 1, 0x7fffffff, 1, -1, -2, 3, 4], [-0x80000000, -1, 5, 6, 7, 8, 9, 10], [1, 2, 3, 4, 5, 6, 7, 8], [0x40000000] * 8]
+U4 = [0x76543210, 0xfedcba98, 0x89abcdef, 0x0f0f0f0f, 0xffffffff, 0x00000000, 0x12345678, 0x80000001]
+
+
+def clampfp():
+    cv = [0x7fc00000, 0xff800000, 0xbfc00000, 0x80000000, 0, 0x40200000, 0x7f800000]
+    dv = [0x7ff8000000000000, 0xfff0000000000000, 0xbff8000000000000, 0x8000000000000000, 0, 0x4004000000000000, 0x7ff0000000000000]
+    def val(b, w): return struct.unpack('<f' if w == 4 else '<d', struct.pack('<I' if w == 4 else '<Q', b))[0]
+    def mx(a, b, w): return a if val(a, w) > val(b, w) else b
+    def mn(a, b, w): return a if val(a, w) < val(b, w) else b
+    out = []
+    for n in range(343):
+        i, j, k = n // 49, n % 49 // 7, n % 7
+        out.append('%08x %016x' % (mn(mx(cv[i], cv[j], 4), cv[k], 4), mn(mx(dv[i], dv[j], 8), dv[k], 8)))
+    print('\n'.join(out))
+
+
+{'clampfp': clampfp, 'half8': half8, 'wave3': wave3, 'half': half, 'i32x4': i32x4, 'u32ops': u32ops, 'vec4ops': vec4ops, 'tex': tex, 'f32x4': f32x4, 'i32': i32, 'fpops': fpops, 'vecfp': vecfp, 'vecshift': vecshift, 'scalarfp': scalarfp}[sys.argv[1]]()
