@@ -1,0 +1,85 @@
+fn rec(%n: i64) -> i64 {
+entry:
+  %b: ptr = alloca 4096:i64
+  store.i64 %b, %n
+  %n1: i64 = add.i64 %n, 1:i64
+  %r: i64 = call rec(%n1)
+  %v: i64 = load.i64 %b
+  %s: i64 = add.i64 %r, %v
+  ret %s
+}
+
+fn t_rec(%arg: ptr) -> void {
+entry:
+  %r: i64 = call rec(0:i64)
+  store.i64 %arg, %r
+  ret
+}
+
+fn t_null(%arg: ptr) -> void {
+entry:
+  %z: ptr = inttoptr.ptr 24:i64
+  %v: i64 = load.i64 %z
+  store.i64 %arg, %v
+  ret
+}
+
+fn t_ok(%arg: ptr) -> void {
+entry:
+  %b: ptr = alloca 64:i64
+  store.i64 %b, 40:i64
+  %v: i64 = load.i64 %b
+  %w: i64 = add.i64 %v, 2:i64
+  store.i64 %arg, %w
+  ret
+}
+
+fn run_thread(%mode: i64, %slot: ptr) -> i64 {
+entry:
+  %m: i64 = syscall 9:i64, 0:i64, 262144:i64, 3:i64, 34:i64, -1:i64, 0:i64
+  %mp: ptr = inttoptr.ptr %m
+  %pr: i64 = syscall 10:i64, %m, 4096:i64, 0:i64
+  %top: ptr = ptradd.ptr %mp, 262144:i64
+  %tidp: ptr = ptradd.ptr %slot, 8:i64
+  %is0: bool = eq.i64 %mode, 0:i64
+  br %is0, s0, s1
+s0:
+  %t0: i64 = spawn t_rec, %top, %slot, %tidp
+  br join
+s1:
+  %is1: bool = eq.i64 %mode, 1:i64
+  br %is1, s1b, s2
+s1b:
+  %t1: i64 = spawn t_null, %top, %slot, %tidp
+  br join
+s2:
+  %t2: i64 = spawn t_ok, %top, %slot, %tidp
+  br join
+join:
+  %cur: i64 = atomic_load.i64 %tidp
+  %done: bool = eq.i64 %cur, 0:i64
+  br %done, out, wait
+wait:
+  %fw: i64 = syscall 202:i64, %tidp, 0:i64, %cur, 0:i64, 0:i64, 0:i64
+  br join
+out:
+  %v: i64 = load.i64 %slot
+  ret %v
+}
+
+fn main(%argc: i64, %argv: ptr, %envp: ptr) -> i64 {
+entry:
+  %slot: ptr = alloca 64:i64
+  store.i64 %slot, 0:i64
+  %tp: ptr = ptradd.ptr %slot, 8:i64
+  store.i64 %tp, 0:i64
+  %m1: bool = eq.i64 %argc, 1:i64
+  br %m1, mainrec, other
+mainrec:
+  %r: i64 = call rec(0:i64)
+  ret %r
+other:
+  %mode: i64 = sub.i64 %argc, 2:i64
+  %v: i64 = call run_thread(%mode, %slot)
+  ret %v
+}

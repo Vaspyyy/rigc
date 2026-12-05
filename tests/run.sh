@@ -1193,6 +1193,29 @@ W3SEGV
 $R "$T/w3_segv.rig" -o "$T/w3_segv_on" --stack-guard && o=$("$T/w3_segv_on" 2>&1); c=$?
 [ "$c" = 139 ] && python3 -c 'import json,sys; d=json.loads(sys.argv[1]); assert d["err"]=="segfault" and int(d["fault_addr"],16)==74560 and int(d["rip"],16)>=0x400000' "$o" 2>/dev/null \
   && ok wave3_ops:sg_segfault_json || bad wave3_ops:sg_segfault_json "exit $c $o"
+for f in "" "--regs 0 --threads 3 --chunk 1"; do
+  $R tests/rig/sg_segv.rig -o "$T/sg_segv" --stack-guard $f && $R tests/rig/sg_segv.rig --stack-guard $f --map > "$T/sg_segv.map" || { bad "sg_segv:compile:$f" x; continue; }
+  for m in "main_overflow rec" "thread_overflow:a rec" "thread_null:a:b t_null"; do
+    set -- $m; nm=${1%%:*}; args=$(echo "$1" | cut -s -d: -f2- | tr : ' ')
+    o=$(timeout 30 "$T/sg_segv" $args 2>&1); c=$?
+    [ "$c" = 139 ] && python3 - "$o" "$T/sg_segv.map" "$2" "$nm" <<'PY' && ok "sg_segv:$nm:${f:-default}" || bad "sg_segv:$nm:${f:-default}" "exit $c $o"
+import json, sys
+o, mp, fn, nm = sys.argv[1:]
+assert "\n" not in o
+d = json.loads(o)
+f = [x for x in json.load(open(mp))["fns"] if x["name"] == fn][0]
+rip, fa = int(d["rip"], 16), int(d["fault_addr"], 16)
+assert d["err"] == "segfault" and list(d) == ["err", "fault_addr", "rip"] and f["addr"] <= rip < f["addr"] + f["size"]
+assert fa == 24 if nm == "thread_null" else fa > 0x7f0000000000
+PY
+  done
+  o=$(timeout 30 "$T/sg_segv" a b c 2>&1); c=$?
+  [ "$c" = 42 ] && [ -z "$o" ] && ok "sg_segv:guarded_thread_ok:${f:-default}" || bad "sg_segv:guarded_thread_ok:${f:-default}" "exit $c $o"
+done
+$R tests/rig/sg_segv.rig -o "$T/sg_segv_off" && o=$(timeout 30 "$T/sg_segv_off" a b c 2>&1); c=$?
+[ "$c" = 42 ] && [ -z "$o" ] && ok sg_segv:plain_thread_ok || bad sg_segv:plain_thread_ok "exit $c $o"
+d=$(dis "$T/sg_segv"); n=$(echo "$d" | grep -cE 'mov +eax,0x83$')
+[ "$n" = 4 ] && ! dis "$T/sg_segv_off" | grep -qE 'mov +eax,0x83$' && ok sg_segv:sigaltstack_only_guarded || bad sg_segv:sigaltstack_only_guarded "$n"
 $R "$T/w3_segv.rig" -o "$T/w3_segv_off" && o_off=$("$T/w3_segv_off" 2>&1); c_off=$?
 sz_on=$(wc -c < "$T/w3_segv_on"); sz_off=$(wc -c < "$T/w3_segv_off")
 [ "$c_off" != 0 ] && [ -z "$o_off" ] && [ "$sz_off" -lt "$sz_on" ] && nops w3_segv_off 'a5 a5 a5 a5' && ok wave3_ops:sg_off_clean || bad wave3_ops:sg_off_clean "c=$c_off o=$o_off sz=$sz_off/$sz_on"
