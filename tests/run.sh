@@ -1224,8 +1224,10 @@ done
 $R tests/rig/sg_segv.rig -o "$T/sg_segv_off" && o=$(timeout 30 "$T/sg_segv_off" a b c 2>&1); c=$?
 [ "$c" = 42 ] && [ -z "$o" ] && ok sg_segv:plain_thread_ok || bad sg_segv:plain_thread_ok "exit $c $o"
 printf 'fn main() -> i64 {\nentry:\n  %%z: ptr = inttoptr.ptr 24:i64\n  %%v: i64 = load.i64 %%z\n  ret %%v\n}\n' > "$T/sg_null.rig"
-$R "$T/sg_null.rig" -o "$T/sg_null" --stack-guard && o=$( (ulimit -v 192 && "$T/sg_null") 2>&1); c=$?
-[ "$c" = 139 ] && [ "$o" = '{"err":"segfault","fault_addr":"0x18","rip":"0x400086"}' ] && ok sg_segv:no_altstack_memory_still_reports || bad sg_segv:no_altstack_memory_still_reports "exit $c $o"
+if command -v prlimit >/dev/null; then
+  $R "$T/sg_null.rig" -o "$T/sg_null" --stack-guard && o=$(prlimit --as=196608 "$T/sg_null" 2>&1); c=$?
+  [ "$c" = 139 ] && [ "$o" = '{"err":"segfault","fault_addr":"0x18","rip":"0x400086"}' ] && ok sg_segv:no_altstack_memory_still_reports || bad sg_segv:no_altstack_memory_still_reports "exit $c $o"
+else echo '{"test":"sg_segv:no_altstack_memory_still_reports","skipped":"no prlimit"}'; fi
 d=$(dis "$T/sg_segv"); n=$(echo "$d" | grep -cE 'mov +eax,0x83$')
 [ "$n" = 4 ] && ! dis "$T/sg_segv_off" | grep -qE 'mov +eax,0x83$' && ok sg_segv:sigaltstack_only_guarded || bad sg_segv:sigaltstack_only_guarded "$n"
 $R "$T/w3_segv.rig" -o "$T/w3_segv_off" && o_off=$("$T/w3_segv_off" 2>&1); c_off=$?
