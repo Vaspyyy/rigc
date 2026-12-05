@@ -613,9 +613,11 @@ closed 0" ] && ok gpu:slots:machine_env_overrides_config || bad gpu:slots:machin
     t0=$(date +%s); o2=$(env -u RIGVK_GPU_SLOTS RIGVK_GPU_SLOT_DIR="$DJ" timeout 10 $RV --slot -- sh -c 'echo "$RIGVK_GPU_SLOTS|${RIGVK_GPU_SLOT_RESERVATION-none}"'); wc2=$?
     env -u RIGVK_GPU_SLOTS -u RIGVK_GPU_SLOT_RESERVATION RIGVK_GPU_SLOT_DIR="$DJ" timeout 10 $RV --slot -- true; wc3=$?; t1=$(date +%s)
     o3=$(env -u RIGVK_GPU_SLOTS RIGVK_GPU_SLOT_WAIT_MS=500 RIGVK_GPU_SLOT_DIR="$DJ" timeout 60 $RV --slot -- "$SH" $RV 0 0 0 2>"$T/sl.err")
+    o4=$(env -u RIGVK_GPU_SLOTS RIGVK_GPU_SLOT_RESERVATION= RIGVK_GPU_SLOT_WAIT_MS=500 RIGVK_GPU_SLOT_DIR="$DJ" timeout 60 $RV --slot --ctx 1 -- true 2>&1); wc4=$?
     kill -TERM $wpid; wait $wpid 2>/dev/null
     [ "$(cat "$T/sl.j")" = "machine h" ] && [ "$wc" = 125 ] && echo "$o" | grep -qE '^\{"err":"rigvk_slot","reason":"timeout",.*"blocked":"ctx",.*"ctx_used":2,"ctx_total":2,' \
       && ok gpu:slots:unset_wrapper_joins_machine || bad gpu:slots:unset_wrapper_joins_machine "$(cat "$T/sl.j") $wc $o"
+    [ "$wc4" = 125 ] && echo "$o4" | grep -qE '^\{"err":"rigvk_slot","reason":"timeout",.*"blocked":"ctx",' && ok gpu:slots:empty_reservation_var_joins_machine || bad gpu:slots:empty_reservation_var_joins_machine "$wc4 $o4"
     [ "$wc2" = 0 ] && [ "$o2" = "machine|none" ] && [ "$wc3" = 0 ] && [ $((t1 - t0)) -lt 5 ] && [ "$o3" = "open st=-3" ] && grep -qE '^\{"err":"rigvk_slot","reason":"timeout",.*"blocked":"ctx",' "$T/sl.err" \
       && ok gpu:slots:unset_bare_wrapper_queues_sessions || bad gpu:slots:unset_bare_wrapper_queues_sessions "$wc2 $o2 $wc3 $((t1 - t0)) $o3 $(head -c 200 "$T/sl.err")"
     D=$T/slots_res; rm -rf "$D"
@@ -1221,6 +1223,9 @@ PY
 done
 $R tests/rig/sg_segv.rig -o "$T/sg_segv_off" && o=$(timeout 30 "$T/sg_segv_off" a b c 2>&1); c=$?
 [ "$c" = 42 ] && [ -z "$o" ] && ok sg_segv:plain_thread_ok || bad sg_segv:plain_thread_ok "exit $c $o"
+printf 'fn main() -> i64 {\nentry:\n  %%z: ptr = inttoptr.ptr 24:i64\n  %%v: i64 = load.i64 %%z\n  ret %%v\n}\n' > "$T/sg_null.rig"
+$R "$T/sg_null.rig" -o "$T/sg_null" --stack-guard && o=$( (ulimit -v 192 && "$T/sg_null") 2>&1); c=$?
+[ "$c" = 139 ] && [ "$o" = '{"err":"segfault","fault_addr":"0x18","rip":"0x400086"}' ] && ok sg_segv:no_altstack_memory_still_reports || bad sg_segv:no_altstack_memory_still_reports "exit $c $o"
 d=$(dis "$T/sg_segv"); n=$(echo "$d" | grep -cE 'mov +eax,0x83$')
 [ "$n" = 4 ] && ! dis "$T/sg_segv_off" | grep -qE 'mov +eax,0x83$' && ok sg_segv:sigaltstack_only_guarded || bad sg_segv:sigaltstack_only_guarded "$n"
 $R "$T/w3_segv.rig" -o "$T/w3_segv_off" && o_off=$("$T/w3_segv_off" 2>&1); c_off=$?

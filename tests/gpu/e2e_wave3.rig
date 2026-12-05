@@ -110,7 +110,6 @@ opened:
   call setpc(%pc, %afin, %aiin, %awords, %aout)
   %name: ptr = str "w3k\0"
   %st: i64 = call gpu_dispatch(%g, %name, 1:i64, 1:i64, 1:i64)
-  call gpu_close(%g)
   %stok: bool = eq.i64 %st, 0:i64
   br %stok, cpu, e11
 cpu:
@@ -130,11 +129,14 @@ cb:
   %i2: i64 = add.i64 %i, 1:i64
   br %same, cmp(%i2), e12
 good:
+  call gpu_close(%g)
   ret 0:i64
 e10:
   ret 10:i64
 e11:
+  call gpu_close(%g)
   ret 11:i64
 e12:
+  call gpu_close(%g)
   ret 12:i64
 }

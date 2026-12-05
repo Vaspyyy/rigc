@@ -2989,7 +2989,8 @@ static int slot_wrap(int argc, char **argv) {
   trace_time = getenv("RIGVK_TIME") != NULL;
   slot_is_wrapper = 1;
   int bare = 0;
-  if (!getenv("RIGVK_GPU_SLOTS") && !getenv("RIGVK_GPU_SLOT_RESERVATION")) {
+  const char *wres = getenv("RIGVK_GPU_SLOT_RESERVATION");
+  if (!getenv("RIGVK_GPU_SLOTS") && !(wres && *wres)) {
     setenv("RIGVK_GPU_SLOTS", "machine", 1);
     bare = !sized;
   }
