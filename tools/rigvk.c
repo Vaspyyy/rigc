@@ -2974,10 +2974,11 @@ static pid_t wrap_child;
 static void wrap_forward(int sig) { if (wrap_child > 0) kill(-wrap_child, sig); }
 static int slot_wrap(int argc, char **argv) {
   long cctx = 1, cvram = 0;
-  int i = 2;
+  int i = 2, sized = 0;
   for (; i < argc && strcmp(argv[i], "--"); ++i) {
     char *end = NULL;
     long *dst = !strcmp(argv[i], "--ctx") ? &cctx : !strcmp(argv[i], "--vram-mb") ? &cvram : NULL;
+    sized = 1;
     if (!dst || i + 1 >= argc) { fprintf(stderr, "{\"err\":\"rigvk_slot\",\"reason\":\"usage\"}\n"); return 2; }
     errno = 0;
     *dst = strtol(argv[++i], &end, 10);
@@ -2987,7 +2988,12 @@ static int slot_wrap(int argc, char **argv) {
   char **cmd = argv + i + 1;
   trace_time = getenv("RIGVK_TIME") != NULL;
   slot_is_wrapper = 1;
-  slot_take((uint64_t)getpid(), cctx, cvram);
+  int bare = 0;
+  if (!getenv("RIGVK_GPU_SLOTS") && !getenv("RIGVK_GPU_SLOT_RESERVATION")) {
+    setenv("RIGVK_GPU_SLOTS", "machine", 1);
+    bare = !sized;
+  }
+  if (!bare) slot_take((uint64_t)getpid(), cctx, cvram);
   if (slot_token[0]) {
     setenv("RIGVK_GPU_SLOT_RESERVATION", slot_token, 1);
     setenv("RIGVK_GPU_SLOT_DIR", slot_dirpath, 1);

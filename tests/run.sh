@@ -602,8 +602,20 @@ closed 0" ] && ok gpu:slots:machine_env_overrides_config || bad gpu:slots:machin
     o2=$(RIGVK_GPU_SLOTS=machine RIGVK_GPU_SLOT_CTX=8 RIGVK_GPU_SLOT_WAIT_MS=0 RIGVK_GPU_SLOT_DIR="$D" timeout 60 "$SH" $RV 0 0 0 2>&1)
     [ "$wc" = 127 ] && [ "$o" = '{"err":"rigvk_slot","reason":"exec","errno":2}' ] && [ "$(echo "$o2" | head -1)" = "open st=0" ] && ok gpu:slots:wrapper_exec_failure_frees || bad gpu:slots:wrapper_exec_failure_frees "$wc $o / $o2"
     RIGVK_GPU_SLOTS=machine RIGVK_GPU_SLOT_DIR="$D" $RV --slot -- sh -c 'exit 7'; wc=$?
-    env -u RIGVK_GPU_SLOTS RIGVK_GPU_SLOT_DIR="$T/slots_wrap_unset" $RV --slot --ctx 3 -- sh -c 'exit 5'; wc2=$?
-    [ "$wc" = 7 ] && [ "$wc2" = 5 ] && [ ! -e "$T/slots_wrap_unset" ] && ok gpu:slots:wrapper_exit_code || bad gpu:slots:wrapper_exit_code "$wc $wc2"
+    rm -rf "$T/slots_wrap_off"; RIGVK_GPU_SLOTS= RIGVK_GPU_SLOT_DIR="$T/slots_wrap_off" $RV --slot --ctx 3 -- sh -c 'exit 5'; wc2=$?
+    [ "$wc" = 7 ] && [ "$wc2" = 5 ] && [ ! -e "$T/slots_wrap_off" ] && ok gpu:slots:wrapper_exit_code || bad gpu:slots:wrapper_exit_code "$wc $wc2"
+    DJ=$T/slots_join; rm -rf "$DJ" "$T/sl.j"; mkdir -m 700 "$DJ"; printf 'ctx=2\nvram_mb=1000\n' > "$DJ/config"
+    env -u RIGVK_GPU_SLOTS RIGVK_GPU_SLOT_DIR="$DJ" $RV --slot --ctx 2 -- sh -c 'echo "$RIGVK_GPU_SLOTS ${RIGVK_GPU_SLOT_RESERVATION%%-*}" > "$1.t"; mv "$1.t" "$1"; exec sleep 300' sh "$T/sl.j" & wpid=$!
+    slot_wait_file "$T/sl.j"
+    o=$(env -u RIGVK_GPU_SLOTS RIGVK_GPU_SLOT_WAIT_MS=500 RIGVK_GPU_SLOT_DIR="$DJ" timeout 60 $RV --slot --ctx 1 -- true 2>&1); wc=$?
+    t0=$(date +%s); o2=$(env -u RIGVK_GPU_SLOTS RIGVK_GPU_SLOT_DIR="$DJ" timeout 10 $RV --slot -- sh -c 'echo "$RIGVK_GPU_SLOTS|${RIGVK_GPU_SLOT_RESERVATION-none}"'); wc2=$?
+    env -u RIGVK_GPU_SLOTS -u RIGVK_GPU_SLOT_RESERVATION RIGVK_GPU_SLOT_DIR="$DJ" timeout 10 $RV --slot -- true; wc3=$?; t1=$(date +%s)
+    o3=$(env -u RIGVK_GPU_SLOTS RIGVK_GPU_SLOT_WAIT_MS=500 RIGVK_GPU_SLOT_DIR="$DJ" timeout 60 $RV --slot -- "$SH" $RV 0 0 0 2>"$T/sl.err")
+    kill -TERM $wpid; wait $wpid 2>/dev/null
+    [ "$(cat "$T/sl.j")" = "machine h" ] && [ "$wc" = 125 ] && echo "$o" | grep -qE '^\{"err":"rigvk_slot","reason":"timeout",.*"blocked":"ctx",.*"ctx_used":2,"ctx_total":2,' \
+      && ok gpu:slots:unset_wrapper_joins_machine || bad gpu:slots:unset_wrapper_joins_machine "$(cat "$T/sl.j") $wc $o"
+    [ "$wc2" = 0 ] && [ "$o2" = "machine|none" ] && [ "$wc3" = 0 ] && [ $((t1 - t0)) -lt 5 ] && [ "$o3" = "open st=-3" ] && grep -qE '^\{"err":"rigvk_slot","reason":"timeout",.*"blocked":"ctx",' "$T/sl.err" \
+      && ok gpu:slots:unset_bare_wrapper_queues_sessions || bad gpu:slots:unset_bare_wrapper_queues_sessions "$wc2 $o2 $wc3 $((t1 - t0)) $o3 $(head -c 200 "$T/sl.err")"
     D=$T/slots_res; rm -rf "$D"
     o=$(RIGVK_GPU_SLOTS=machine RIGVK_GPU_SLOT_CTX_TOTAL=2 RIGVK_GPU_SLOT_WAIT_MS=2000 RIGVK_GPU_SLOT_DIR="$D" timeout 60 $RV --slot --ctx 2 --vram-mb 100 -- sh -c '
       S=$1; RV=$2; T=$3
