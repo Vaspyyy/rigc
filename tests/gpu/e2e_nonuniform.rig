@@ -421,7 +421,6 @@ created:
   %dl0: i64 = call gpu_add_tex_download(%g, 128:i64, 0:i64, %aimg)
   %dl1: i64 = call gpu_add_tex_download(%g, 129:i64, 0:i64, %aimg1)
   %st: i64 = call gpu_submit(%g)
-  call gpu_close(%g)
   %stok: bool = eq.i64 %st, 0:i64
   br %stok, cpu, e11
 cpu:
@@ -437,12 +436,15 @@ cpu:
   %ok: bool = eq.i64 %bad, 0:i64
   br %ok, good, e12
 good:
+  call gpu_close(%g)
   ret 0:i64
 e10:
   ret 10:i64
 e11:
+  call gpu_close(%g)
   ret 11:i64
 e12:
+  call gpu_close(%g)
   ret 12:i64
 e13:
   call gpu_close(%g)
