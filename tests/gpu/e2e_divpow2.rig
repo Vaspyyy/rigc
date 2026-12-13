@@ -1,0 +1,955 @@
+import "std/gpu.rig"
+import "std/kcpu.rig"
+import "std/mem.rig"
+
+fn load_axis(%base: ptr, %axis: i64) -> i64
+  effects [pure, leaf]
+{
+entry:
+  %o: i64 = mul.i64 %axis, 8:i64
+  %p: ptr = ptradd.ptr %base, %o
+  %v: i64 = load.i64 %p
+  ret %v
+}
+
+fn half_axis(%base: ptr, %axis: i64) -> i64
+  effects [pure]
+{
+entry:
+  %n: i64 = call load_axis(%base, %axis)
+  %n1: i64 = add.i64 %n, 1:i64
+  %h: i64 = div.i64 %n1, 2:i64
+  ret %h
+}
+
+kernel fn lvn(%buf: ptr, %out: ptr) -> void
+  workgroup [64, 1, 1]
+{
+entry:
+  %wg32: i32 = group_id.i32 0:i64
+  %lid32: i32 = local_id.i32 0:i64
+  %nx: i64 = call half_axis(%buf, 0:i64)
+  %ny: i64 = call half_axis(%buf, 1:i64)
+  %nz: i64 = call half_axis(%buf, 2:i64)
+  %nx3: i64 = add.i64 %nx, 3:i64
+  %ny3: i64 = add.i64 %ny, 3:i64
+  %bx: i64 = shr.i64 %nx3, 2:i64
+  %by: i64 = shr.i64 %ny3, 2:i64
+  %bx32: i32 = trunc.i32 %bx
+  %by32: i32 = trunc.i32 %by
+  %tx32: i32 = rem.i32 %wg32, %bx32
+  %wq32: i32 = div.i32 %wg32, %bx32
+  %ty32: i32 = rem.i32 %wq32, %by32
+  %tz32: i32 = div.i32 %wq32, %by32
+  %is0: bool = eq.i32 %lid32, 0:i32
+  %isw: bool = eq.i32 %wg32, 214:i32
+  %go: bool = and.bool %is0, %isw
+  br %go, wr, done
+wr:
+  %p1: ptr = ptradd.ptr %out, 8:i64
+  %p2: ptr = ptradd.ptr %out, 16:i64
+  %p3: ptr = ptradd.ptr %out, 24:i64
+  %p4: ptr = ptradd.ptr %out, 32:i64
+  %p5: ptr = ptradd.ptr %out, 40:i64
+  %p6: ptr = ptradd.ptr %out, 48:i64
+  %p7: ptr = ptradd.ptr %out, 56:i64
+  %tx: i64 = sext.i64 %tx32
+  %ty: i64 = sext.i64 %ty32
+  %tz: i64 = sext.i64 %tz32
+  store.i64 %out, %nx
+  store.i64 %p1, %ny
+  store.i64 %p2, %nz
+  store.i64 %p3, %bx
+  store.i64 %p4, %by
+  store.i64 %p5, %tx
+  store.i64 %p6, %ty
+  store.i64 %p7, %tz
+  br done
+done:
+  ret
+}
+
+fn dv64(%v: i64, %o: ptr) -> void {
+entry:
+  %div0: i64 = div.i64 %v, 2:i64
+  %divp0: ptr = ptradd.ptr %o, 0:i64
+  store.i64 %divp0, %div0
+  %rem0: i64 = rem.i64 %v, 2:i64
+  %remp0: ptr = ptradd.ptr %o, 8:i64
+  store.i64 %remp0, %rem0
+  %div1: i64 = div.i64 %v, 4:i64
+  %divp1: ptr = ptradd.ptr %o, 16:i64
+  store.i64 %divp1, %div1
+  %rem1: i64 = rem.i64 %v, 4:i64
+  %remp1: ptr = ptradd.ptr %o, 24:i64
+  store.i64 %remp1, %rem1
+  %div2: i64 = div.i64 %v, 8:i64
+  %divp2: ptr = ptradd.ptr %o, 32:i64
+  store.i64 %divp2, %div2
+  %rem2: i64 = rem.i64 %v, 8:i64
+  %remp2: ptr = ptradd.ptr %o, 40:i64
+  store.i64 %remp2, %rem2
+  %div3: i64 = div.i64 %v, 16:i64
+  %divp3: ptr = ptradd.ptr %o, 48:i64
+  store.i64 %divp3, %div3
+  %rem3: i64 = rem.i64 %v, 16:i64
+  %remp3: ptr = ptradd.ptr %o, 56:i64
+  store.i64 %remp3, %rem3
+  %div4: i64 = div.i64 %v, 32:i64
+  %divp4: ptr = ptradd.ptr %o, 64:i64
+  store.i64 %divp4, %div4
+  %rem4: i64 = rem.i64 %v, 32:i64
+  %remp4: ptr = ptradd.ptr %o, 72:i64
+  store.i64 %remp4, %rem4
+  %div5: i64 = div.i64 %v, 64:i64
+  %divp5: ptr = ptradd.ptr %o, 80:i64
+  store.i64 %divp5, %div5
+  %rem5: i64 = rem.i64 %v, 64:i64
+  %remp5: ptr = ptradd.ptr %o, 88:i64
+  store.i64 %remp5, %rem5
+  %div6: i64 = div.i64 %v, 128:i64
+  %divp6: ptr = ptradd.ptr %o, 96:i64
+  store.i64 %divp6, %div6
+  %rem6: i64 = rem.i64 %v, 128:i64
+  %remp6: ptr = ptradd.ptr %o, 104:i64
+  store.i64 %remp6, %rem6
+  %div7: i64 = div.i64 %v, 256:i64
+  %divp7: ptr = ptradd.ptr %o, 112:i64
+  store.i64 %divp7, %div7
+  %rem7: i64 = rem.i64 %v, 256:i64
+  %remp7: ptr = ptradd.ptr %o, 120:i64
+  store.i64 %remp7, %rem7
+  %div8: i64 = div.i64 %v, 512:i64
+  %divp8: ptr = ptradd.ptr %o, 128:i64
+  store.i64 %divp8, %div8
+  %rem8: i64 = rem.i64 %v, 512:i64
+  %remp8: ptr = ptradd.ptr %o, 136:i64
+  store.i64 %remp8, %rem8
+  %div9: i64 = div.i64 %v, 1024:i64
+  %divp9: ptr = ptradd.ptr %o, 144:i64
+  store.i64 %divp9, %div9
+  %rem9: i64 = rem.i64 %v, 1024:i64
+  %remp9: ptr = ptradd.ptr %o, 152:i64
+  store.i64 %remp9, %rem9
+  %div10: i64 = div.i64 %v, 2048:i64
+  %divp10: ptr = ptradd.ptr %o, 160:i64
+  store.i64 %divp10, %div10
+  %rem10: i64 = rem.i64 %v, 2048:i64
+  %remp10: ptr = ptradd.ptr %o, 168:i64
+  store.i64 %remp10, %rem10
+  %div11: i64 = div.i64 %v, 4096:i64
+  %divp11: ptr = ptradd.ptr %o, 176:i64
+  store.i64 %divp11, %div11
+  %rem11: i64 = rem.i64 %v, 4096:i64
+  %remp11: ptr = ptradd.ptr %o, 184:i64
+  store.i64 %remp11, %rem11
+  %div12: i64 = div.i64 %v, 8192:i64
+  %divp12: ptr = ptradd.ptr %o, 192:i64
+  store.i64 %divp12, %div12
+  %rem12: i64 = rem.i64 %v, 8192:i64
+  %remp12: ptr = ptradd.ptr %o, 200:i64
+  store.i64 %remp12, %rem12
+  %div13: i64 = div.i64 %v, 16384:i64
+  %divp13: ptr = ptradd.ptr %o, 208:i64
+  store.i64 %divp13, %div13
+  %rem13: i64 = rem.i64 %v, 16384:i64
+  %remp13: ptr = ptradd.ptr %o, 216:i64
+  store.i64 %remp13, %rem13
+  %div14: i64 = div.i64 %v, 32768:i64
+  %divp14: ptr = ptradd.ptr %o, 224:i64
+  store.i64 %divp14, %div14
+  %rem14: i64 = rem.i64 %v, 32768:i64
+  %remp14: ptr = ptradd.ptr %o, 232:i64
+  store.i64 %remp14, %rem14
+  %div15: i64 = div.i64 %v, 65536:i64
+  %divp15: ptr = ptradd.ptr %o, 240:i64
+  store.i64 %divp15, %div15
+  %rem15: i64 = rem.i64 %v, 65536:i64
+  %remp15: ptr = ptradd.ptr %o, 248:i64
+  store.i64 %remp15, %rem15
+  %div16: i64 = div.i64 %v, 131072:i64
+  %divp16: ptr = ptradd.ptr %o, 256:i64
+  store.i64 %divp16, %div16
+  %rem16: i64 = rem.i64 %v, 131072:i64
+  %remp16: ptr = ptradd.ptr %o, 264:i64
+  store.i64 %remp16, %rem16
+  %div17: i64 = div.i64 %v, 262144:i64
+  %divp17: ptr = ptradd.ptr %o, 272:i64
+  store.i64 %divp17, %div17
+  %rem17: i64 = rem.i64 %v, 262144:i64
+  %remp17: ptr = ptradd.ptr %o, 280:i64
+  store.i64 %remp17, %rem17
+  %div18: i64 = div.i64 %v, 524288:i64
+  %divp18: ptr = ptradd.ptr %o, 288:i64
+  store.i64 %divp18, %div18
+  %rem18: i64 = rem.i64 %v, 524288:i64
+  %remp18: ptr = ptradd.ptr %o, 296:i64
+  store.i64 %remp18, %rem18
+  %div19: i64 = div.i64 %v, 1048576:i64
+  %divp19: ptr = ptradd.ptr %o, 304:i64
+  store.i64 %divp19, %div19
+  %rem19: i64 = rem.i64 %v, 1048576:i64
+  %remp19: ptr = ptradd.ptr %o, 312:i64
+  store.i64 %remp19, %rem19
+  %div20: i64 = div.i64 %v, 2097152:i64
+  %divp20: ptr = ptradd.ptr %o, 320:i64
+  store.i64 %divp20, %div20
+  %rem20: i64 = rem.i64 %v, 2097152:i64
+  %remp20: ptr = ptradd.ptr %o, 328:i64
+  store.i64 %remp20, %rem20
+  %div21: i64 = div.i64 %v, 4194304:i64
+  %divp21: ptr = ptradd.ptr %o, 336:i64
+  store.i64 %divp21, %div21
+  %rem21: i64 = rem.i64 %v, 4194304:i64
+  %remp21: ptr = ptradd.ptr %o, 344:i64
+  store.i64 %remp21, %rem21
+  %div22: i64 = div.i64 %v, 8388608:i64
+  %divp22: ptr = ptradd.ptr %o, 352:i64
+  store.i64 %divp22, %div22
+  %rem22: i64 = rem.i64 %v, 8388608:i64
+  %remp22: ptr = ptradd.ptr %o, 360:i64
+  store.i64 %remp22, %rem22
+  %div23: i64 = div.i64 %v, 16777216:i64
+  %divp23: ptr = ptradd.ptr %o, 368:i64
+  store.i64 %divp23, %div23
+  %rem23: i64 = rem.i64 %v, 16777216:i64
+  %remp23: ptr = ptradd.ptr %o, 376:i64
+  store.i64 %remp23, %rem23
+  %div24: i64 = div.i64 %v, 33554432:i64
+  %divp24: ptr = ptradd.ptr %o, 384:i64
+  store.i64 %divp24, %div24
+  %rem24: i64 = rem.i64 %v, 33554432:i64
+  %remp24: ptr = ptradd.ptr %o, 392:i64
+  store.i64 %remp24, %rem24
+  %div25: i64 = div.i64 %v, 67108864:i64
+  %divp25: ptr = ptradd.ptr %o, 400:i64
+  store.i64 %divp25, %div25
+  %rem25: i64 = rem.i64 %v, 67108864:i64
+  %remp25: ptr = ptradd.ptr %o, 408:i64
+  store.i64 %remp25, %rem25
+  %div26: i64 = div.i64 %v, 134217728:i64
+  %divp26: ptr = ptradd.ptr %o, 416:i64
+  store.i64 %divp26, %div26
+  %rem26: i64 = rem.i64 %v, 134217728:i64
+  %remp26: ptr = ptradd.ptr %o, 424:i64
+  store.i64 %remp26, %rem26
+  %div27: i64 = div.i64 %v, 268435456:i64
+  %divp27: ptr = ptradd.ptr %o, 432:i64
+  store.i64 %divp27, %div27
+  %rem27: i64 = rem.i64 %v, 268435456:i64
+  %remp27: ptr = ptradd.ptr %o, 440:i64
+  store.i64 %remp27, %rem27
+  %div28: i64 = div.i64 %v, 536870912:i64
+  %divp28: ptr = ptradd.ptr %o, 448:i64
+  store.i64 %divp28, %div28
+  %rem28: i64 = rem.i64 %v, 536870912:i64
+  %remp28: ptr = ptradd.ptr %o, 456:i64
+  store.i64 %remp28, %rem28
+  %div29: i64 = div.i64 %v, 1073741824:i64
+  %divp29: ptr = ptradd.ptr %o, 464:i64
+  store.i64 %divp29, %div29
+  %rem29: i64 = rem.i64 %v, 1073741824:i64
+  %remp29: ptr = ptradd.ptr %o, 472:i64
+  store.i64 %remp29, %rem29
+  %div30: i64 = div.i64 %v, 2147483648:i64
+  %divp30: ptr = ptradd.ptr %o, 480:i64
+  store.i64 %divp30, %div30
+  %rem30: i64 = rem.i64 %v, 2147483648:i64
+  %remp30: ptr = ptradd.ptr %o, 488:i64
+  store.i64 %remp30, %rem30
+  %div31: i64 = div.i64 %v, 4294967296:i64
+  %divp31: ptr = ptradd.ptr %o, 496:i64
+  store.i64 %divp31, %div31
+  %rem31: i64 = rem.i64 %v, 4294967296:i64
+  %remp31: ptr = ptradd.ptr %o, 504:i64
+  store.i64 %remp31, %rem31
+  %div32: i64 = div.i64 %v, 8589934592:i64
+  %divp32: ptr = ptradd.ptr %o, 512:i64
+  store.i64 %divp32, %div32
+  %rem32: i64 = rem.i64 %v, 8589934592:i64
+  %remp32: ptr = ptradd.ptr %o, 520:i64
+  store.i64 %remp32, %rem32
+  %div33: i64 = div.i64 %v, 17179869184:i64
+  %divp33: ptr = ptradd.ptr %o, 528:i64
+  store.i64 %divp33, %div33
+  %rem33: i64 = rem.i64 %v, 17179869184:i64
+  %remp33: ptr = ptradd.ptr %o, 536:i64
+  store.i64 %remp33, %rem33
+  %div34: i64 = div.i64 %v, 34359738368:i64
+  %divp34: ptr = ptradd.ptr %o, 544:i64
+  store.i64 %divp34, %div34
+  %rem34: i64 = rem.i64 %v, 34359738368:i64
+  %remp34: ptr = ptradd.ptr %o, 552:i64
+  store.i64 %remp34, %rem34
+  %div35: i64 = div.i64 %v, 68719476736:i64
+  %divp35: ptr = ptradd.ptr %o, 560:i64
+  store.i64 %divp35, %div35
+  %rem35: i64 = rem.i64 %v, 68719476736:i64
+  %remp35: ptr = ptradd.ptr %o, 568:i64
+  store.i64 %remp35, %rem35
+  %div36: i64 = div.i64 %v, 137438953472:i64
+  %divp36: ptr = ptradd.ptr %o, 576:i64
+  store.i64 %divp36, %div36
+  %rem36: i64 = rem.i64 %v, 137438953472:i64
+  %remp36: ptr = ptradd.ptr %o, 584:i64
+  store.i64 %remp36, %rem36
+  %div37: i64 = div.i64 %v, 274877906944:i64
+  %divp37: ptr = ptradd.ptr %o, 592:i64
+  store.i64 %divp37, %div37
+  %rem37: i64 = rem.i64 %v, 274877906944:i64
+  %remp37: ptr = ptradd.ptr %o, 600:i64
+  store.i64 %remp37, %rem37
+  %div38: i64 = div.i64 %v, 549755813888:i64
+  %divp38: ptr = ptradd.ptr %o, 608:i64
+  store.i64 %divp38, %div38
+  %rem38: i64 = rem.i64 %v, 549755813888:i64
+  %remp38: ptr = ptradd.ptr %o, 616:i64
+  store.i64 %remp38, %rem38
+  %div39: i64 = div.i64 %v, 1099511627776:i64
+  %divp39: ptr = ptradd.ptr %o, 624:i64
+  store.i64 %divp39, %div39
+  %rem39: i64 = rem.i64 %v, 1099511627776:i64
+  %remp39: ptr = ptradd.ptr %o, 632:i64
+  store.i64 %remp39, %rem39
+  %div40: i64 = div.i64 %v, 2199023255552:i64
+  %divp40: ptr = ptradd.ptr %o, 640:i64
+  store.i64 %divp40, %div40
+  %rem40: i64 = rem.i64 %v, 2199023255552:i64
+  %remp40: ptr = ptradd.ptr %o, 648:i64
+  store.i64 %remp40, %rem40
+  %div41: i64 = div.i64 %v, 4398046511104:i64
+  %divp41: ptr = ptradd.ptr %o, 656:i64
+  store.i64 %divp41, %div41
+  %rem41: i64 = rem.i64 %v, 4398046511104:i64
+  %remp41: ptr = ptradd.ptr %o, 664:i64
+  store.i64 %remp41, %rem41
+  %div42: i64 = div.i64 %v, 8796093022208:i64
+  %divp42: ptr = ptradd.ptr %o, 672:i64
+  store.i64 %divp42, %div42
+  %rem42: i64 = rem.i64 %v, 8796093022208:i64
+  %remp42: ptr = ptradd.ptr %o, 680:i64
+  store.i64 %remp42, %rem42
+  %div43: i64 = div.i64 %v, 17592186044416:i64
+  %divp43: ptr = ptradd.ptr %o, 688:i64
+  store.i64 %divp43, %div43
+  %rem43: i64 = rem.i64 %v, 17592186044416:i64
+  %remp43: ptr = ptradd.ptr %o, 696:i64
+  store.i64 %remp43, %rem43
+  %div44: i64 = div.i64 %v, 35184372088832:i64
+  %divp44: ptr = ptradd.ptr %o, 704:i64
+  store.i64 %divp44, %div44
+  %rem44: i64 = rem.i64 %v, 35184372088832:i64
+  %remp44: ptr = ptradd.ptr %o, 712:i64
+  store.i64 %remp44, %rem44
+  %div45: i64 = div.i64 %v, 70368744177664:i64
+  %divp45: ptr = ptradd.ptr %o, 720:i64
+  store.i64 %divp45, %div45
+  %rem45: i64 = rem.i64 %v, 70368744177664:i64
+  %remp45: ptr = ptradd.ptr %o, 728:i64
+  store.i64 %remp45, %rem45
+  %div46: i64 = div.i64 %v, 140737488355328:i64
+  %divp46: ptr = ptradd.ptr %o, 736:i64
+  store.i64 %divp46, %div46
+  %rem46: i64 = rem.i64 %v, 140737488355328:i64
+  %remp46: ptr = ptradd.ptr %o, 744:i64
+  store.i64 %remp46, %rem46
+  %div47: i64 = div.i64 %v, 281474976710656:i64
+  %divp47: ptr = ptradd.ptr %o, 752:i64
+  store.i64 %divp47, %div47
+  %rem47: i64 = rem.i64 %v, 281474976710656:i64
+  %remp47: ptr = ptradd.ptr %o, 760:i64
+  store.i64 %remp47, %rem47
+  %div48: i64 = div.i64 %v, 562949953421312:i64
+  %divp48: ptr = ptradd.ptr %o, 768:i64
+  store.i64 %divp48, %div48
+  %rem48: i64 = rem.i64 %v, 562949953421312:i64
+  %remp48: ptr = ptradd.ptr %o, 776:i64
+  store.i64 %remp48, %rem48
+  %div49: i64 = div.i64 %v, 1125899906842624:i64
+  %divp49: ptr = ptradd.ptr %o, 784:i64
+  store.i64 %divp49, %div49
+  %rem49: i64 = rem.i64 %v, 1125899906842624:i64
+  %remp49: ptr = ptradd.ptr %o, 792:i64
+  store.i64 %remp49, %rem49
+  %div50: i64 = div.i64 %v, 2251799813685248:i64
+  %divp50: ptr = ptradd.ptr %o, 800:i64
+  store.i64 %divp50, %div50
+  %rem50: i64 = rem.i64 %v, 2251799813685248:i64
+  %remp50: ptr = ptradd.ptr %o, 808:i64
+  store.i64 %remp50, %rem50
+  %div51: i64 = div.i64 %v, 4503599627370496:i64
+  %divp51: ptr = ptradd.ptr %o, 816:i64
+  store.i64 %divp51, %div51
+  %rem51: i64 = rem.i64 %v, 4503599627370496:i64
+  %remp51: ptr = ptradd.ptr %o, 824:i64
+  store.i64 %remp51, %rem51
+  %div52: i64 = div.i64 %v, 9007199254740992:i64
+  %divp52: ptr = ptradd.ptr %o, 832:i64
+  store.i64 %divp52, %div52
+  %rem52: i64 = rem.i64 %v, 9007199254740992:i64
+  %remp52: ptr = ptradd.ptr %o, 840:i64
+  store.i64 %remp52, %rem52
+  %div53: i64 = div.i64 %v, 18014398509481984:i64
+  %divp53: ptr = ptradd.ptr %o, 848:i64
+  store.i64 %divp53, %div53
+  %rem53: i64 = rem.i64 %v, 18014398509481984:i64
+  %remp53: ptr = ptradd.ptr %o, 856:i64
+  store.i64 %remp53, %rem53
+  %div54: i64 = div.i64 %v, 36028797018963968:i64
+  %divp54: ptr = ptradd.ptr %o, 864:i64
+  store.i64 %divp54, %div54
+  %rem54: i64 = rem.i64 %v, 36028797018963968:i64
+  %remp54: ptr = ptradd.ptr %o, 872:i64
+  store.i64 %remp54, %rem54
+  %div55: i64 = div.i64 %v, 72057594037927936:i64
+  %divp55: ptr = ptradd.ptr %o, 880:i64
+  store.i64 %divp55, %div55
+  %rem55: i64 = rem.i64 %v, 72057594037927936:i64
+  %remp55: ptr = ptradd.ptr %o, 888:i64
+  store.i64 %remp55, %rem55
+  %div56: i64 = div.i64 %v, 144115188075855872:i64
+  %divp56: ptr = ptradd.ptr %o, 896:i64
+  store.i64 %divp56, %div56
+  %rem56: i64 = rem.i64 %v, 144115188075855872:i64
+  %remp56: ptr = ptradd.ptr %o, 904:i64
+  store.i64 %remp56, %rem56
+  %div57: i64 = div.i64 %v, 288230376151711744:i64
+  %divp57: ptr = ptradd.ptr %o, 912:i64
+  store.i64 %divp57, %div57
+  %rem57: i64 = rem.i64 %v, 288230376151711744:i64
+  %remp57: ptr = ptradd.ptr %o, 920:i64
+  store.i64 %remp57, %rem57
+  %div58: i64 = div.i64 %v, 576460752303423488:i64
+  %divp58: ptr = ptradd.ptr %o, 928:i64
+  store.i64 %divp58, %div58
+  %rem58: i64 = rem.i64 %v, 576460752303423488:i64
+  %remp58: ptr = ptradd.ptr %o, 936:i64
+  store.i64 %remp58, %rem58
+  %div59: i64 = div.i64 %v, 1152921504606846976:i64
+  %divp59: ptr = ptradd.ptr %o, 944:i64
+  store.i64 %divp59, %div59
+  %rem59: i64 = rem.i64 %v, 1152921504606846976:i64
+  %remp59: ptr = ptradd.ptr %o, 952:i64
+  store.i64 %remp59, %rem59
+  %div60: i64 = div.i64 %v, 2305843009213693952:i64
+  %divp60: ptr = ptradd.ptr %o, 960:i64
+  store.i64 %divp60, %div60
+  %rem60: i64 = rem.i64 %v, 2305843009213693952:i64
+  %remp60: ptr = ptradd.ptr %o, 968:i64
+  store.i64 %remp60, %rem60
+  %div61: i64 = div.i64 %v, 4611686018427387904:i64
+  %divp61: ptr = ptradd.ptr %o, 976:i64
+  store.i64 %divp61, %div61
+  %rem61: i64 = rem.i64 %v, 4611686018427387904:i64
+  %remp61: ptr = ptradd.ptr %o, 984:i64
+  store.i64 %remp61, %rem61
+  %div62: i64 = div.i64 %v, 1:i64
+  %divp62: ptr = ptradd.ptr %o, 992:i64
+  store.i64 %divp62, %div62
+  %rem62: i64 = rem.i64 %v, 1:i64
+  %remp62: ptr = ptradd.ptr %o, 1000:i64
+  store.i64 %remp62, %rem62
+  %div63: i64 = div.i64 %v, 3:i64
+  %divp63: ptr = ptradd.ptr %o, 1008:i64
+  store.i64 %divp63, %div63
+  %rem63: i64 = rem.i64 %v, 3:i64
+  %remp63: ptr = ptradd.ptr %o, 1016:i64
+  store.i64 %remp63, %rem63
+  %div64: i64 = div.i64 %v, -2:i64
+  %divp64: ptr = ptradd.ptr %o, 1024:i64
+  store.i64 %divp64, %div64
+  %rem64: i64 = rem.i64 %v, -2:i64
+  %remp64: ptr = ptradd.ptr %o, 1032:i64
+  store.i64 %remp64, %rem64
+  %div65: i64 = div.i64 %v, -4:i64
+  %divp65: ptr = ptradd.ptr %o, 1040:i64
+  store.i64 %divp65, %div65
+  %rem65: i64 = rem.i64 %v, -4:i64
+  %remp65: ptr = ptradd.ptr %o, 1048:i64
+  store.i64 %remp65, %rem65
+  ret
+}
+
+fn dv32(%v: i32, %o: ptr) -> void {
+entry:
+  %div0: i32 = div.i32 %v, 2:i32
+  %divp0: ptr = ptradd.ptr %o, 0:i64
+  store.i32 %divp0, %div0
+  %rem0: i32 = rem.i32 %v, 2:i32
+  %remp0: ptr = ptradd.ptr %o, 4:i64
+  store.i32 %remp0, %rem0
+  %div1: i32 = div.i32 %v, 4:i32
+  %divp1: ptr = ptradd.ptr %o, 8:i64
+  store.i32 %divp1, %div1
+  %rem1: i32 = rem.i32 %v, 4:i32
+  %remp1: ptr = ptradd.ptr %o, 12:i64
+  store.i32 %remp1, %rem1
+  %div2: i32 = div.i32 %v, 8:i32
+  %divp2: ptr = ptradd.ptr %o, 16:i64
+  store.i32 %divp2, %div2
+  %rem2: i32 = rem.i32 %v, 8:i32
+  %remp2: ptr = ptradd.ptr %o, 20:i64
+  store.i32 %remp2, %rem2
+  %div3: i32 = div.i32 %v, 16:i32
+  %divp3: ptr = ptradd.ptr %o, 24:i64
+  store.i32 %divp3, %div3
+  %rem3: i32 = rem.i32 %v, 16:i32
+  %remp3: ptr = ptradd.ptr %o, 28:i64
+  store.i32 %remp3, %rem3
+  %div4: i32 = div.i32 %v, 32:i32
+  %divp4: ptr = ptradd.ptr %o, 32:i64
+  store.i32 %divp4, %div4
+  %rem4: i32 = rem.i32 %v, 32:i32
+  %remp4: ptr = ptradd.ptr %o, 36:i64
+  store.i32 %remp4, %rem4
+  %div5: i32 = div.i32 %v, 64:i32
+  %divp5: ptr = ptradd.ptr %o, 40:i64
+  store.i32 %divp5, %div5
+  %rem5: i32 = rem.i32 %v, 64:i32
+  %remp5: ptr = ptradd.ptr %o, 44:i64
+  store.i32 %remp5, %rem5
+  %div6: i32 = div.i32 %v, 128:i32
+  %divp6: ptr = ptradd.ptr %o, 48:i64
+  store.i32 %divp6, %div6
+  %rem6: i32 = rem.i32 %v, 128:i32
+  %remp6: ptr = ptradd.ptr %o, 52:i64
+  store.i32 %remp6, %rem6
+  %div7: i32 = div.i32 %v, 256:i32
+  %divp7: ptr = ptradd.ptr %o, 56:i64
+  store.i32 %divp7, %div7
+  %rem7: i32 = rem.i32 %v, 256:i32
+  %remp7: ptr = ptradd.ptr %o, 60:i64
+  store.i32 %remp7, %rem7
+  %div8: i32 = div.i32 %v, 512:i32
+  %divp8: ptr = ptradd.ptr %o, 64:i64
+  store.i32 %divp8, %div8
+  %rem8: i32 = rem.i32 %v, 512:i32
+  %remp8: ptr = ptradd.ptr %o, 68:i64
+  store.i32 %remp8, %rem8
+  %div9: i32 = div.i32 %v, 1024:i32
+  %divp9: ptr = ptradd.ptr %o, 72:i64
+  store.i32 %divp9, %div9
+  %rem9: i32 = rem.i32 %v, 1024:i32
+  %remp9: ptr = ptradd.ptr %o, 76:i64
+  store.i32 %remp9, %rem9
+  %div10: i32 = div.i32 %v, 2048:i32
+  %divp10: ptr = ptradd.ptr %o, 80:i64
+  store.i32 %divp10, %div10
+  %rem10: i32 = rem.i32 %v, 2048:i32
+  %remp10: ptr = ptradd.ptr %o, 84:i64
+  store.i32 %remp10, %rem10
+  %div11: i32 = div.i32 %v, 4096:i32
+  %divp11: ptr = ptradd.ptr %o, 88:i64
+  store.i32 %divp11, %div11
+  %rem11: i32 = rem.i32 %v, 4096:i32
+  %remp11: ptr = ptradd.ptr %o, 92:i64
+  store.i32 %remp11, %rem11
+  %div12: i32 = div.i32 %v, 8192:i32
+  %divp12: ptr = ptradd.ptr %o, 96:i64
+  store.i32 %divp12, %div12
+  %rem12: i32 = rem.i32 %v, 8192:i32
+  %remp12: ptr = ptradd.ptr %o, 100:i64
+  store.i32 %remp12, %rem12
+  %div13: i32 = div.i32 %v, 16384:i32
+  %divp13: ptr = ptradd.ptr %o, 104:i64
+  store.i32 %divp13, %div13
+  %rem13: i32 = rem.i32 %v, 16384:i32
+  %remp13: ptr = ptradd.ptr %o, 108:i64
+  store.i32 %remp13, %rem13
+  %div14: i32 = div.i32 %v, 32768:i32
+  %divp14: ptr = ptradd.ptr %o, 112:i64
+  store.i32 %divp14, %div14
+  %rem14: i32 = rem.i32 %v, 32768:i32
+  %remp14: ptr = ptradd.ptr %o, 116:i64
+  store.i32 %remp14, %rem14
+  %div15: i32 = div.i32 %v, 65536:i32
+  %divp15: ptr = ptradd.ptr %o, 120:i64
+  store.i32 %divp15, %div15
+  %rem15: i32 = rem.i32 %v, 65536:i32
+  %remp15: ptr = ptradd.ptr %o, 124:i64
+  store.i32 %remp15, %rem15
+  %div16: i32 = div.i32 %v, 131072:i32
+  %divp16: ptr = ptradd.ptr %o, 128:i64
+  store.i32 %divp16, %div16
+  %rem16: i32 = rem.i32 %v, 131072:i32
+  %remp16: ptr = ptradd.ptr %o, 132:i64
+  store.i32 %remp16, %rem16
+  %div17: i32 = div.i32 %v, 262144:i32
+  %divp17: ptr = ptradd.ptr %o, 136:i64
+  store.i32 %divp17, %div17
+  %rem17: i32 = rem.i32 %v, 262144:i32
+  %remp17: ptr = ptradd.ptr %o, 140:i64
+  store.i32 %remp17, %rem17
+  %div18: i32 = div.i32 %v, 524288:i32
+  %divp18: ptr = ptradd.ptr %o, 144:i64
+  store.i32 %divp18, %div18
+  %rem18: i32 = rem.i32 %v, 524288:i32
+  %remp18: ptr = ptradd.ptr %o, 148:i64
+  store.i32 %remp18, %rem18
+  %div19: i32 = div.i32 %v, 1048576:i32
+  %divp19: ptr = ptradd.ptr %o, 152:i64
+  store.i32 %divp19, %div19
+  %rem19: i32 = rem.i32 %v, 1048576:i32
+  %remp19: ptr = ptradd.ptr %o, 156:i64
+  store.i32 %remp19, %rem19
+  %div20: i32 = div.i32 %v, 2097152:i32
+  %divp20: ptr = ptradd.ptr %o, 160:i64
+  store.i32 %divp20, %div20
+  %rem20: i32 = rem.i32 %v, 2097152:i32
+  %remp20: ptr = ptradd.ptr %o, 164:i64
+  store.i32 %remp20, %rem20
+  %div21: i32 = div.i32 %v, 4194304:i32
+  %divp21: ptr = ptradd.ptr %o, 168:i64
+  store.i32 %divp21, %div21
+  %rem21: i32 = rem.i32 %v, 4194304:i32
+  %remp21: ptr = ptradd.ptr %o, 172:i64
+  store.i32 %remp21, %rem21
+  %div22: i32 = div.i32 %v, 8388608:i32
+  %divp22: ptr = ptradd.ptr %o, 176:i64
+  store.i32 %divp22, %div22
+  %rem22: i32 = rem.i32 %v, 8388608:i32
+  %remp22: ptr = ptradd.ptr %o, 180:i64
+  store.i32 %remp22, %rem22
+  %div23: i32 = div.i32 %v, 16777216:i32
+  %divp23: ptr = ptradd.ptr %o, 184:i64
+  store.i32 %divp23, %div23
+  %rem23: i32 = rem.i32 %v, 16777216:i32
+  %remp23: ptr = ptradd.ptr %o, 188:i64
+  store.i32 %remp23, %rem23
+  %div24: i32 = div.i32 %v, 33554432:i32
+  %divp24: ptr = ptradd.ptr %o, 192:i64
+  store.i32 %divp24, %div24
+  %rem24: i32 = rem.i32 %v, 33554432:i32
+  %remp24: ptr = ptradd.ptr %o, 196:i64
+  store.i32 %remp24, %rem24
+  %div25: i32 = div.i32 %v, 67108864:i32
+  %divp25: ptr = ptradd.ptr %o, 200:i64
+  store.i32 %divp25, %div25
+  %rem25: i32 = rem.i32 %v, 67108864:i32
+  %remp25: ptr = ptradd.ptr %o, 204:i64
+  store.i32 %remp25, %rem25
+  %div26: i32 = div.i32 %v, 134217728:i32
+  %divp26: ptr = ptradd.ptr %o, 208:i64
+  store.i32 %divp26, %div26
+  %rem26: i32 = rem.i32 %v, 134217728:i32
+  %remp26: ptr = ptradd.ptr %o, 212:i64
+  store.i32 %remp26, %rem26
+  %div27: i32 = div.i32 %v, 268435456:i32
+  %divp27: ptr = ptradd.ptr %o, 216:i64
+  store.i32 %divp27, %div27
+  %rem27: i32 = rem.i32 %v, 268435456:i32
+  %remp27: ptr = ptradd.ptr %o, 220:i64
+  store.i32 %remp27, %rem27
+  %div28: i32 = div.i32 %v, 536870912:i32
+  %divp28: ptr = ptradd.ptr %o, 224:i64
+  store.i32 %divp28, %div28
+  %rem28: i32 = rem.i32 %v, 536870912:i32
+  %remp28: ptr = ptradd.ptr %o, 228:i64
+  store.i32 %remp28, %rem28
+  %div29: i32 = div.i32 %v, 1073741824:i32
+  %divp29: ptr = ptradd.ptr %o, 232:i64
+  store.i32 %divp29, %div29
+  %rem29: i32 = rem.i32 %v, 1073741824:i32
+  %remp29: ptr = ptradd.ptr %o, 236:i64
+  store.i32 %remp29, %rem29
+  %div30: i32 = div.i32 %v, 1:i32
+  %divp30: ptr = ptradd.ptr %o, 240:i64
+  store.i32 %divp30, %div30
+  %rem30: i32 = rem.i32 %v, 1:i32
+  %remp30: ptr = ptradd.ptr %o, 244:i64
+  store.i32 %remp30, %rem30
+  %div31: i32 = div.i32 %v, 3:i32
+  %divp31: ptr = ptradd.ptr %o, 248:i64
+  store.i32 %divp31, %div31
+  %rem31: i32 = rem.i32 %v, 3:i32
+  %remp31: ptr = ptradd.ptr %o, 252:i64
+  store.i32 %remp31, %rem31
+  %div32: i32 = div.i32 %v, -2:i32
+  %divp32: ptr = ptradd.ptr %o, 256:i64
+  store.i32 %divp32, %div32
+  %rem32: i32 = rem.i32 %v, -2:i32
+  %remp32: ptr = ptradd.ptr %o, 260:i64
+  store.i32 %remp32, %rem32
+  %div33: i32 = div.i32 %v, -4:i32
+  %divp33: ptr = ptradd.ptr %o, 264:i64
+  store.i32 %divp33, %div33
+  %rem33: i32 = rem.i32 %v, -4:i32
+  %remp33: ptr = ptradd.ptr %o, 268:i64
+  store.i32 %remp33, %rem33
+  ret
+}
+
+kernel fn dv(%vals: ptr, %out: ptr) -> void
+  workgroup [32, 1, 1]
+{
+entry:
+  %i: i64 = global_id 0:i64
+  %o8: i64 = shl.i64 %i, 3:i64
+  %vp: ptr = ptradd.ptr %vals, %o8
+  %v: i64 = load.i64 %vp
+  %ro: i64 = mul.i64 %i, 1328:i64
+  %op: ptr = ptradd.ptr %out, %ro
+  call dv64(%v, %op)
+  %v32: i32 = trunc.i32 %v
+  %op2: ptr = ptradd.ptr %op, 1056:i64
+  call dv32(%v32, %op2)
+  ret
+}
+
+fn setpc(%pc: ptr, %a: ptr, %b: ptr) -> void {
+entry:
+  store.ptr %pc, %a
+  %p8: ptr = ptradd.ptr %pc, 8:i64
+  store.ptr %p8, %b
+  ret
+}
+
+fn put(%p: ptr, %i: i64, %v: i64) -> void {
+entry:
+  %o: i64 = shl.i64 %i, 3:i64
+  %q: ptr = ptradd.ptr %p, %o
+  store.i64 %q, %v
+  ret
+}
+
+fn get(%p: ptr, %i: i64) -> i64 {
+entry:
+  %o: i64 = shl.i64 %i, 3:i64
+  %q: ptr = ptradd.ptr %p, %o
+  %v: i64 = load.i64 %q
+  ret %v
+}
+
+fn main() -> i64 {
+entry:
+  %helper: ptr = str "build/rigvk\0"
+  %g: ptr = call gpu_open(%helper, 4194304:i64, 0:i64)
+  %nog: bool = eq.ptr %g, 0:ptr
+  br %nog, e10, go
+go:
+  %mod: ptr = spirv_module
+  %lr: i64 = call gpu_load(%g, %mod)
+  %h: ptr = call gpu_heap(%g)
+  call mem_set(%h, 0:i64, 4194304:i64)
+  %dims: ptr = ptradd.ptr %h, 0:i64
+  call put(%dims, 0:i64, 96:i64)
+  call put(%dims, 1:i64, 128:i64)
+  call put(%dims, 2:i64, 96:i64)
+  call put(%dims, 3:i64, 128:i64)
+  call put(%dims, 4:i64, 96:i64)
+  call put(%dims, 5:i64, 96:i64)
+  %vals: ptr = ptradd.ptr %h, 4096:i64
+  call put(%vals, 0:i64, 0:i64)
+  call put(%vals, 1:i64, 1:i64)
+  call put(%vals, 2:i64, -1:i64)
+  call put(%vals, 3:i64, 2:i64)
+  call put(%vals, 4:i64, -2:i64)
+  call put(%vals, 5:i64, 3:i64)
+  call put(%vals, 6:i64, -3:i64)
+  call put(%vals, 7:i64, 7:i64)
+  call put(%vals, 8:i64, -7:i64)
+  call put(%vals, 9:i64, 96:i64)
+  call put(%vals, 10:i64, 97:i64)
+  call put(%vals, 11:i64, -97:i64)
+  call put(%vals, 12:i64, 128:i64)
+  call put(%vals, 13:i64, 129:i64)
+  call put(%vals, 14:i64, -129:i64)
+  call put(%vals, 15:i64, 1023:i64)
+  call put(%vals, 16:i64, -1025:i64)
+  call put(%vals, 17:i64, 2147483647:i64)
+  call put(%vals, 18:i64, -2147483648:i64)
+  call put(%vals, 19:i64, -2147483647:i64)
+  call put(%vals, 20:i64, 9223372036854775807:i64)
+  call put(%vals, 21:i64, -9223372036854775808:i64)
+  call put(%vals, 22:i64, -9223372036854775807:i64)
+  call put(%vals, 23:i64, 4611686018427387905:i64)
+  call put(%vals, 24:i64, -4611686018427387905:i64)
+  call put(%vals, 25:i64, 81985529216486895:i64)
+  call put(%vals, 26:i64, -81985529216486895:i64)
+  call put(%vals, 27:i64, 6148914691236517205:i64)
+  call put(%vals, 28:i64, -3074457345618258603:i64)
+  call put(%vals, 29:i64, 68719476735:i64)
+  call put(%vals, 30:i64, -68719476737:i64)
+  call put(%vals, 31:i64, -2147483649:i64)
+  %dimsb: ptr = ptradd.ptr %dims, 24:i64
+  %ga: ptr = ptradd.ptr %h, 8192:i64
+  %gb: ptr = ptradd.ptr %h, 8256:i64
+  %ca: ptr = ptradd.ptr %h, 8320:i64
+  %cb: ptr = ptradd.ptr %h, 8384:i64
+  %cpc: ptr = ptradd.ptr %h, 12288:i64
+  %gdv: ptr = ptradd.ptr %h, 65536:i64
+  %cdv: ptr = ptradd.ptr %h, 108032:i64
+  %pc: ptr = call gpu_pc(%g)
+  %d_dims: ptr = call gpu_addr(%g, %dims)
+  %d_dimsb: ptr = call gpu_addr(%g, %dimsb)
+  %d_ga: ptr = call gpu_addr(%g, %ga)
+  %d_gb: ptr = call gpu_addr(%g, %gb)
+  %d_vals: ptr = call gpu_addr(%g, %vals)
+  %d_gdv: ptr = call gpu_addr(%g, %gdv)
+  %nl: ptr = str "lvn\0"
+  %nd: ptr = str "dv\0"
+  call gpu_begin(%g)
+  call setpc(%pc, %d_dims, %d_ga)
+  %r1: i64 = call gpu_add_dispatch(%g, %nl, 256:i64, 1:i64, 1:i64)
+  call setpc(%pc, %d_dimsb, %d_gb)
+  %r2: i64 = call gpu_add_dispatch(%g, %nl, 256:i64, 1:i64, 1:i64)
+  call setpc(%pc, %d_vals, %d_gdv)
+  %r3: i64 = call gpu_add_dispatch(%g, %nd, 1:i64, 1:i64, 1:i64)
+  %st: i64 = call gpu_submit(%g)
+  %stok: bool = eq.i64 %st, 0:i64
+  br %stok, cpu, e11
+cpu:
+  call setpc(%cpc, %dims, %ca)
+  %x1: i64 = cpu_dispatch lvn, %cpc, 256:i64, 1:i64, 1:i64
+  call setpc(%cpc, %dimsb, %cb)
+  %x2: i64 = cpu_dispatch lvn, %cpc, 256:i64, 1:i64, 1:i64
+  call setpc(%cpc, %vals, %cdv)
+  %x3: i64 = cpu_dispatch dv, %cpc, 1:i64, 1:i64, 1:i64
+  br chk0
+chk0:
+  %v0: i64 = call get(%ga, 0:i64)
+  %k0: bool = eq.i64 %v0, 48:i64
+  br %k0, chk1, e12
+chk1:
+  %v1: i64 = call get(%ga, 1:i64)
+  %k1: bool = eq.i64 %v1, 64:i64
+  br %k1, chk2, e12
+chk2:
+  %v2: i64 = call get(%ga, 2:i64)
+  %k2: bool = eq.i64 %v2, 48:i64
+  br %k2, chk3, e12
+chk3:
+  %v3: i64 = call get(%ga, 3:i64)
+  %k3: bool = eq.i64 %v3, 12:i64
+  br %k3, chk4, e12
+chk4:
+  %v4: i64 = call get(%ga, 4:i64)
+  %k4: bool = eq.i64 %v4, 16:i64
+  br %k4, chk5, e12
+chk5:
+  %v5: i64 = call get(%ga, 5:i64)
+  %k5: bool = eq.i64 %v5, 10:i64
+  br %k5, chk6, e12
+chk6:
+  %v6: i64 = call get(%ga, 6:i64)
+  %k6: bool = eq.i64 %v6, 1:i64
+  br %k6, chk7, e12
+chk7:
+  %v7: i64 = call get(%ga, 7:i64)
+  %k7: bool = eq.i64 %v7, 1:i64
+  br %k7, chk8, e12
+chk8:
+  %v8: i64 = call get(%gb, 0:i64)
+  %k8: bool = eq.i64 %v8, 64:i64
+  br %k8, chk9, e12
+chk9:
+  %v9: i64 = call get(%gb, 1:i64)
+  %k9: bool = eq.i64 %v9, 48:i64
+  br %k9, chk10, e12
+chk10:
+  %v10: i64 = call get(%gb, 2:i64)
+  %k10: bool = eq.i64 %v10, 48:i64
+  br %k10, chk11, e12
+chk11:
+  %v11: i64 = call get(%gb, 3:i64)
+  %k11: bool = eq.i64 %v11, 16:i64
+  br %k11, chk12, e12
+chk12:
+  %v12: i64 = call get(%gb, 4:i64)
+  %k12: bool = eq.i64 %v12, 12:i64
+  br %k12, chk13, e12
+chk13:
+  %v13: i64 = call get(%gb, 5:i64)
+  %k13: bool = eq.i64 %v13, 6:i64
+  br %k13, chk14, e12
+chk14:
+  %v14: i64 = call get(%gb, 6:i64)
+  %k14: bool = eq.i64 %v14, 1:i64
+  br %k14, chk15, e12
+chk15:
+  %v15: i64 = call get(%gb, 7:i64)
+  %k15: bool = eq.i64 %v15, 1:i64
+  br %k15, chk16, e12
+chk16:
+  %v16: i64 = call get(%ca, 0:i64)
+  %k16: bool = eq.i64 %v16, 48:i64
+  br %k16, chk17, e12
+chk17:
+  %v17: i64 = call get(%ca, 1:i64)
+  %k17: bool = eq.i64 %v17, 64:i64
+  br %k17, chk18, e12
+chk18:
+  %v18: i64 = call get(%ca, 2:i64)
+  %k18: bool = eq.i64 %v18, 48:i64
+  br %k18, chk19, e12
+chk19:
+  %v19: i64 = call get(%ca, 3:i64)
+  %k19: bool = eq.i64 %v19, 12:i64
+  br %k19, chk20, e12
+chk20:
+  %v20: i64 = call get(%ca, 4:i64)
+  %k20: bool = eq.i64 %v20, 16:i64
+  br %k20, chk21, e12
+chk21:
+  %v21: i64 = call get(%ca, 5:i64)
+  %k21: bool = eq.i64 %v21, 10:i64
+  br %k21, chk22, e12
+chk22:
+  %v22: i64 = call get(%ca, 6:i64)
+  %k22: bool = eq.i64 %v22, 1:i64
+  br %k22, chk23, e12
+chk23:
+  %v23: i64 = call get(%ca, 7:i64)
+  %k23: bool = eq.i64 %v23, 1:i64
+  br %k23, chk24, e12
+chk24:
+  %v24: i64 = call get(%cb, 0:i64)
+  %k24: bool = eq.i64 %v24, 64:i64
+  br %k24, chk25, e12
+chk25:
+  %v25: i64 = call get(%cb, 1:i64)
+  %k25: bool = eq.i64 %v25, 48:i64
+  br %k25, chk26, e12
+chk26:
+  %v26: i64 = call get(%cb, 2:i64)
+  %k26: bool = eq.i64 %v26, 48:i64
+  br %k26, chk27, e12
+chk27:
+  %v27: i64 = call get(%cb, 3:i64)
+  %k27: bool = eq.i64 %v27, 16:i64
+  br %k27, chk28, e12
+chk28:
+  %v28: i64 = call get(%cb, 4:i64)
+  %k28: bool = eq.i64 %v28, 12:i64
+  br %k28, chk29, e12
+chk29:
+  %v29: i64 = call get(%cb, 5:i64)
+  %k29: bool = eq.i64 %v29, 6:i64
+  br %k29, chk30, e12
+chk30:
+  %v30: i64 = call get(%cb, 6:i64)
+  %k30: bool = eq.i64 %v30, 1:i64
+  br %k30, chk31, e12
+chk31:
+  %v31: i64 = call get(%cb, 7:i64)
+  %k31: bool = eq.i64 %v31, 1:i64
+  br %k31, chk32, e12
+chk32:
+  %same: bool = call mem_eq(%gdv, %cdv, 42496:i64)
+  br %same, good, e13
+good:
+  call gpu_close(%g)
+  ret 0:i64
+e10:
+  ret 10:i64
+e11:
+  call gpu_close(%g)
+  ret 11:i64
+e12:
+  call gpu_close(%g)
+  ret 12:i64
+e13:
+  call gpu_close(%g)
+  ret 13:i64
+}
+

@@ -8142,6 +8142,23 @@ static int emit_spirv_try(u32 gi) {
           sop(F0, x->sub == B_DIV ? 134 : 137, 5); spw(F0, sty(x->t)); spw(F0, d); spw(F0, VOP(x->a)); spw(F0, VOP(x->b));
           break;
         }
+        if ((x->sub == B_DIV || x->sub == B_REM) && (x->t == TI || x->t == TI32) && (vals[x->b].fl & (VF_CONST | VF_UNDEF)) == VF_CONST) {
+          u32 W = x->t == TI ? 64 : 32;
+          u64 c = W == 64 ? vals[x->b].bits : (u32)vals[x->b].bits;
+          if (c >= 2 && !(c & (c - 1)) && !(c >> (W - 1))) {
+            u32 k = (u32)__builtin_ctzll(c), ty = sty(x->t), s = sid(), t = sid(), u = sid(), q = x->sub == B_DIV ? d : sid();
+            sop(F0, 195, 5); spw(F0, ty); spw(F0, s); spw(F0, VOP(x->a)); spw(F0, sconst(x->t, W - 1));
+            sop(F0, 194, 5); spw(F0, ty); spw(F0, t); spw(F0, s); spw(F0, sconst(x->t, W - k));
+            sop(F0, 128, 5); spw(F0, ty); spw(F0, u); spw(F0, VOP(x->a)); spw(F0, t);
+            sop(F0, 195, 5); spw(F0, ty); spw(F0, q); spw(F0, u); spw(F0, sconst(x->t, k));
+            if (x->sub == B_REM) {
+              u32 m = sid();
+              sop(F0, 196, 5); spw(F0, ty); spw(F0, m); spw(F0, q); spw(F0, sconst(x->t, k));
+              sop(F0, 130, 5); spw(F0, ty); spw(F0, d); spw(F0, VOP(x->a)); spw(F0, m);
+            }
+            break;
+          }
+        }
         if (x->sub == B_REM && !isvec(x->t)) {
           u32 q = sid(), m = sid();
           sop(F0, 135, 5); spw(F0, sty(x->t)); spw(F0, q); spw(F0, VOP(x->a)); spw(F0, VOP(x->b));
