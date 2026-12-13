@@ -82,6 +82,10 @@ const GPU_TEX_D: i64 = add.i64 $GPU_TEX_H, 8:i64
 const GPU_TEX_OPTIONS: i64 = add.i64 $GPU_TEX_D, 8:i64
 const GPU_SPV_AREA: i64 = 4096:i64
 const GPU_SPV_BYTES: i64 = 1048576:i64
+const GPU_SPV_FIXED: i64 = sub.i64 $GPU_SPV_BYTES, 8:i64
+const GPU_SPV_MAX: i64 = sub.i64 268435456:i64, 8:i64
+const GPU_SPV_TOOBIG: i64 = -11:i64
+const GPU_SPV_GROW: i64 = -12:i64
 const GPU_RECORDS: i64 = add.i64 $GPU_SPV_AREA, $GPU_SPV_BYTES
 const GPU_REC_BYTES: i64 = 512:i64
 const GPU_SMALL_RECORDS: i64 = 512:i64
@@ -277,27 +281,172 @@ fail:
   ret -1:i64
 }
 
+fn gpu_spv_check(%n: i64) -> i64 {
+entry:
+  %pos: bool = gt.i64 %n, 0:i64
+  %r4: i64 = and.i64 %n, 3:i64
+  %al: bool = eq.i64 %r4, 0:i64
+  %fit: bool = le.i64 %n, $GPU_SPV_MAX
+  %ok1: bool = and.bool %pos, %al
+  %ok: bool = and.bool %ok1, %fit
+  br %ok, good, bad
+good:
+  %small: bool = le.i64 %n, $GPU_SPV_FIXED
+  %r: i64 = select.i64 %small, 0:i64, 1:i64
+  ret %r
+bad:
+  %buf: ptr = alloca 128:i64
+  %h: ptr = str "{\"err\":\"gpu_spirv_size\",\"bytes\":"
+  call mem_copy(%buf, %h, 32:i64)
+  %p1: ptr = ptradd.ptr %buf, 32:i64
+  %l1: i64 = call gpu_dec(%p1, %n)
+  %o1: i64 = add.i64 32:i64, %l1
+  %p2: ptr = ptradd.ptr %buf, %o1
+  %m: ptr = str ",\"max\":"
+  call mem_copy(%p2, %m, 7:i64)
+  %o2: i64 = add.i64 %o1, 7:i64
+  %p3: ptr = ptradd.ptr %buf, %o2
+  %l2: i64 = call gpu_dec(%p3, $GPU_SPV_MAX)
+  %o3: i64 = add.i64 %o2, %l2
+  %p4: ptr = ptradd.ptr %buf, %o3
+  %t: ptr = str "}\n"
+  call mem_copy(%p4, %t, 2:i64)
+  %o4: i64 = add.i64 %o3, 2:i64
+  %w: i64 = syscall 1:i64, 2:i64, %buf, %o4
+  ret $GPU_SPV_TOOBIG
+}
+
+fn gpu_dec(%dst: ptr, %v: i64) -> i64 {
+entry:
+  %tmp: ptr = alloca 32:i64
+  %neg: bool = lt.i64 %v, 0:i64
+  %nv: i64 = sub.i64 0:i64, %v
+  %a: i64 = select.i64 %neg, %nv, %v
+  br dig(%a, 0:i64)
+dig(%x: i64, %k: i64):
+  %q: i64 = udiv.i64 %x, 10:i64
+  %q10: i64 = mul.i64 %q, 10:i64
+  %d: i64 = sub.i64 %x, %q10
+  %c: i64 = add.i64 %d, 48:i64
+  %tp: ptr = ptradd.ptr %tmp, %k
+  store8.i64 %tp, %c
+  %k2: i64 = add.i64 %k, 1:i64
+  %more: bool = ne.i64 %q, 0:i64
+  br %more, dig(%q, %k2), sign(%k2)
+sign(%nd: i64):
+  store8.i64 %dst, 45:i64
+  %s0: i64 = select.i64 %neg, 1:i64, 0:i64
+  br out(0:i64)
+out(%i: i64):
+  %go: bool = lt.i64 %i, %nd
+  br %go, put(%i), fin
+put(%j: i64):
+  %src: i64 = sub.i64 %nd, %j
+  %src1: i64 = sub.i64 %src, 1:i64
+  %sp: ptr = ptradd.ptr %tmp, %src1
+  %b: i64 = load8.i64 %sp
+  %dj: i64 = add.i64 %j, %s0
+  %dp: ptr = ptradd.ptr %dst, %dj
+  store8.i64 %dp, %b
+  %j2: i64 = add.i64 %j, 1:i64
+  br out(%j2)
+fin:
+  %len: i64 = add.i64 %nd, %s0
+  ret %len
+}
+
+fn gpu_spv_err(%n: i64, %call: ptr, %clen: i64, %e: i64) -> i64 {
+entry:
+  %buf: ptr = alloca 160:i64
+  %h: ptr = str "{\"err\":\"gpu_spirv_grow\",\"bytes\":"
+  call mem_copy(%buf, %h, 32:i64)
+  %p1: ptr = ptradd.ptr %buf, 32:i64
+  %l1: i64 = call gpu_dec(%p1, %n)
+  %o1: i64 = add.i64 32:i64, %l1
+  %p2: ptr = ptradd.ptr %buf, %o1
+  %c: ptr = str ",\"call\":\""
+  call mem_copy(%p2, %c, 9:i64)
+  %o2: i64 = add.i64 %o1, 9:i64
+  %p3: ptr = ptradd.ptr %buf, %o2
+  call mem_copy(%p3, %call, %clen)
+  %o3: i64 = add.i64 %o2, %clen
+  %p4: ptr = ptradd.ptr %buf, %o3
+  %en: ptr = str "\",\"errno\":"
+  call mem_copy(%p4, %en, 10:i64)
+  %o4: i64 = add.i64 %o3, 10:i64
+  %p5: ptr = ptradd.ptr %buf, %o4
+  %pe: i64 = sub.i64 0:i64, %e
+  %l2: i64 = call gpu_dec(%p5, %pe)
+  %o5: i64 = add.i64 %o4, %l2
+  %p6: ptr = ptradd.ptr %buf, %o5
+  %t: ptr = str "}\n"
+  call mem_copy(%p6, %t, 2:i64)
+  %o6: i64 = add.i64 %o5, 2:i64
+  %w: i64 = syscall 1:i64, 2:i64, %buf, %o6
+  ret $GPU_SPV_GROW
+}
+
 fn gpu_load(%g: ptr, %mod: ptr) -> i64 {
 entry:
   %n: i64 = load.i64 %mod
   %total: i64 = add.i64 %n, 8:i64
-  %big: bool = gt.i64 %total, $GPU_SPV_BYTES
-  br %big, toobig, copy(0:i64)
-copy(%i: i64):
-  %more: bool = lt.i64 %i, %total
-  br %more, step(%i), done
-step(%j: i64):
-  %s: ptr = ptradd.ptr %mod, %j
-  %v: i64 = load32.i64 %s
-  %do: i64 = add.i64 %j, $GPU_SPV_AREA
-  %d: ptr = ptradd.ptr %g, %do
-  store32.i64 %d, %v
-  %j2: i64 = add.i64 %j, 4:i64
-  br copy(%j2)
-done:
+  %ck: i64 = call gpu_spv_check(%n)
+  %bad: bool = lt.i64 %ck, 0:i64
+  br %bad, fail(%ck), pick
+pick:
+  %offp: ptr = ptradd.ptr %g, $GPU_SPV_OFF
+  %isbig: bool = ne.i64 %ck, 0:i64
+  br %isbig, big, small
+small:
+  %d: ptr = ptradd.ptr %g, $GPU_SPV_AREA
+  call mem_copy(%d, %mod, %total)
+  store.i64 %offp, $GPU_SPV_AREA
   ret 0:i64
-toobig:
-  ret -1:i64
+big:
+  %fdp: ptr = ptradd.ptr %g, $GPU_FD
+  %fd: i64 = load.i64 %fdp
+  %szp: ptr = ptradd.ptr %g, $GPU_MAP_SIZE
+  %base: i64 = load.i64 %szp
+  %t1: i64 = add.i64 %total, 4095:i64
+  %len: i64 = and.i64 %t1, -4096:i64
+  %need: i64 = add.i64 %base, %len
+  %st: ptr = alloca 144:i64
+  %fs: i64 = syscall 5:i64, %fd, %st
+  %fsbad: bool = lt.i64 %fs, 0:i64
+  br %fsbad, err(%n, %fs, 0:i64), sized
+sized:
+  %sizep: ptr = ptradd.ptr %st, 48:i64
+  %cur: i64 = load.i64 %sizep
+  %grow: bool = lt.i64 %cur, %need
+  br %grow, trunc, map
+trunc:
+  %tr: i64 = syscall 77:i64, %fd, %need
+  %trbad: bool = lt.i64 %tr, 0:i64
+  br %trbad, err(%n, %tr, 1:i64), map
+map:
+  %m: i64 = syscall 9:i64, 0:i64, %len, 3:i64, 1:i64, %fd, %base
+  %mfail: bool = lt.i64 %m, 0:i64
+  br %mfail, err(%n, %m, 2:i64), copy
+copy:
+  %mp: ptr = inttoptr.ptr %m
+  call mem_copy(%mp, %mod, %total)
+  %u: i64 = syscall 11:i64, %mp, %len
+  store.i64 %offp, %base
+  ret 0:i64
+err(%en: i64, %ee: i64, %which: i64):
+  %c0: ptr = str "fstat"
+  %c1: ptr = str "ftruncate"
+  %c2: ptr = str "mmap"
+  %is0: bool = eq.i64 %which, 0:i64
+  %is1: bool = eq.i64 %which, 1:i64
+  %ca: ptr = select.ptr %is1, %c1, %c2
+  %cn: ptr = select.ptr %is0, %c0, %ca
+  %la: i64 = select.i64 %is1, 9:i64, 4:i64
+  %ln: i64 = select.i64 %is0, 5:i64, %la
+  %r: i64 = call gpu_spv_err(%en, %cn, %ln, %ee)
+  ret %r
+fail(%rc: i64):
+  ret %rc
 }
 
 fn gpu_heap(%g: ptr) -> ptr {

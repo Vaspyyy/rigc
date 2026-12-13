@@ -1013,13 +1013,45 @@ static void init_vulkan(void) {
   open_wait = NULL;
 }
 
+#define SPV_AREA 4096u
+#define SPV_FIXED (1048576u - 8u)
+#define SPV_MAX ((256ull << 20) - 8u)
+static const uint8_t *spv_ext;
+static uint64_t spv_ext_off, spv_ext_len;
+static pthread_mutex_t spv_mu = PTHREAD_MUTEX_INITIALIZER;
+static const uint32_t *spv_get(uint64_t *nbytes) {
+  uint64_t off = *ctl(C_SPV_OFF), n;
+  *nbytes = 0;
+  if (off == SPV_AREA) {
+    memcpy(&n, shm + off, 8);
+    if (!n || n % 4 || n > SPV_FIXED) return NULL;
+    *nbytes = n;
+    return (const uint32_t *)(shm + off + 8);
+  }
+  if (off < shm_size || off % 4096) return NULL;
+  struct stat sb;
+  if (fstat(3, &sb) || (uint64_t)sb.st_size < off + 8) return NULL;
+  uint64_t avail = (uint64_t)sb.st_size - off;
+  pthread_mutex_lock(&spv_mu);
+  if (!spv_ext || spv_ext_off != off || spv_ext_len != avail) {
+    void *m = mmap(0, avail, PROT_READ, MAP_SHARED | MAP_NORESERVE, 3, (off_t)off);
+    if (m == MAP_FAILED) { pthread_mutex_unlock(&spv_mu); return NULL; }
+    spv_ext = m; spv_ext_off = off; spv_ext_len = avail;
+  }
+  const uint8_t *b = spv_ext;
+  pthread_mutex_unlock(&spv_mu);
+  memcpy(&n, b, 8);
+  if (!n || n % 4 || n > SPV_MAX || n + 8 > avail) return NULL;
+  *nbytes = n;
+  return (const uint32_t *)(b + 8);
+}
+
 static uint64_t module_hash(void) {
-  uint64_t off = *ctl(C_SPV_OFF), nbytes;
-  if (off != 4096) vkfail("module_offset", VK_ERROR_INITIALIZATION_FAILED);
-  memcpy(&nbytes, shm + off, 8);
-  if (!nbytes || nbytes % 4 || nbytes > 1048576-8) vkfail("module_size", VK_ERROR_INITIALIZATION_FAILED);
+  uint64_t nbytes;
+  const uint8_t *p = (const uint8_t *)spv_get(&nbytes);
+  if (!p) vkfail("module_size", VK_ERROR_INITIALIZATION_FAILED);
   uint64_t h = 1469598103934665603ull;
-  for (uint64_t i = 0; i < nbytes; i++) h = (h ^ shm[off + 8 + i]) * 1099511628211ull;
+  for (uint64_t i = 0; i < nbytes; i++) h = (h ^ p[i]) * 1099511628211ull;
   return h;
 }
 
@@ -1244,8 +1276,10 @@ static Pipe *new_pipe(const char *name, uint64_t h, uint32_t smask, const uint32
 }
 
 static void build_pipe(Pipe *P) {
-  uint64_t t0 = now_us(), off = *ctl(C_SPV_OFF), nbytes = *ctl(off);
-  VkShaderModuleCreateInfo smci = {.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = nbytes, .pCode = (const uint32_t *)(shm + off + 8)};
+  uint64_t t0 = now_us(), nbytes;
+  const uint32_t *code = spv_get(&nbytes);
+  if (!code) vkfail("module_size", VK_ERROR_INITIALIZATION_FAILED);
+  VkShaderModuleCreateInfo smci = {.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = nbytes, .pCode = code};
   VK(vkCreateShaderModule(dev, &smci, 0, &P->sm));
   VkSpecializationMapEntry me[16];
   uint32_t nme = 0;
@@ -1290,9 +1324,10 @@ static uint32_t spec_mask_for(const char *name, uint64_t h) {
   if (spec_h != h) {
     spec_h = h;
     spec_n = 0;
-    uint64_t off = *ctl(C_SPV_OFF), nwords = *ctl(off) / 4;
-    const uint32_t *w = (const uint32_t *)(shm + off + 8);
-    for (uint64_t i = 5; i < nwords;) {
+    uint64_t nwords;
+    const uint32_t *w = spv_get(&nwords);
+    nwords /= 4;
+    for (uint64_t i = 5; w && i < nwords;) {
       uint32_t wc = w[i] >> 16, op = w[i] & 0xffff;
       if (!wc || i + wc > nwords) break;
       if (op == 7 && wc > 2) {
@@ -1347,8 +1382,9 @@ static void *build_job(void *arg) {
 }
 
 static int prepare_all(void) {
-  uint64_t h = module_hash(), off = *ctl(C_SPV_OFF), nwords = *ctl(off) / 4;
-  const uint32_t *w = (const uint32_t *)(shm + off + 8);
+  uint64_t h = module_hash(), nwords;
+  const uint32_t *w = spv_get(&nwords);
+  nwords /= 4;
   size_t first = npipes;
   for (int pass = 0; pass < 2; ++pass)
     for (uint64_t i = 5; i < nwords;) {
@@ -2017,9 +2053,10 @@ static void vlist_end(int queued) {
 }
 
 static const char *gc_find(uint32_t id, uint32_t *kind, uint32_t *k, char *ta, char *tb, const char **fn, uint32_t *fnlen) {
-  uint64_t off = *ctl(C_SPV_OFF), nwords = *ctl(off) / 4;
-  const uint32_t *w = (const uint32_t *)(shm + off + 8);
-  for (uint64_t i = 5; i < nwords;) {
+  uint64_t nwords;
+  const uint32_t *w = spv_get(&nwords);
+  nwords /= 4;
+  for (uint64_t i = 5; w && i < nwords;) {
     uint32_t wc = w[i] >> 16, op = w[i] & 0xffff;
     if (!wc || i + wc > nwords) return NULL;
     if (op == 7 && wc > 2) {
@@ -2048,9 +2085,10 @@ static void gc_value(char *out, size_t cap, const char *t, uint64_t bits) {
 }
 
 static int gc_need(void) {
-  uint64_t off = *ctl(C_SPV_OFF), nbytes = *ctl(off), nwords = nbytes / 4;
-  if (off != 4096 || nbytes > 1048576-8) return 0;
-  const uint32_t *w = (const uint32_t *)(shm + off + 8);
+  uint64_t nbytes, nwords;
+  const uint32_t *w = spv_get(&nbytes);
+  if (!w) return 0;
+  nwords = nbytes / 4;
   for (uint64_t i = 5; i < nwords;) {
     uint32_t wc = w[i] >> 16, op = w[i] & 0xffff;
     if (!wc || i + wc > nwords) return 0;
@@ -2065,9 +2103,10 @@ static int gc_refuse(void) {
   return 1;
 }
 static int nu_refuse(void) {
-  uint64_t off = *ctl(C_SPV_OFF), nbytes = *ctl(off), nwords = nbytes / 4;
-  if (off != 4096 || nbytes > 1048576-8) return 0;
-  const uint32_t *w = (const uint32_t *)(shm + off + 8);
+  uint64_t nbytes, nwords;
+  const uint32_t *w = spv_get(&nbytes);
+  if (!w) return 0;
+  nwords = nbytes / 4;
   int need_s = 0, need_t = 0;
   for (uint64_t i = 5; i < nwords;) {
     uint32_t wc = w[i] >> 16, op = w[i] & 0xffff;

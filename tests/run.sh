@@ -331,7 +331,7 @@ if [ -d /usr/include/vk_video ]; then
     && ok vkstd:regen || bad vkstd:regen "std/vkvideo.rig differs from the headers in /usr/include/vk_video"
 else echo '{"test":"vkstd:regen","skipped":"no /usr/include/vk_video"}'; fi
 GPU_E2E="e2e_texture_heap e2e_calls e2e_vram stencil e2e_fpops e2e_math e2e_cfg e2e_i32 e2e_trans e2e_vec4 e2e_vec4ops e2e_i32x4 e2e_uns e2e_atomics e2e_atomicf e2e_shared e2e_tex e2e_kcpu e2e_async e2e_export e2e_cfg2 e2e_noinline e2e_nestloop e2e_subgroup e2e_bricks e2e_half e2e_spec e2e_gpool e2e_wave2 e2e_wave3"
-GPU_VAL="dup_types tex_ops e2e_pcache e2e_signal e2e_listcost e2e_contract video e2e_chain e2e_nonuniform"
+GPU_VAL="dup_types tex_ops e2e_pcache e2e_signal e2e_listcost e2e_contract video e2e_chain e2e_nonuniform spv_size"
 export RIGVK_PIPELINE_CACHE="$T/pcache_suite"
 export RIGVK_VRAM_WAIT_MS="${RIGVK_VRAM_WAIT_MS:-20000}"
 gpu_q=${RIGVK_GPU_SLOTS-machine}; unset RIGVK_GPU_SLOTS
@@ -426,7 +426,17 @@ for f in "" "--regs 0" "--threads 3 --chunk 1"; do
   $R tests/gpu/e2e_nonuniform.rig -o "$T/nu_cpu" $f && got=$("$T/nu_cpu" cpu); c=$?
   [ "$c" = 0 ] && [ "$got" = "$want" ] && ok "nonuniform:cpu_oracle:${f:-default}" || bad "nonuniform:cpu_oracle:${f:-default}" "exit $c $got"
 done
+want=$(printf '%s\n' "4 0" "1048568 0" "1048572 1" "268435448 1" "268435449 -11" "268435452 -11" "0 -11" "6 -11" "-8 -11")
+wane=$(for b in 268435449 268435452 0 6 -8; do printf '{"err":"gpu_spirv_size","bytes":%s,"max":268435448}\n' "$b"; done)
+for f in "" "--regs 0" "--threads 3 --chunk 1"; do
+  $R tests/gpu/spv_size.rig -o "$T/szc" $f && got=$("$T/szc" check 2>"$T/szc.err"); c=$?
+  [ "$c" = 0 ] && [ "$got" = "$want" ] && [ "$(cat "$T/szc.err")" = "$wane" ] && ok "spv_size:check:${f:-default}" || bad "spv_size:check:${f:-default}" "exit $c $got $(head -c 300 "$T/szc.err")"
+done
+for t in 1048568 1048572 3145728; do
+  python3 tools/spvpad.py "$T/spv_size.spv" "$T/spv_size_$t.spv" "$t" && [ "$(stat -c %s "$T/spv_size_$t.spv")" = "$t" ] && ok "spv_size:pad:$t" || bad "spv_size:pad:$t" "spvpad failed"
+done
 if command -v spirv-val >/dev/null; then
+  for t in 1048568 1048572 3145728; do spirv-val --target-env vulkan1.2 "$T/spv_size_$t.spv" 2>"$T/spv_size_$t.val" && ok "spirv_val:spv_size_$t" || bad "spirv_val:spv_size_$t" "$(head -3 "$T/spv_size_$t.val")"; done
   for k in kernels e2e $GPU_E2E $GPU_VAL; do
     spirv-val --target-env vulkan1.2 "$T/$k.spv" 2>"$T/$k.val" && ok "spirv_val:$k" || bad "spirv_val:$k" "$(head -3 "$T/$k.val")"
   done
@@ -465,6 +475,14 @@ if [ -n "$VI" ] && make -s build/rigvk >/dev/null 2>&1; then
   if [ "$c" = 0 ] && [ "${nuo%% *}" = "skip=no_textures" ]; then echo '{"test":"gpu:nonuniform:refused_without_feature","skipped":"no textures"}'
   else [ "$c" = 0 ] && [ "$nuo" = "nonuniform=0 prepare=-1" ] && [ "$(cat "$T/nu.err")" = "$(printf '%s\n%s' '{"err":"rigvk_nonuniform_unsupported","need":"shaderSampledImageArrayNonUniformIndexing+shaderStorageImageArrayNonUniformIndexing"}' '{"err":"rigvk_invalid_step"}')" ] \
     && ok gpu:nonuniform:refused_without_feature || bad gpu:nonuniform:refused_without_feature "exit $c $nuo $(head -c 300 "$T/nu.err")"; fi
+  for t in 1048568 1048572 3145728; do
+    a=grown; [ "$t" = 1048568 ] && a=fixed
+    szo=$(timeout 120 "$T/gpu_spv_size" "$T/spv_size_$t.spv" 2>"$T/sz.err"); c=$?
+    [ "$c" = 0 ] && [ "$szo" = "$(printf '%s\n' "file load=0 area=$a run=1" "small load=0 area=fixed run=1" "file_again load=0 area=$a run=1")" ] && [ ! -s "$T/sz.err" ] && ok "gpu:spv_size:$t" || bad "gpu:spv_size:$t" "exit $c $szo $(head -c 300 "$T/sz.err")"
+  done
+  szo=$(timeout 300 "$T/gpu_spv_size" "$T/spv_size_1048572.spv" limit 2>"$T/sz.err"); c=$?
+  [ "$c" = 0 ] && [ "$szo" = "$(printf '%s\n' "file load=0 area=grown run=1" "small load=0 area=fixed run=1" "file_again load=0 area=grown run=1" "limit load=0 area=grown run=0" "over4 load=-11 area=grown run=0" "over1 load=-11 area=grown run=0" "small_after load=0 area=fixed run=1")" ] \
+    && [ "$(cat "$T/sz.err")" = "$(printf '%s\n%s' '{"err":"gpu_spirv_size","bytes":268435452,"max":268435448}' '{"err":"gpu_spirv_size","bytes":268435449,"max":268435448}')" ] && ok gpu:spv_size:limit || bad gpu:spv_size:limit "exit $c $szo $(head -c 300 "$T/sz.err")"
   RIGVK_NO_STORAGE16=1 timeout 60 "$T/gpu_e2e_half" skip-ok; c1=$?; RIGVK_NO_STORAGE16=1 timeout 60 "$T/gpu_e2e_half"; c2=$?
   [ "$c1" = 0 ] && [ "$c2" = 19 ] && ok gpu:e2e_half:no_storage16_reported || bad gpu:e2e_half:no_storage16_reported "$c1 $c2"
   hc=$(timeout 60 "$T/gpu_e2e_half" count); c=$?; hn=$(echo "$hc" | sed -n 's/^{"half_self_readback_unrounded":\([0-9]*\),"of":4096}$/\1/p')

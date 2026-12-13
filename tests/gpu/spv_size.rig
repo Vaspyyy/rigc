@@ -1,0 +1,157 @@
+import "std/gpu.rig"
+import "std/kcpu.rig"
+import "std/io.rig"
+import "std/fmt.rig"
+
+kernel fn szk(%out: ptr, %k: i32) -> void workgroup [64, 1, 1] {
+entry:
+  %g: i32 = global_id.i32 0:i64
+  %a: i32 = mul.i32 %g, 2654435761:i32
+  %b: i32 = xor.i32 %a, %k
+  %f: f32 = sitofp.f32 %g
+  %h: f32 = fma.f32 %f, 0.5:f32, 3.25:f32
+  %hb: i32 = bitcast.i32 %h
+  %c: i32 = add.i32 %b, %hb
+  %g8: i32 = shl.i32 %g, 2:i32
+  %o: i64 = zext.i64 %g8
+  %p: ptr = ptradd.ptr %out, %o
+  store.i32 %p, %c
+  ret
+}
+
+fn run(%g: ptr, %w: ptr, %k: i64) -> i64 {
+entry:
+  %h: ptr = call gpu_heap(%g)
+  %gout: ptr = ptradd.ptr %h, 0:i64
+  %cout: ptr = ptradd.ptr %h, 4096:i64
+  %cpc: ptr = ptradd.ptr %h, 8192:i64
+  call mem_set(%gout, 0:i64, 8192:i64)
+  %aout: ptr = call gpu_addr(%g, %gout)
+  %pc: ptr = call gpu_pc(%g)
+  store.ptr %pc, %aout
+  %pk: ptr = ptradd.ptr %pc, 8:i64
+  store.i64 %pk, %k
+  %name: ptr = str "szk\0"
+  %st: i64 = call gpu_dispatch(%g, %name, 4:i64, 1:i64, 1:i64)
+  store.ptr %cpc, %cout
+  %ck: ptr = ptradd.ptr %cpc, 8:i64
+  store.i64 %ck, %k
+  %r: i64 = cpu_dispatch szk, %cpc, 4:i64, 1:i64, 1:i64
+  %same: bool = call mem_eq(%gout, %cout, 1024:i64)
+  %sz: i64 = zext.i64 %same
+  %stok: bool = eq.i64 %st, 0:i64
+  br %stok, ok, bad
+ok:
+  ret %sz
+bad:
+  ret %st
+}
+
+fn report(%w: ptr, %what: ptr, %lr: i64, %g: ptr, %rr: i64) -> void {
+entry:
+  call w_cstr(%w, %what)
+  %l: ptr = str " load=\0"
+  call w_cstr(%w, %l)
+  call w_i64(%w, %lr)
+  %offp: ptr = ptradd.ptr %g, $GPU_SPV_OFF
+  %off: i64 = load.i64 %offp
+  %fixed: bool = eq.i64 %off, $GPU_SPV_AREA
+  %sf: ptr = str " area=fixed\0"
+  %se: ptr = str " area=grown\0"
+  %s: ptr = select.ptr %fixed, %sf, %se
+  call w_cstr(%w, %s)
+  %r: ptr = str " run=\0"
+  call w_cstr(%w, %r)
+  call w_i64(%w, %rr)
+  call w_char(%w, 10:i64)
+  ret
+}
+
+fn check(%w: ptr, %n: i64) -> void {
+entry:
+  %r: i64 = call gpu_spv_check(%n)
+  call w_i64(%w, %n)
+  call w_char(%w, 32:i64)
+  call w_i64(%w, %r)
+  call w_char(%w, 10:i64)
+  ret
+}
+
+fn main(%argc: i64, %argv: ptr, %envp: ptr) -> i64 {
+entry:
+  %w: ptr = call w_new(1:i64, 4096:i64)
+  %a1p: ptr = ptradd.ptr %argv, 8:i64
+  %a1: ptr = load.ptr %a1p
+  %ck: ptr = str "check\0"
+  %isck: bool = call cstr_eq(%a1, %ck)
+  br %isck, cpu, gpu
+cpu:
+  call check(%w, 4:i64)
+  call check(%w, $GPU_SPV_FIXED)
+  %f4: i64 = add.i64 $GPU_SPV_FIXED, 4:i64
+  call check(%w, %f4)
+  call check(%w, $GPU_SPV_MAX)
+  %m1: i64 = add.i64 $GPU_SPV_MAX, 1:i64
+  call check(%w, %m1)
+  %m4: i64 = add.i64 $GPU_SPV_MAX, 4:i64
+  call check(%w, %m4)
+  call check(%w, 0:i64)
+  call check(%w, 6:i64)
+  call check(%w, -8:i64)
+  %fl: i64 = call w_flush(%w)
+  ret 0:i64
+gpu:
+  %helper: ptr = str "build/rigvk\0"
+  %g: ptr = call gpu_open(%helper, 1048576:i64, 0:i64)
+  %null: bool = eq.ptr %g, 0:ptr
+  br %null, e10, opened
+opened:
+  %bm: i64 = syscall 9:i64, 0:i64, 268439552:i64, 3:i64, 16418:i64, -1:i64, 0:i64
+  %buf: ptr = inttoptr.ptr %bm
+  %body: ptr = ptradd.ptr %buf, 8:i64
+  %n: i64 = call io_read_file(%a1, %body, 16777216:i64)
+  store.i64 %buf, %n
+  %small: ptr = spirv_module
+  %l1: i64 = call gpu_load(%g, %buf)
+  %r1: i64 = call run(%g, %w, 7:i64)
+  %t1: ptr = str "file\0"
+  call report(%w, %t1, %l1, %g, %r1)
+  %l2: i64 = call gpu_load(%g, %small)
+  %r2: i64 = call run(%g, %w, 11:i64)
+  %t2: ptr = str "small\0"
+  call report(%w, %t2, %l2, %g, %r2)
+  %l3: i64 = call gpu_load(%g, %buf)
+  %r3: i64 = call run(%g, %w, 13:i64)
+  %t3: ptr = str "file_again\0"
+  call report(%w, %t3, %l3, %g, %r3)
+  %a2p: ptr = ptradd.ptr %argv, 16:i64
+  %a2: ptr = load.ptr %a2p
+  %noarg: bool = eq.ptr %a2, 0:ptr
+  br %noarg, done, limit
+limit:
+  store.i64 %buf, $GPU_SPV_MAX
+  %l4: i64 = call gpu_load(%g, %buf)
+  %x4: i64 = add.i64 $GPU_SPV_MAX, 4:i64
+  store.i64 %buf, %x4
+  %l5: i64 = call gpu_load(%g, %buf)
+  %x1: i64 = add.i64 $GPU_SPV_MAX, 1:i64
+  store.i64 %buf, %x1
+  %l6: i64 = call gpu_load(%g, %buf)
+  %t4: ptr = str "limit\0"
+  call report(%w, %t4, %l4, %g, 0:i64)
+  %t5: ptr = str "over4\0"
+  call report(%w, %t5, %l5, %g, 0:i64)
+  %t6: ptr = str "over1\0"
+  call report(%w, %t6, %l6, %g, 0:i64)
+  %l7: i64 = call gpu_load(%g, %small)
+  %r7: i64 = call run(%g, %w, 17:i64)
+  %t7: ptr = str "small_after\0"
+  call report(%w, %t7, %l7, %g, %r7)
+  br done
+done:
+  %fl2: i64 = call w_flush(%w)
+  call gpu_close(%g)
+  ret 0:i64
+e10:
+  ret 10:i64
+}
