@@ -1,0 +1,15 @@
+mark=0 room=512 
+failed=0 mark=510 room=2 
+failed=1 mark=-1 room=0 
+rewind=1 mark=510 room=2 
+rewind=0 rewind=0 rewind=0 mark=510 room=2 
+failed=0 mark=511 room=1 
+rec=509 kind=3 a=2084864 b=509 c=513 
+rec=510 kind=3 a=77 b=777 c=8 
+rewind=1 rewind=1 mark=100 room=412 
+mark=0 room=2048 
+failed=1 mark=-1 room=0 
+rewind=0 rewind=1 mark=2000 room=48 
+failed=0 mark=2048 room=0 
+rec=2047 kind=3 a=8384512 b=2047 c=2051 
+mark=0 room=512 

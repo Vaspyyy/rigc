@@ -1,0 +1,131 @@
+import "std/gpu.rig"
+import "std/fmt.rig"
+
+fn kv(%w: ptr, %k: ptr, %v: i64) -> void {
+entry:
+  call w_cstr(%w, %k)
+  call w_i64(%w, %v)
+  call w_char(%w, 32:i64)
+  ret
+}
+
+fn kb(%w: ptr, %k: ptr, %b: bool) -> void {
+entry:
+  %v: i64 = zext.i64 %b
+  call kv(%w, %k, %v)
+  ret
+}
+
+fn state(%w: ptr, %g: ptr) -> void {
+entry:
+  %m: i64 = call gpu_mark(%g)
+  %r: i64 = call gpu_room(%g)
+  %km: ptr = str "mark=\0"
+  call kv(%w, %km, %m)
+  %kr: ptr = str "room=\0"
+  call kv(%w, %kr, %r)
+  call w_char(%w, 10:i64)
+  ret
+}
+
+fn fills(%g: ptr, %from: i64, %to: i64) -> i64 {
+entry:
+  br loop(%from, 0:i64)
+loop(%i: i64, %bad: i64):
+  %more: bool = lt.i64 %i, %to
+  br %more, body, done
+body:
+  %d: i64 = mul.i64 %i, 4096:i64
+  %dst: ptr = inttoptr.ptr %d
+  %n: i64 = add.i64 %i, 4:i64
+  %r: i64 = call gpu_add_fill(%g, %dst, %i, %n)
+  %f: bool = ne.i64 %r, 0:i64
+  %f1: i64 = zext.i64 %f
+  %bad1: i64 = add.i64 %bad, %f1
+  %i1: i64 = add.i64 %i, 1:i64
+  br loop(%i1, %bad1)
+done:
+  ret %bad
+}
+
+fn rec(%w: ptr, %g: ptr, %i: i64) -> void {
+entry:
+  %o: i64 = mul.i64 %i, $GPU_REC_BYTES
+  %o1: i64 = add.i64 %o, $GPU_RECORDS
+  %s: ptr = ptradd.ptr %g, %o1
+  %kind: i64 = load.i64 %s
+  %pa: ptr = ptradd.ptr %s, $GPU_REC_A
+  %a: i64 = load.i64 %pa
+  %pb: ptr = ptradd.ptr %s, $GPU_REC_B
+  %b: i64 = load.i64 %pb
+  %pc: ptr = ptradd.ptr %s, $GPU_REC_C
+  %c: i64 = load.i64 %pc
+  %kr: ptr = str "rec=\0"
+  call kv(%w, %kr, %i)
+  %kk: ptr = str "kind=\0"
+  call kv(%w, %kk, %kind)
+  %ka: ptr = str "a=\0"
+  call kv(%w, %ka, %a)
+  %kb: ptr = str "b=\0"
+  call kv(%w, %kb, %b)
+  %kc: ptr = str "c=\0"
+  call kv(%w, %kc, %c)
+  call w_char(%w, 10:i64)
+  ret
+}
+
+fn main() -> i64 {
+entry:
+  %w: ptr = call w_new(1:i64, 4096:i64)
+  %m: i64 = syscall 9:i64, 0:i64, $GPU_HEAP, 3:i64, 34:i64, -1:i64, 0:i64
+  %g: ptr = inttoptr.ptr %m
+  call gpu_begin(%g)
+  call state(%w, %g)
+  %b0: i64 = call fills(%g, 0:i64, 510:i64)
+  %kf: ptr = str "failed=\0"
+  call kv(%w, %kf, %b0)
+  call state(%w, %g)
+  %b1: i64 = call fills(%g, 510:i64, 513:i64)
+  call kv(%w, %kf, %b1)
+  call state(%w, %g)
+  %kw: ptr = str "rewind=\0"
+  %r1: bool = call gpu_rewind(%g, 510:i64)
+  call kb(%w, %kw, %r1)
+  call state(%w, %g)
+  %r2: bool = call gpu_rewind(%g, 511:i64)
+  call kb(%w, %kw, %r2)
+  %r3: bool = call gpu_rewind(%g, -1:i64)
+  call kb(%w, %kw, %r3)
+  %r4: bool = call gpu_rewind(%g, 513:i64)
+  call kb(%w, %kw, %r4)
+  call state(%w, %g)
+  %d: ptr = inttoptr.ptr 77:i64
+  %f2: i64 = call gpu_add_fill(%g, %d, 777:i64, 8:i64)
+  call kv(%w, %kf, %f2)
+  call state(%w, %g)
+  call rec(%w, %g, 509:i64)
+  call rec(%w, %g, 510:i64)
+  %r5: bool = call gpu_rewind(%g, 511:i64)
+  call kb(%w, %kw, %r5)
+  %r6: bool = call gpu_rewind(%g, 100:i64)
+  call kb(%w, %kw, %r6)
+  call state(%w, %g)
+  call gpu_begin_large(%g)
+  call state(%w, %g)
+  %b3: i64 = call fills(%g, 0:i64, 2049:i64)
+  call kv(%w, %kf, %b3)
+  call state(%w, %g)
+  %r7: bool = call gpu_rewind(%g, 2049:i64)
+  call kb(%w, %kw, %r7)
+  %r8: bool = call gpu_rewind(%g, 2000:i64)
+  call kb(%w, %kw, %r8)
+  call state(%w, %g)
+  %b4: i64 = call fills(%g, 2000:i64, 2048:i64)
+  call kv(%w, %kf, %b4)
+  call state(%w, %g)
+  call rec(%w, %g, 2047:i64)
+  call gpu_begin(%g)
+  call state(%w, %g)
+  %fl: i64 = call w_flush(%w)
+  ret 0:i64
+}

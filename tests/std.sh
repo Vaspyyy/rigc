@@ -94,6 +94,7 @@ for want in 'lock xadd +DWORD PTR \[r[a-z0-9]+\],r[a-z0-9]+d' 'lock cmpxchg +DWO
 done
 std tex "$(python3 tools/vecref.py tex)"
 std math_special "$(cat tests/std/math_special.want)"
+std gpulist "$(cat tests/std/gpulist.want)"
 std vec ""
 std kcpu ""
 std drm ""

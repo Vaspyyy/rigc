@@ -770,6 +770,50 @@ entry:
   ret
 }
 
+fn gpu_mark(%g: ptr) -> i64 {
+entry:
+  %p: ptr = ptradd.ptr %g, $GPU_COUNT
+  %n: i64 = load.i64 %p
+  %cp: ptr = ptradd.ptr %g, $GPU_LIMIT
+  %limit: i64 = load.i64 %cp
+  %broken: bool = gt.i64 %n, %limit
+  %r: i64 = select.i64 %broken, -1:i64, %n
+  ret %r
+}
+
+fn gpu_room(%g: ptr) -> i64 {
+entry:
+  %p: ptr = ptradd.ptr %g, $GPU_COUNT
+  %n: i64 = load.i64 %p
+  %cp: ptr = ptradd.ptr %g, $GPU_LIMIT
+  %limit: i64 = load.i64 %cp
+  %broken: bool = gt.i64 %n, %limit
+  %room: i64 = sub.i64 %limit, %n
+  %r: i64 = select.i64 %broken, 0:i64, %room
+  ret %r
+}
+
+fn gpu_rewind(%g: ptr, %mark: i64) -> bool {
+entry:
+  %p: ptr = ptradd.ptr %g, $GPU_COUNT
+  %n: i64 = load.i64 %p
+  %cp: ptr = ptradd.ptr %g, $GPU_LIMIT
+  %limit: i64 = load.i64 %cp
+  %lo: bool = ge.i64 %mark, 0:i64
+  %hi: bool = le.i64 %mark, %limit
+  %broken: bool = gt.i64 %n, %limit
+  %back: bool = le.i64 %mark, %n
+  %from: bool = or.bool %broken, %back
+  %in: bool = and.bool %lo, %hi
+  %ok: bool = and.bool %in, %from
+  br %ok, set, no
+set:
+  store.i64 %p, %mark
+  ret 1:bool
+no:
+  ret 0:bool
+}
+
 fn gpu_step(%g: ptr, %kind: i64, %a: i64, %b: i64, %c: i64) -> ptr {
 entry:
   %p: ptr = ptradd.ptr %g, $GPU_COUNT
