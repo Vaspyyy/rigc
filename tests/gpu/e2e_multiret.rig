@@ -55,7 +55,8 @@ put:
   ret
 }
 
-fn wrap(%p: ptr, %x: f32) -> f32 @noinline {
+fn wrap(%p: ptr, %x: f32) -> f32
+@noinline {
 entry:
   %a: f32 = call mret(%p, %x)
   %y: f32 = add.f32 %x, 1.0:f32
@@ -64,7 +65,7 @@ entry:
   ret %r
 }
 
-fn deep(%p: ptr, %x: f32, %k: i32) -> f32 @noinline {
+fn deep(%p: ptr, %x: f32, %k: i32) -> f32 @noinline{
 entry:
   %ix: i32 = call find(%p, %k)
   %none: bool = lt.i32 %ix, 0:i32

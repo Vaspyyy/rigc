@@ -6936,13 +6936,14 @@ static void mr_mark(u32 i) {
     if (j != NONE && g.items[j].kind == 0) mr_mark(j);
   }
 }
+static int mr_sep(u8 c) { return c <= 0x20 || c == '(' || c == ')' || c == '[' || c == ']' || c == '{' || c == '}' || c == '"'; }
 static void mr_scan(void) {
   mr_item = (u8 *)map_anon((u64)g.nitems + 1);
   for (u32 i = 0; i < g.nitems; i++) {
     if (g.items[i].kind) continue;
     u32 s = g.items[i].s, e = g.items[i].e;
-    for (u32 q = s; q + 9 <= e && src[q] != '\n'; q++)
-      if (src[q] == '@' && src[q - 1] <= 0x20 && !memcmp(src + q, "@noinline", 9) && (q + 9 == e || src[q + 9] <= 0x20)) { mr_mark(i); break; }
+    for (u32 q = s + 1; q + 9 <= e && src[q] != '{'; q++)
+      if (src[q] == '@' && mr_sep(src[q - 1]) && !memcmp(src + q, "@noinline", 9) && (q + 9 == e || mr_sep(src[q + 9]))) { mr_mark(i); break; }
   }
 }
 static void gc_scan(void) {
