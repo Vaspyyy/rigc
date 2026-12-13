@@ -9460,7 +9460,7 @@ int rigc_main(long *sp) {
   u32 nfns = 0, off = CODE_OFF;
   for (u32 c = 0; c < g.nchunks; c++) { g.chunks[c].base = off; off += g.chunks[c].len; nfns += g.chunks[c].nfns; }
   u32 fmask = 15;
-  while (fmask < 2 * nfns + 2) fmask = fmask * 2 + 1;
+  while (fmask < 2 * (nfns + g.nkern) + 2) fmask = fmask * 2 + 1;
   FnRec **fht = tz(8ull * (fmask + 1));
   for (u32 c = 0; c < g.nchunks; c++)
     for (u32 i = 0; i < g.chunks[c].nfns; i++) {

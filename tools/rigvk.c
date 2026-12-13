@@ -28,7 +28,7 @@ enum {
   C_DEV_BASE = 64, C_HEAP_OFF = 72, C_READY = 80, C_MODE = 88, C_FORCE_COPY = 96, C_PC = 128, C_NAME = 256, PC_BYTES = 128
 };
 enum { CMD_DISPATCH = 1, CMD_QUIT = 2, CMD_SUBMIT, CMD_PREPARE, CMD_TEX_CREATE, CMD_TEX_DESTROY, CMD_TEX_EXPORT, CMD_TEX_INFO };
-enum { C_SUBGROUP = 848, C_STORAGE16 = 856, C_SPEC = 864, C_NONUNIFORM = 936, STEP_INDIRECT = 11, STEP_INDIRECT_REUSE = 12, MAX_PUBLISHED = 16 };
+enum { C_SUBGROUP = 848, C_STORAGE16 = 856, C_SPEC = 864, C_NONUNIFORM = 936, C_SPV_GEN = 944, STEP_INDIRECT = 11, STEP_INDIRECT_REUSE = 12, MAX_PUBLISHED = 16 };
 enum { CMD_CHAIN = 13, CMD_CHAIN_POLL = 14, CMD_CHAIN_WAIT = 15, CMD_CHAIN_STEPS = 16, NCHAIN = 4 };
 enum { C_GC_COUNT = 816, C_GC_ON = 824, C_GC_REC = 2048, GC_MAX = 256, GC_REC = 32, GC_COPY = 16, GC_PRINT = 8, PC_RING = 128 };
 enum { CMD_TIMELINE = 9, C_SIGNAL = 792, C_TL_FD = 800, C_TL_MODE = 808, TL_SYNC_FILE = 1, TL_CPU = 2 };
@@ -1046,12 +1046,16 @@ static const uint32_t *spv_get(uint64_t *nbytes) {
   return (const uint32_t *)(b + 8);
 }
 
+static uint64_t mh_gen, mh_hash;
 static uint64_t module_hash(void) {
+  uint64_t gen = *ctl(C_SPV_GEN);
+  if (gen && gen == mh_gen) return mh_hash;
   uint64_t nbytes;
   const uint8_t *p = (const uint8_t *)spv_get(&nbytes);
   if (!p) vkfail("module_size", VK_ERROR_INITIALIZATION_FAILED);
   uint64_t h = 1469598103934665603ull;
   for (uint64_t i = 0; i < nbytes; i++) h = (h ^ p[i]) * 1099511628211ull;
+  mh_gen = gen, mh_hash = h;
   return h;
 }
 

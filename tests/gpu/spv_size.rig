@@ -77,6 +77,47 @@ entry:
   ret
 }
 
+fn bad_off(%w: ptr, %case: i64) -> i64 {
+entry:
+  %helper: ptr = str "build/rigvk\0"
+  %g: ptr = call gpu_open(%helper, 1048576:i64, 0:i64)
+  %null: bool = eq.ptr %g, 0:ptr
+  br %null, nog, opened
+nog:
+  ret -100:i64
+opened:
+  %small: ptr = spirv_module
+  %l: i64 = call gpu_load(%g, %small)
+  %msp: ptr = ptradd.ptr %g, $GPU_MAP_SIZE
+  %msz: i64 = load.i64 %msp
+  %past: i64 = add.i64 %msz, 1048576:i64
+  %heapo: i64 = add.i64 $GPU_HEAP, 0:i64
+  %mis: i64 = add.i64 %msz, 8:i64
+  %c0: bool = eq.i64 %case, 0:i64
+  %c1: bool = eq.i64 %case, 1:i64
+  %c2: bool = eq.i64 %case, 2:i64
+  %v2: i64 = select.i64 %c2, %mis, %past
+  %v1: i64 = select.i64 %c1, %heapo, %v2
+  %v0: i64 = select.i64 %c0, 4097:i64, %v1
+  %offp: ptr = ptradd.ptr %g, $GPU_SPV_OFF
+  store.i64 %offp, %v0
+  %genp: ptr = ptradd.ptr %g, $GPU_SPV_GEN
+  %gen: i64 = load.i64 %genp
+  %gen2: i64 = add.i64 %gen, 1:i64
+  store.i64 %genp, %gen2
+  %kn: ptr = str "szk\0"
+  %st: i64 = call gpu_prepare(%g, %kn)
+  %bt: ptr = str "badoff=\0"
+  call w_cstr(%w, %bt)
+  call w_i64(%w, %case)
+  %s2: ptr = str " prepare=\0"
+  call w_cstr(%w, %s2)
+  call w_i64(%w, %st)
+  call w_char(%w, 10:i64)
+  call gpu_close(%g)
+  ret %st
+}
+
 fn main(%argc: i64, %argv: ptr, %envp: ptr) -> i64 {
 entry:
   %w: ptr = call w_new(1:i64, 4096:i64)
@@ -84,7 +125,18 @@ entry:
   %a1: ptr = load.ptr %a1p
   %ck: ptr = str "check\0"
   %isck: bool = call cstr_eq(%a1, %ck)
-  br %isck, cpu, gpu
+  br %isck, cpu, notck
+notck:
+  %bo: ptr = str "badoff\0"
+  %isbo: bool = call cstr_eq(%a1, %bo)
+  br %isbo, badoff, gpu
+badoff:
+  %b1: i64 = call bad_off(%w, 0:i64)
+  %b2: i64 = call bad_off(%w, 1:i64)
+  %b3: i64 = call bad_off(%w, 2:i64)
+  %b4: i64 = call bad_off(%w, 3:i64)
+  %bfl: i64 = call w_flush(%w)
+  ret 0:i64
 cpu:
   call check(%w, 4:i64)
   call check(%w, $GPU_SPV_FIXED)
@@ -127,7 +179,37 @@ opened:
   %a2p: ptr = ptradd.ptr %argv, 16:i64
   %a2: ptr = load.ptr %a2p
   %noarg: bool = eq.ptr %a2, 0:ptr
-  br %noarg, done, limit
+  br %noarg, done, second
+second:
+  %a3p: ptr = ptradd.ptr %argv, 24:i64
+  %a3: ptr = load.ptr %a3p
+  %n2: i64 = call io_read_file(%a2, %body, 16777216:i64)
+  store.i64 %buf, %n2
+  %l8: i64 = call gpu_load(%g, %buf)
+  %pa: i64 = call gpu_prepare_all(%g)
+  %r8: i64 = call run(%g, %w, 19:i64)
+  %t8: ptr = str "bigger\0"
+  call report(%w, %t8, %l8, %g, %r8)
+  %pt: ptr = str "prepare_all=\0"
+  call w_cstr(%w, %pt)
+  call w_i64(%w, %pa)
+  call w_char(%w, 10:i64)
+  %n3: i64 = call io_read_file(%a3, %body, 16777216:i64)
+  store.i64 %buf, %n3
+  %l9: i64 = call gpu_load(%g, %buf)
+  %r9: i64 = call run(%g, %w, 23:i64)
+  %t9: ptr = str "variant\0"
+  call report(%w, %t9, %l9, %g, %r9)
+  %n4: i64 = call io_read_file(%a2, %body, 16777216:i64)
+  store.i64 %buf, %n4
+  %l10: i64 = call gpu_load(%g, %buf)
+  %r10: i64 = call run(%g, %w, 29:i64)
+  %t10: ptr = str "bigger_again\0"
+  call report(%w, %t10, %l10, %g, %r10)
+  %a4p: ptr = ptradd.ptr %argv, 32:i64
+  %a4: ptr = load.ptr %a4p
+  %nolim: bool = eq.ptr %a4, 0:ptr
+  br %nolim, done, limit
 limit:
   store.i64 %buf, $GPU_SPV_MAX
   %l4: i64 = call gpu_load(%g, %buf)
@@ -147,6 +229,19 @@ limit:
   %r7: i64 = call run(%g, %w, 17:i64)
   %t7: ptr = str "small_after\0"
   call report(%w, %t7, %l7, %g, %r7)
+  %fdp: ptr = ptradd.ptr %g, $GPU_FD
+  %fd: i64 = load.i64 %fdp
+  %st: ptr = alloca 144:i64
+  %fs: i64 = syscall 5:i64, %fd, %st
+  %szp: ptr = ptradd.ptr %st, 48:i64
+  %fsz: i64 = load.i64 %szp
+  %msp: ptr = ptradd.ptr %g, $GPU_MAP_SIZE
+  %msz: i64 = load.i64 %msp
+  %extra: i64 = sub.i64 %fsz, %msz
+  %et: ptr = str "region_after_small=\0"
+  call w_cstr(%w, %et)
+  call w_i64(%w, %extra)
+  call w_char(%w, 10:i64)
   br done
 done:
   %fl2: i64 = call w_flush(%w)

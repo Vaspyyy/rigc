@@ -86,6 +86,8 @@ const GPU_SPV_FIXED: i64 = sub.i64 $GPU_SPV_BYTES, 8:i64
 const GPU_SPV_MAX: i64 = sub.i64 268435456:i64, 8:i64
 const GPU_SPV_TOOBIG: i64 = -11:i64
 const GPU_SPV_GROW: i64 = -12:i64
+const GPU_SPV_REGION: i64 = 268435456:i64
+const GPU_SPV_GEN: i64 = 944:i64
 const GPU_RECORDS: i64 = add.i64 $GPU_SPV_AREA, $GPU_SPV_BYTES
 const GPU_REC_BYTES: i64 = 512:i64
 const GPU_SMALL_RECORDS: i64 = 512:i64
@@ -388,6 +390,7 @@ entry:
 
 fn gpu_load(%g: ptr, %mod: ptr) -> i64 {
 entry:
+  %drain: i64 = call gpu_wait(%g)
   %n: i64 = load.i64 %mod
   %total: i64 = add.i64 %n, 8:i64
   %ck: i64 = call gpu_spv_check(%n)
@@ -401,7 +404,21 @@ small:
   %d: ptr = ptradd.ptr %g, $GPU_SPV_AREA
   call mem_copy(%d, %mod, %total)
   store.i64 %offp, $GPU_SPV_AREA
-  ret 0:i64
+  %sfdp: ptr = ptradd.ptr %g, $GPU_FD
+  %sfd: i64 = load.i64 %sfdp
+  %sszp: ptr = ptradd.ptr %g, $GPU_MAP_SIZE
+  %sbase: i64 = load.i64 %sszp
+  %sst: ptr = alloca 144:i64
+  %sfs: i64 = syscall 5:i64, %sfd, %sst
+  %ssp: ptr = ptradd.ptr %sst, 48:i64
+  %scur: i64 = load.i64 %ssp
+  %sok: bool = eq.i64 %sfs, 0:i64
+  %sbig: bool = gt.i64 %scur, %sbase
+  %shrink: bool = and.bool %sok, %sbig
+  br %shrink, drop, bump
+drop:
+  %str: i64 = syscall 77:i64, %sfd, %sbase
+  br bump
 big:
   %fdp: ptr = ptradd.ptr %g, $GPU_FD
   %fd: i64 = load.i64 %fdp
@@ -413,36 +430,48 @@ big:
   %st: ptr = alloca 144:i64
   %fs: i64 = syscall 5:i64, %fd, %st
   %fsbad: bool = lt.i64 %fs, 0:i64
-  br %fsbad, err(%n, %fs, 0:i64), sized
+  %c0: ptr = str "fstat"
+  br %fsbad, err(%n, %fs, %c0, 5:i64), sized
 sized:
   %sizep: ptr = ptradd.ptr %st, 48:i64
   %cur: i64 = load.i64 %sizep
   %grow: bool = lt.i64 %cur, %need
-  br %grow, trunc, map
+  br %grow, trunc, alloc
 trunc:
-  %tr: i64 = syscall 77:i64, %fd, %need
+  %have: i64 = sub.i64 %cur, %base
+  %dbl: i64 = shl.i64 %have, 1:i64
+  %more: bool = gt.i64 %dbl, %len
+  %want: i64 = select.i64 %more, %dbl, %len
+  %over: bool = gt.i64 %want, $GPU_SPV_REGION
+  %rlen: i64 = select.i64 %over, %len, %want
+  %nsize: i64 = add.i64 %base, %rlen
+  %tr: i64 = syscall 77:i64, %fd, %nsize
   %trbad: bool = lt.i64 %tr, 0:i64
-  br %trbad, err(%n, %tr, 1:i64), map
+  %c1: ptr = str "ftruncate"
+  br %trbad, err(%n, %tr, %c1, 9:i64), alloc
+alloc:
+  %fa: i64 = syscall 285:i64, %fd, 0:i64, %base, %len
+  %fabad: bool = lt.i64 %fa, 0:i64
+  %c3: ptr = str "fallocate"
+  br %fabad, err(%n, %fa, %c3, 9:i64), map
 map:
   %m: i64 = syscall 9:i64, 0:i64, %len, 3:i64, 1:i64, %fd, %base
   %mfail: bool = lt.i64 %m, 0:i64
-  br %mfail, err(%n, %m, 2:i64), copy
+  %c2: ptr = str "mmap"
+  br %mfail, err(%n, %m, %c2, 4:i64), copy
 copy:
   %mp: ptr = inttoptr.ptr %m
   call mem_copy(%mp, %mod, %total)
   %u: i64 = syscall 11:i64, %mp, %len
   store.i64 %offp, %base
+  br bump
+bump:
+  %genp: ptr = ptradd.ptr %g, $GPU_SPV_GEN
+  %gen: i64 = load.i64 %genp
+  %gen2: i64 = add.i64 %gen, 1:i64
+  store.i64 %genp, %gen2
   ret 0:i64
-err(%en: i64, %ee: i64, %which: i64):
-  %c0: ptr = str "fstat"
-  %c1: ptr = str "ftruncate"
-  %c2: ptr = str "mmap"
-  %is0: bool = eq.i64 %which, 0:i64
-  %is1: bool = eq.i64 %which, 1:i64
-  %ca: ptr = select.ptr %is1, %c1, %c2
-  %cn: ptr = select.ptr %is0, %c0, %ca
-  %la: i64 = select.i64 %is1, 9:i64, 4:i64
-  %ln: i64 = select.i64 %is0, 5:i64, %la
+err(%en: i64, %ee: i64, %cn: ptr, %ln: i64):
   %r: i64 = call gpu_spv_err(%en, %cn, %ln, %ee)
   ret %r
 fail(%rc: i64):

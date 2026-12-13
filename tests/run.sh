@@ -432,11 +432,16 @@ for f in "" "--regs 0" "--threads 3 --chunk 1"; do
   $R tests/gpu/spv_size.rig -o "$T/szc" $f && got=$("$T/szc" check 2>"$T/szc.err"); c=$?
   [ "$c" = 0 ] && [ "$got" = "$want" ] && [ "$(cat "$T/szc.err")" = "$wane" ] && ok "spv_size:check:${f:-default}" || bad "spv_size:check:${f:-default}" "exit $c $got $(head -c 300 "$T/szc.err")"
 done
+{ for k in $(seq 0 39); do printf 'kernel fn k%d(%%o: ptr) -> void {\nentry:\n  %%g: i64 = global_id 0:i64\n  %%g8: i64 = shl.i64 %%g, 3:i64\n  %%p: ptr = ptradd.ptr %%o, %%g8\n  store.i64 %%p, %d:i64\n  ret\n}\n' "$k" "$k"; done; printf 'fn main() -> i64 {\nentry:\n  ret 7:i64\n}\n'; } > "$T/manyk.rig"
+timeout 20 $R "$T/manyk.rig" -o "$T/manyk" --spirv "$T/manyk.spv"; c=$?; "$T/manyk"; r=$?
+ne=$(spirv-dis "$T/manyk.spv" 2>/dev/null | grep -c OpEntryPoint)
+[ "$c" = 0 ] && [ "$r" = 7 ] && { ! command -v spirv-dis >/dev/null || [ "$ne" = 40 ]; } && ok link:many_kernels_few_fns || bad link:many_kernels_few_fns "compile $c run $r entry points $ne (fn table sized without kernels: 16+ kernels next to 1 fn hung the link)"
+sed 's/2654435761:i32/2246822519:i32/' tests/gpu/spv_size.rig > "$T/spv_var.rig" && $R "$T/spv_var.rig" -o /dev/null --spirv "$T/spv_var.spv" && python3 tools/spvpad.py "$T/spv_var.spv" "$T/spv_size_var.spv" 3145728 && ok spv_size:variant || bad spv_size:variant "variant module failed"
 for t in 1048568 1048572 3145728; do
   python3 tools/spvpad.py "$T/spv_size.spv" "$T/spv_size_$t.spv" "$t" && [ "$(stat -c %s "$T/spv_size_$t.spv")" = "$t" ] && ok "spv_size:pad:$t" || bad "spv_size:pad:$t" "spvpad failed"
 done
 if command -v spirv-val >/dev/null; then
-  for t in 1048568 1048572 3145728; do spirv-val --target-env vulkan1.2 "$T/spv_size_$t.spv" 2>"$T/spv_size_$t.val" && ok "spirv_val:spv_size_$t" || bad "spirv_val:spv_size_$t" "$(head -3 "$T/spv_size_$t.val")"; done
+  for t in 1048568 1048572 3145728 var; do spirv-val --target-env vulkan1.2 "$T/spv_size_$t.spv" 2>"$T/spv_size_$t.val" && ok "spirv_val:spv_size_$t" || bad "spirv_val:spv_size_$t" "$(head -3 "$T/spv_size_$t.val")"; done
   for k in kernels e2e $GPU_E2E $GPU_VAL; do
     spirv-val --target-env vulkan1.2 "$T/$k.spv" 2>"$T/$k.val" && ok "spirv_val:$k" || bad "spirv_val:$k" "$(head -3 "$T/$k.val")"
   done
@@ -475,14 +480,13 @@ if [ -n "$VI" ] && make -s build/rigvk >/dev/null 2>&1; then
   if [ "$c" = 0 ] && [ "${nuo%% *}" = "skip=no_textures" ]; then echo '{"test":"gpu:nonuniform:refused_without_feature","skipped":"no textures"}'
   else [ "$c" = 0 ] && [ "$nuo" = "nonuniform=0 prepare=-1" ] && [ "$(cat "$T/nu.err")" = "$(printf '%s\n%s' '{"err":"rigvk_nonuniform_unsupported","need":"shaderSampledImageArrayNonUniformIndexing+shaderStorageImageArrayNonUniformIndexing"}' '{"err":"rigvk_invalid_step"}')" ] \
     && ok gpu:nonuniform:refused_without_feature || bad gpu:nonuniform:refused_without_feature "exit $c $nuo $(head -c 300 "$T/nu.err")"; fi
-  for t in 1048568 1048572 3145728; do
-    a=grown; [ "$t" = 1048568 ] && a=fixed
-    szo=$(timeout 120 "$T/gpu_spv_size" "$T/spv_size_$t.spv" 2>"$T/sz.err"); c=$?
-    [ "$c" = 0 ] && [ "$szo" = "$(printf '%s\n' "file load=0 area=$a run=1" "small load=0 area=fixed run=1" "file_again load=0 area=$a run=1")" ] && [ ! -s "$T/sz.err" ] && ok "gpu:spv_size:$t" || bad "gpu:spv_size:$t" "exit $c $szo $(head -c 300 "$T/sz.err")"
-  done
-  szo=$(timeout 300 "$T/gpu_spv_size" "$T/spv_size_1048572.spv" limit 2>"$T/sz.err"); c=$?
-  [ "$c" = 0 ] && [ "$szo" = "$(printf '%s\n' "file load=0 area=grown run=1" "small load=0 area=fixed run=1" "file_again load=0 area=grown run=1" "limit load=0 area=grown run=0" "over4 load=-11 area=grown run=0" "over1 load=-11 area=grown run=0" "small_after load=0 area=fixed run=1")" ] \
-    && [ "$(cat "$T/sz.err")" = "$(printf '%s\n%s' '{"err":"gpu_spirv_size","bytes":268435452,"max":268435448}' '{"err":"gpu_spirv_size","bytes":268435449,"max":268435448}')" ] && ok gpu:spv_size:limit || bad gpu:spv_size:limit "exit $c $szo $(head -c 300 "$T/sz.err")"
+  szo=$(timeout 120 "$T/gpu_spv_size" "$T/spv_size_1048568.spv" 2>"$T/sz.err"); c=$?
+  [ "$c" = 0 ] && [ "$szo" = "$(printf '%s\n' "file load=0 area=fixed run=1" "small load=0 area=fixed run=1" "file_again load=0 area=fixed run=1")" ] && [ ! -s "$T/sz.err" ] && ok gpu:spv_size:fixed_edge || bad gpu:spv_size:fixed_edge "exit $c $szo $(head -c 300 "$T/sz.err")"
+  szo=$(timeout 300 "$T/gpu_spv_size" "$T/spv_size_1048572.spv" "$T/spv_size_3145728.spv" "$T/spv_size_var.spv" limit 2>"$T/sz.err"); c=$?
+  [ "$c" = 0 ] && [ "$szo" = "$(printf '%s\n' "file load=0 area=grown run=1" "small load=0 area=fixed run=1" "file_again load=0 area=grown run=1" "bigger load=0 area=grown run=1" "prepare_all=0" "variant load=0 area=grown run=0" "bigger_again load=0 area=grown run=1" "limit load=0 area=grown run=0" "over4 load=-11 area=grown run=0" "over1 load=-11 area=grown run=0" "small_after load=0 area=fixed run=1" "region_after_small=0")" ] \
+    && [ "$(cat "$T/sz.err")" = "$(printf '%s\n%s' '{"err":"gpu_spirv_size","bytes":268435452,"max":268435448}' '{"err":"gpu_spirv_size","bytes":268435449,"max":268435448}')" ] && ok gpu:spv_size:grown || bad gpu:spv_size:grown "exit $c $szo $(head -c 300 "$T/sz.err")"
+  szo=$(timeout 120 "$T/gpu_spv_size" badoff 2>"$T/sz.err"); c=$?
+  [ "$c" = 0 ] && [ "$szo" = "$(printf 'badoff=%s prepare=-1\n' 0 1 2 3)" ] && [ "$(cat "$T/sz.err")" = "$(printf '{"err":"vk","call":"module_size","result":-3}\n%.0s' 1 2 3 4)" ] && ok gpu:spv_size:bad_offsets || bad gpu:spv_size:bad_offsets "exit $c $szo $(head -c 300 "$T/sz.err")"
   RIGVK_NO_STORAGE16=1 timeout 60 "$T/gpu_e2e_half" skip-ok; c1=$?; RIGVK_NO_STORAGE16=1 timeout 60 "$T/gpu_e2e_half"; c2=$?
   [ "$c1" = 0 ] && [ "$c2" = 19 ] && ok gpu:e2e_half:no_storage16_reported || bad gpu:e2e_half:no_storage16_reported "$c1 $c2"
   hc=$(timeout 60 "$T/gpu_e2e_half" count); c=$?; hn=$(echo "$hc" | sed -n 's/^{"half_self_readback_unrounded":\([0-9]*\),"of":4096}$/\1/p')
