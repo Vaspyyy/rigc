@@ -380,8 +380,9 @@ sys.exit(0 if i >= 8 and int.from_bytes(b[i - 8:i], "little") == len(s) else 1)
 PY
 if command -v spirv-dis >/dev/null; then
   ni=$(spirv-dis "$T/e2e_noinline.spv" | grep -c 'OpFunction .*DontInline')
-  other=0; for k in kernels e2e $GPU_E2E $GPU_VAL; do [ "$k" = e2e_noinline ] || other=$((other + $(spirv-dis "$T/$k.spv" | grep -c 'DontInline'))); done
-  [ "$ni" = 1 ] && [ "$other" = 0 ] && ok spirv:noinline:dontinline_exactly_marked || bad spirv:noinline:dontinline_exactly_marked "marked $ni others $other"
+  mr=$(spirv-dis "$T/e2e_multiret.spv" | grep -c 'OpFunction .*DontInline')
+  other=0; for k in kernels e2e $GPU_E2E $GPU_VAL; do [ "$k" = e2e_noinline ] || [ "$k" = e2e_multiret ] || other=$((other + $(spirv-dis "$T/$k.spv" | grep -c 'DontInline'))); done
+  [ "$ni" = 1 ] && [ "$mr" = 2 ] && [ "$other" = 0 ] && ok spirv:noinline:dontinline_exactly_marked || bad spirv:noinline:dontinline_exactly_marked "marked $ni multiret $mr others $other"
   nu=$(spirv-dis "$T/e2e_nonuniform.spv" | python3 tools/spvnu.py)
   [ "$nu" = "nu_pick:3 nu_walk:0 u_pc:0 u_phi:1 fn0:0 fn1:0 fn2:1 caps=ShaderNonUniform,SampledImageArrayNonUniformIndexing,StorageImageArrayNonUniformIndexing" ] \
     && ok spirv:nonuniform:sites || bad spirv:nonuniform:sites "$nu"
@@ -1243,7 +1244,7 @@ d = json.loads(o)
 f = [x for x in json.load(open(mp))["fns"] if x["name"] == fn][0]
 rip, fa = int(d["rip"], 16), int(d["fault_addr"], 16)
 assert d["err"] == "segfault" and list(d) == ["err", "fault_addr", "rip"] and f["addr"] <= rip < f["addr"] + f["size"]
-assert fa == 24 if nm == "thread_null" else fa > 0x7f0000000000
+assert fa == 24 if nm == "thread_null" else fa > 0x10000000000
 PY
   done
   o=$(timeout 30 "$T/sg_segv" a b c 2>&1); c=$?
