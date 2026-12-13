@@ -122,7 +122,7 @@ enum { KW_NONE, KW_BIN, KW_CMP, KW_CAST, KW_FMA, KW_LOAD, KW_STORE, KW_PTRADD, K
        KW_BR, KW_BRP, KW_RET, KW_ICALL, KW_SPAWN, KW_FNADDR, KW_ATOM, KW_ASTORE, KW_FENCE, KW_GID, KW_SPVMOD, KW_SEL, KW_VLANE, KW_LDS, KW_LDSST, KW_BARRIER, KW_TEX, KW_TEXST, KW_CPUD, KW_CHECK, KW_DATA, KW_MXGET, KW_MXSET, KW_SG, KW_SPEC, KW_CLAMP, KW_ELEMPTR };
 enum { F_FUSE = 1, F_MEM = 2, F_RMW = 4, F_UNAL = 8, F_UNS = 16 };
 enum { VF_CONST = 1, VF_REDUCE = 2, VF_UNDEF = 4 };
-enum { BF_CONT = 1, BF_JOIN = 2 };
+enum { BF_CONT = 1, BF_JOIN = 2, BF_RETM = 4 };
 enum { PH_READ, PH_SCAN, PH_LEX, PH_PARSE, PH_ANALYZE, PH_CODEGEN, PH_LINK, PH_WRITE, NPH };
 static const char *const phname[] = {"read", "scan", "lex", "parse", "analyze", "codegen", "link", "write"};
 
@@ -7508,7 +7508,38 @@ static void kernel_single_exits(void) {
   }
   kfail("loop exits did not converge");
 }
+static void kmerge_ret(void) {
+  u32 nb = w->nblks, nr = 0;
+  for (u32 b = 0; b < nb; b++) nr += w->blks[b].last > w->blks[b].first && w->ins[w->blks[b].last - 1].op == O_RET;
+  if (nr < 2) return;
+  u32 r = anon_blk(), pv = NONE;
+  w->blks[r].fl |= BF_RETM;
+  if (w->ret != TV) {
+    pv = val_new(w->ret, 0, 0, NONE);
+    w->blks[r].np = 1;
+    w->blks[r].pa = w->nbpar;
+    *PUSH(w->bpar, w->nbpar, w->cbpar) = pv;
+  }
+  for (u32 b = 0; b < nb; b++) {
+    if (w->blks[b].last == w->blks[b].first) continue;
+    Ins *t = &w->ins[w->blks[b].last - 1];
+    if (t->op != O_RET) continue;
+    Edge E = {.blk = r, .xa = w->nxargs};
+    if (t->a != NONE) { xpush(t->a); E.na = 1; }
+    *PUSH(w->edges, w->nedges, w->cedges) = E;
+    t = &w->ins[w->blks[b].last - 1];
+    Ins x = mk(O_BR, TV);
+    x.aux = w->nedges - 1;
+    *t = x;
+  }
+  w->blks[r].first = w->nins;
+  Ins x = mk(O_RET, w->ret);
+  x.a = pv;
+  ins_push(x);
+  w->blks[r].last = w->nins;
+}
 static void kernel_prep_cfg(void) {
+  kmerge_ret();
   kernel_single_exits();
   u32 nb = w->nblks, s2[2];
   u32 *soff = tz(4ull * (nb + 1)), *poff = tz(4ull * (nb + 1)), *sadj = TA(u32, 2 * nb + 1), *padj = TA(u32, 2 * nb + 1), *fill = tz(4ull * (nb + 1));
@@ -7811,7 +7842,7 @@ static u32 ksel_merge(u32 b, u32 L, u32 *idom, u32 *rnum, u32 *dch_off, u32 *dch
   if (nf == 1) { *fix = F[0]; return NONE; }
   for (u32 f = 0; f < nf; f++) {
     u32 s3[2];
-    if (!succs(F[f], s3) && nf + (prn[0] == NONE || ipd[0] == sink ? 0 : 1) > 1) { kclone_ret(F[f], D, nd, loc); *fix = (u32)-2; return NONE; }
+    if (!succs(F[f], s3) && !(w->blks[F[f]].fl & BF_RETM) && nf + (prn[0] == NONE || ipd[0] == sink ? 0 : 1) > 1) { kclone_ret(F[f], D, nd, loc); *fix = (u32)-2; return NONE; }
   }
   if (nf >= 2) {
     u32 a = F[0], c = F[1];

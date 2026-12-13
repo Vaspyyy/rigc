@@ -330,7 +330,7 @@ if [ -d /usr/include/vk_video ]; then
   python3 tools/vkstd_gen.py > "$T/vkstd_gen.c" && cc -std=c11 -O0 -Wall -Wextra -Werror -o "$T/vkstd_gen" "$T/vkstd_gen.c" && "$T/vkstd_gen" > "$T/vkvideo.rig" && cmp -s "$T/vkvideo.rig" std/vkvideo.rig \
     && ok vkstd:regen || bad vkstd:regen "std/vkvideo.rig differs from the headers in /usr/include/vk_video"
 else echo '{"test":"vkstd:regen","skipped":"no /usr/include/vk_video"}'; fi
-GPU_E2E="e2e_texture_heap e2e_calls e2e_vram stencil e2e_fpops e2e_math e2e_cfg e2e_i32 e2e_trans e2e_vec4 e2e_vec4ops e2e_i32x4 e2e_uns e2e_atomics e2e_atomicf e2e_shared e2e_tex e2e_kcpu e2e_async e2e_export e2e_cfg2 e2e_noinline e2e_nestloop e2e_subgroup e2e_bricks e2e_half e2e_spec e2e_gpool e2e_wave2 e2e_wave3"
+GPU_E2E="e2e_texture_heap e2e_calls e2e_vram stencil e2e_fpops e2e_math e2e_cfg e2e_i32 e2e_trans e2e_vec4 e2e_vec4ops e2e_i32x4 e2e_uns e2e_atomics e2e_atomicf e2e_shared e2e_tex e2e_kcpu e2e_async e2e_export e2e_cfg2 e2e_noinline e2e_nestloop e2e_subgroup e2e_bricks e2e_half e2e_spec e2e_gpool e2e_wave2 e2e_wave3 e2e_multiret"
 GPU_VAL="dup_types tex_ops e2e_pcache e2e_signal e2e_listcost e2e_contract video e2e_chain e2e_nonuniform spv_size"
 export RIGVK_PIPELINE_CACHE="$T/pcache_suite"
 export RIGVK_VRAM_WAIT_MS="${RIGVK_VRAM_WAIT_MS:-20000}"
@@ -445,6 +445,10 @@ if command -v spirv-val >/dev/null; then
   for k in kernels e2e $GPU_E2E $GPU_VAL; do
     spirv-val --target-env vulkan1.2 "$T/$k.spv" 2>"$T/$k.val" && ok "spirv_val:$k" || bad "spirv_val:$k" "$(head -3 "$T/$k.val")"
   done
+  sr=""; for k in kernels e2e $GPU_E2E $GPU_VAL; do r=$(spirv-dis "$T/$k.spv" 2>/dev/null | python3 tools/spvret.py); case "$r" in *" multi_return=0") ;; *) sr="$sr $k:$r";; esac; done
+  [ -z "$sr" ] && ok spirv:single_return_all || bad spirv:single_return_all "$sr"
+  r=$(spirv-dis "$T/e2e_multiret.spv" 2>/dev/null | python3 tools/spvret.py)
+  [ "$r" = "functions=6 multi_return=0" ] && ok spirv:e2e_multiret:single_return || bad spirv:e2e_multiret:single_return "$r"
 else echo '{"test":"spirv_val","skipped":"spirv-val not installed"}'; fi
 gpu_res=""; tier_failed=""
 if [ -n "$gpu_q" ] && [ -z "${RIGVK_GPU_SLOT_RESERVATION-}" ] && { [ -n "${RIGVK_GPU_SLOT_DIR-}" ] || [ -n "${XDG_RUNTIME_DIR-}" ]; } && [ -f /usr/include/vulkan/vulkan.h ] && make -s build/rigvk >/dev/null 2>&1; then
