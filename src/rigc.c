@@ -208,7 +208,7 @@ typedef struct W {
   u8 has_mem, has_hint, np, ret, is_worker, inl, inl_depth, noframe, eff, eff_decl, kernel, first_user;
   u16 nreq, nens;
   u32 eff_s, eff_e, post_blk, pend_edge, wg[3], lds_bytes, kctx, klds, kpc, spec_used;
-  u8 has_bar, gcr, noinl;
+  u8 has_bar, gcr, noinl, mret;
   u16 nchk;
   u8 pt[MAXP];
   u32 pids[MAXP];
@@ -6919,6 +6919,32 @@ static u8 gc_reach(u32 i, u8 *col) {
   col[i] = r ? 3 : 2;
   return r;
 }
+static u8 *mr_item;
+static void mr_mark(u32 i) {
+  if (mr_item[i]) return;
+  mr_item[i] = 1;
+  u32 e = g.items[i].e;
+  for (u32 q = g.items[i].s + 1; q + 6 < e; q++) {
+    u8 pc = src[q - 1];
+    if (pc > 0x20 && pc != '{') continue;
+    if (memcmp(src + q, "call", 4) || src[q + 4] > 0x20) continue;
+    u32 a = q + 4;
+    while (a < e && src[a] <= 0x20) a++;
+    u32 b = a;
+    while (b < e && src[b] > 0x20 && src[b] != '(') b++;
+    u32 j = b > a ? fitem_find(a, b - a) : NONE;
+    if (j != NONE && g.items[j].kind == 0) mr_mark(j);
+  }
+}
+static void mr_scan(void) {
+  mr_item = (u8 *)map_anon((u64)g.nitems + 1);
+  for (u32 i = 0; i < g.nitems; i++) {
+    if (g.items[i].kind) continue;
+    u32 s = g.items[i].s, e = g.items[i].e;
+    for (u32 q = s; q + 9 <= e && src[q] != '\n'; q++)
+      if (src[q] == '@' && src[q - 1] <= 0x20 && !memcmp(src + q, "@noinline", 9) && (q + 9 == e || src[q + 9] <= 0x20)) { mr_mark(i); break; }
+  }
+}
 static void gc_scan(void) {
   u8 *col = (u8 *)map_anon((u64)g.nitems + 1);
   for (u32 i = 0; i < g.nitems; i++) if (g.items[i].kind == 3) g.items[i].gcr = gc_reach(i, col);
@@ -7544,7 +7570,7 @@ static void kmerge_ret(void) {
   w->blks[r].last = w->nins;
 }
 static void kernel_prep_cfg(void) {
-  kmerge_ret();
+  if (w->mret) kmerge_ret();
   kernel_single_exits();
   u32 nb = w->nblks, s2[2];
   u32 *soff = tz(4ull * (nb + 1)), *poff = tz(4ull * (nb + 1)), *sadj = TA(u32, 2 * nb + 1), *padj = TA(u32, 2 * nb + 1), *fill = tz(4ull * (nb + 1));
@@ -9395,12 +9421,14 @@ int rigc_main(long *sp) {
     g.kfns = ra(&w0.meta, sizeof(FnRec) * (u64)nker, 8);
     g.kmeta = ra(&w0.meta, 8ull * nker, 8);
     if (g.contracts_on) gc_scan();
+    mr_scan();
     w0.kernel = 1;
     for (u32 i = 0; i < g.nitems; i++)
       if (g.items[i].kind == 3) { w0.gcr = g.items[i].gcr; parse_item(g.items[i].s, g.items[i].e); emit_spirv_fn(NONE); }
     w0.gcr = 0;
     w0.kernel = 2;
-    for (u32 k = 0; k < ngfn; k++) { Item *it = &g.items[gfns[k].item]; parse_item(it->s, it->e); emit_spirv_fn(k); }
+    for (u32 k = 0; k < ngfn; k++) { Item *it = &g.items[gfns[k].item]; w0.mret = mr_item[gfns[k].item]; parse_item(it->s, it->e); emit_spirv_fn(k); }
+    w0.mret = 0;
     w0.kernel = 0;
     if (ngc) { w0.tmp.p = w0.tmp0; kernel_calls_check(); }
     for (u32 q = 0; q + 13 < g.srclen; q++) {
