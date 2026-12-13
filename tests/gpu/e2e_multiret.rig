@@ -55,6 +55,12 @@ put:
   ret
 }
 
+fn cpu_store(%out: ptr) -> void @noinline {
+entry:
+  call maybe_store(%out, 2.0:f32)
+  ret
+}
+
 fn wrap(%p: ptr, %x: f32) -> f32
 @noinline {
 entry:

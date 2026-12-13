@@ -6920,9 +6920,9 @@ static u8 gc_reach(u32 i, u8 *col) {
   return r;
 }
 static u8 *mr_item;
-static void mr_mark(u32 i) {
-  if (mr_item[i]) return;
-  mr_item[i] = 1;
+static void mr_mark(u32 i, u8 bit) {
+  if (mr_item[i] & bit) return;
+  mr_item[i] |= bit;
   u32 e = g.items[i].e;
   for (u32 q = g.items[i].s + 1; q + 6 < e; q++) {
     u8 pc = src[q - 1];
@@ -6933,17 +6933,18 @@ static void mr_mark(u32 i) {
     u32 b = a;
     while (b < e && src[b] > 0x20 && src[b] != '(') b++;
     u32 j = b > a ? fitem_find(a, b - a) : NONE;
-    if (j != NONE && g.items[j].kind == 0) mr_mark(j);
+    if (j != NONE && g.items[j].kind == 0) mr_mark(j, bit);
   }
 }
 static int mr_sep(u8 c) { return c <= 0x20 || c == '(' || c == ')' || c == '[' || c == ']' || c == '{' || c == '}' || c == '"'; }
 static void mr_scan(void) {
   mr_item = (u8 *)map_anon((u64)g.nitems + 1);
+  for (u32 i = 0; i < g.nitems; i++) if (g.items[i].kind == 3) mr_mark(i, 1);
   for (u32 i = 0; i < g.nitems; i++) {
-    if (g.items[i].kind) continue;
+    if (g.items[i].kind || !(mr_item[i] & 1)) continue;
     u32 s = g.items[i].s, e = g.items[i].e;
     for (u32 q = s + 1; q + 9 <= e && src[q] != '{'; q++)
-      if (src[q] == '@' && mr_sep(src[q - 1]) && !memcmp(src + q, "@noinline", 9) && (q + 9 == e || mr_sep(src[q + 9]))) { mr_mark(i); break; }
+      if (src[q] == '@' && mr_sep(src[q - 1]) && !memcmp(src + q, "@noinline", 9) && (q + 9 == e || mr_sep(src[q + 9]))) { mr_mark(i, 2); break; }
   }
 }
 static void gc_scan(void) {
@@ -9428,7 +9429,7 @@ int rigc_main(long *sp) {
       if (g.items[i].kind == 3) { w0.gcr = g.items[i].gcr; parse_item(g.items[i].s, g.items[i].e); emit_spirv_fn(NONE); }
     w0.gcr = 0;
     w0.kernel = 2;
-    for (u32 k = 0; k < ngfn; k++) { Item *it = &g.items[gfns[k].item]; w0.mret = mr_item[gfns[k].item]; parse_item(it->s, it->e); emit_spirv_fn(k); }
+    for (u32 k = 0; k < ngfn; k++) { Item *it = &g.items[gfns[k].item]; w0.mret = mr_item[gfns[k].item] >> 1; parse_item(it->s, it->e); emit_spirv_fn(k); }
     w0.mret = 0;
     w0.kernel = 0;
     if (ngc) { w0.tmp.p = w0.tmp0; kernel_calls_check(); }
