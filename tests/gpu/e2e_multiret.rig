@@ -148,10 +148,6 @@ go:
   %h: ptr = call gpu_heap(%g)
   %p: ptr = ptradd.ptr %h, 0:i64
   call fill(%p)
-  %pf: ptr = ptradd.ptr %h, 64:i64
-  store.f32 %pf, 100.0:f32
-  %pf4: ptr = ptradd.ptr %h, 68:i64
-  store.f32 %pf4, 50.0:f32
   %gout: ptr = ptradd.ptr %h, 4096:i64
   %cout: ptr = ptradd.ptr %h, 8192:i64
   %cpc: ptr = ptradd.ptr %h, 12288:i64

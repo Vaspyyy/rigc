@@ -445,10 +445,12 @@ if command -v spirv-val >/dev/null; then
   for k in kernels e2e $GPU_E2E $GPU_VAL; do
     spirv-val --target-env vulkan1.2 "$T/$k.spv" 2>"$T/$k.val" && ok "spirv_val:$k" || bad "spirv_val:$k" "$(head -3 "$T/$k.val")"
   done
-  sr=""; for k in kernels e2e $GPU_E2E $GPU_VAL; do r=$(spirv-dis "$T/$k.spv" 2>/dev/null | python3 tools/spvret.py); case "$r" in *" multi_return=0") ;; *) sr="$sr $k:$r";; esac; done
-  [ -z "$sr" ] && ok spirv:single_return_all || bad spirv:single_return_all "$sr"
-  r=$(spirv-dis "$T/e2e_multiret.spv" 2>/dev/null | python3 tools/spvret.py)
-  [ "$r" = "functions=6 multi_return=0" ] && ok spirv:e2e_multiret:single_return || bad spirv:e2e_multiret:single_return "$r"
+  if command -v spirv-dis >/dev/null; then
+    sr=""; for k in kernels e2e $GPU_E2E $GPU_VAL; do r=$(spirv-dis "$T/$k.spv" 2>/dev/null | python3 tools/spvret.py); case "$r" in "functions=0 "*|*" multi_return=0"*) case "$r" in "functions=0 "*) sr="$sr $k:empty";; esac;; *) sr="$sr $k:$r";; esac; done
+    [ -z "$sr" ] && ok spirv:single_return_all || bad spirv:single_return_all "$sr"
+    r=$(spirv-dis "$T/e2e_multiret.spv" 2>/dev/null | python3 tools/spvret.py)
+    [ "$r" = "functions=6 multi_return=0" ] && ok spirv:e2e_multiret:single_return || bad spirv:e2e_multiret:single_return "$r"
+  else echo '{"test":"spirv:single_return_all","skipped":"spirv-dis not installed"}'; fi
 else echo '{"test":"spirv_val","skipped":"spirv-val not installed"}'; fi
 gpu_res=""; tier_failed=""
 if [ -n "$gpu_q" ] && [ -z "${RIGVK_GPU_SLOT_RESERVATION-}" ] && { [ -n "${RIGVK_GPU_SLOT_DIR-}" ] || [ -n "${XDG_RUNTIME_DIR-}" ]; } && [ -f /usr/include/vulkan/vulkan.h ] && make -s build/rigvk >/dev/null 2>&1; then

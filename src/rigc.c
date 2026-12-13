@@ -7510,8 +7510,13 @@ static void kernel_single_exits(void) {
 }
 static void kmerge_ret(void) {
   u32 nb = w->nblks, nr = 0;
-  for (u32 b = 0; b < nb; b++) nr += w->blks[b].last > w->blks[b].first && w->ins[w->blks[b].last - 1].op == O_RET;
-  if (nr < 2) return;
+  u32 lone = NONE;
+  for (u32 b = 0; b < nb; b++)
+    if (w->blks[b].last > w->blks[b].first && w->ins[w->blks[b].last - 1].op == O_RET) { nr++; lone = b; }
+  if (nr < 2) {
+    if (lone != NONE) w->blks[lone].fl |= BF_RETM;
+    return;
+  }
   u32 r = anon_blk(), pv = NONE;
   w->blks[r].fl |= BF_RETM;
   if (w->ret != TV) {
