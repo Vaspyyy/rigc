@@ -1036,6 +1036,7 @@ static const uint32_t *spv_get(uint64_t *nbytes) {
   if (!spv_ext || spv_ext_off != off || spv_ext_len != avail) {
     void *m = mmap(0, avail, PROT_READ, MAP_SHARED | MAP_NORESERVE, 3, (off_t)off);
     if (m == MAP_FAILED) { pthread_mutex_unlock(&spv_mu); return NULL; }
+    if (spv_ext) munmap((void *)spv_ext, spv_ext_len);
     spv_ext = m; spv_ext_off = off; spv_ext_len = avail;
   }
   const uint8_t *b = spv_ext;

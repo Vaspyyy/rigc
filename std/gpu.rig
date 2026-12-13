@@ -440,10 +440,10 @@ sized:
 trunc:
   %have: i64 = sub.i64 %cur, %base
   %dbl: i64 = shl.i64 %have, 1:i64
-  %more: bool = gt.i64 %dbl, %len
-  %want: i64 = select.i64 %more, %dbl, %len
-  %over: bool = gt.i64 %want, $GPU_SPV_REGION
-  %rlen: i64 = select.i64 %over, %len, %want
+  %over: bool = gt.i64 %dbl, $GPU_SPV_REGION
+  %capd: i64 = select.i64 %over, $GPU_SPV_REGION, %dbl
+  %more: bool = gt.i64 %capd, %len
+  %rlen: i64 = select.i64 %more, %capd, %len
   %nsize: i64 = add.i64 %base, %rlen
   %tr: i64 = syscall 77:i64, %fd, %nsize
   %trbad: bool = lt.i64 %tr, 0:i64

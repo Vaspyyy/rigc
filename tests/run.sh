@@ -436,7 +436,7 @@ done
 timeout 20 $R "$T/manyk.rig" -o "$T/manyk" --spirv "$T/manyk.spv"; c=$?; "$T/manyk"; r=$?
 ne=$(spirv-dis "$T/manyk.spv" 2>/dev/null | grep -c OpEntryPoint)
 [ "$c" = 0 ] && [ "$r" = 7 ] && { ! command -v spirv-dis >/dev/null || [ "$ne" = 40 ]; } && ok link:many_kernels_few_fns || bad link:many_kernels_few_fns "compile $c run $r entry points $ne (fn table sized without kernels: 16+ kernels next to 1 fn hung the link)"
-sed 's/2654435761:i32/2246822519:i32/' tests/gpu/spv_size.rig > "$T/spv_var.rig" && $R "$T/spv_var.rig" -o /dev/null --spirv "$T/spv_var.spv" && python3 tools/spvpad.py "$T/spv_var.spv" "$T/spv_size_var.spv" 3145728 && ok spv_size:variant || bad spv_size:variant "variant module failed"
+sed 's/2654435761:i32/2246822519:i32/' tests/gpu/spv_size.rig > "$T/spv_var.rig" && $R "$T/spv_var.rig" -o "$T/spv_var" --spirv "$T/spv_var.spv" && python3 tools/spvpad.py "$T/spv_var.spv" "$T/spv_size_var.spv" 3145728 && ok spv_size:variant || bad spv_size:variant "variant module failed"
 for t in 1048568 1048572 3145728; do
   python3 tools/spvpad.py "$T/spv_size.spv" "$T/spv_size_$t.spv" "$t" && [ "$(stat -c %s "$T/spv_size_$t.spv")" = "$t" ] && ok "spv_size:pad:$t" || bad "spv_size:pad:$t" "spvpad failed"
 done
