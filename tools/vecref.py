@@ -601,8 +601,10 @@ def f64x4():
             if isn(x): return q(x)
         x, y, z = v(a), v(b), v(c)
         if (math.isinf(x) and y == 0) or (math.isinf(y) and x == 0): return DN
-        if math.isinf(x) or math.isinf(y) or math.isinf(z):
-            return res(x * y + z) if not (math.isinf(x * y) and math.isinf(z)) else res(x * y + z)
+        if math.isinf(x) or math.isinf(y):
+            p = math.copysign(math.inf, x) * math.copysign(1.0, y)
+            return DN if math.isinf(z) and z != p else d(p)
+        if math.isinf(z): return c
         try: return d(math.fma(x, y, z))
         except OverflowError:
             e = Fr(x) * Fr(y) + Fr(z)
@@ -647,5 +649,10 @@ def f64x4():
         sm = bn(lambda x, y: res(x + y))(r3, d(0.75))
         f.append(fma(sm, c, a))
     print(' '.join('%016x' % x for x in f))
+    NI, PI, SN, QN = 0xfff0000000000000, 0x7ff0000000000000, 0x7ff0000000000001, 0x7ff8000000000099
+    print(' '.join('%016x' % fma(d(1e308), d(10.0), z) for z in (NI, PI, d(1.0), d(-1e308))))
+    M = [SN, d(-0.0), d(0.0), QN]
+    print(' '.join('%016x' % mn(d(1.0), z) for z in M))
+    print(' '.join('%016x' % mx(z, d(1.0)) for z in M))
 
 {'f64x4': f64x4, 'clampfp': clampfp, 'half8': half8, 'wave3': wave3, 'half': half, 'i32x4': i32x4, 'u32ops': u32ops, 'vec4ops': vec4ops, 'tex': tex, 'f32x4': f32x4, 'i32': i32, 'fpops': fpops, 'vecfp': vecfp, 'vecshift': vecshift, 'scalarfp': scalarfp}[sys.argv[1]]()

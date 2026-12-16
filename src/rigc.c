@@ -491,6 +491,7 @@ static const char *cast_hint(u8 got, u8 want) {
   if (got == TI32 && want == TP) return "zext.i64 then inttoptr.ptr";
   if (got == TF32 && want == TV8) return "splat.f32x8";
   if (got == TF32 && want == TV4) return "splat.f32x4";
+  if (got == TF && want == TD4) return "splat.f64x4";
   if (got == TI32 && want == TI4) return "splat.i32x4";
   if (got == TI && want == TI8) return "splat.i32x8";
   if (got == TI && want == TU8) return "splat.u8x32";
@@ -600,7 +601,7 @@ static const char *unknown_type_hint_str(const u8 *p, u32 n) {
 }
 static __attribute__((noreturn, noinline)) void unknown_type_fail(u32 s, u32 e) {
   const char *h = unknown_type_hint_str(src + s, e - s);
-  fail_ex("unknown_type", s, e, "i64|i32|f64|f32|f32x4|i32x4|f32x8|u8x32|i32x8|ptr|bool|void", 0, h ? h : "valid types: i64, i32, f64, f32, f32x4, i32x4, f32x8, u8x32, i32x8, ptr, bool, void");
+  fail_ex("unknown_type", s, e, "i64|i32|f64|f32|f32x4|i32x4|f32x8|f64x4|u8x32|i32x8|ptr|bool|void", 0, h ? h : "valid types: i64, i32, f64, f32, f32x4, i32x4, f32x8, f64x4, u8x32, i32x8, ptr, bool, void");
 }
 static __attribute__((noreturn, noinline)) void call_sig_fail(u32 s, u32 e, const u8 *fn, u32 fnn, u8 fnp, u64 fsig, u8 fret, u8 na, u64 sig, u8 ret, u8 kind) {
   char h[280];
@@ -2341,7 +2342,7 @@ static __attribute__((noreturn, noinline)) void op_err_t(u32 s, u32 e, int lhs_t
       }
     }
     *b.p = 0;
-    fail_ex("unknown_type", d + 1, e, "i64|i32|f64|f32|f32x4|i32x4|f32x8|u8x32|i32x8|ptr|bool|void", 0, h[0] ? h : 0);
+    fail_ex("unknown_type", d + 1, e, "i64|i32|f64|f32|f32x4|i32x4|f32x8|f64x4|u8x32|i32x8|ptr|bool|void", 0, h[0] ? h : 0);
   }
   u32 bl = d - s, nc = collect_op_family(src + s, bl, idx);
   if (nc) {

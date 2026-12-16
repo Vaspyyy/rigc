@@ -985,6 +985,7 @@ for want in 'vaddpd +ymm15,ymm15,YMMWORD PTR \[rsp' 'vdivpd +ymm15,ymm15,YMMWORD
   echo "$d" | grep -qE "$want" && ok "f64x4:regs0:op:$want" || bad "f64x4:regs0:op:$want" missing
 done
 run f64x4_misalign 139
+run f64x4_misalign_store 139
 run vecshift 9 "$(python3 tools/vecref.py vecshift)"
 ops vecshift "vpslld +$Y,$Y,0x0\$" "vpslld +$Y,$Y,0x1f" "vpslld +$Y,$Y,0x20" "vpslld +$Y,$Y,0x21" "vpslld +$Y,$Y,0xff" "vpsrld +$Y,$Y,0x0\$" "vpsrld +$Y,$Y,0x1f" \
   "vpsrld +$Y,$Y,0x20" "vpsrld +$Y,$Y,0x21" "vpsrad +$Y,$Y,0x0\$" "vpsrad +$Y,$Y,0x1f" "vpsrad +$Y,$Y,0x20" "vpsrad +$Y,$Y,0x21" "vpsrad +$Y,$Y,0x4\$" "vpsrad +$Y,$Y,0xff" \

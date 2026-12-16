@@ -1,0 +1,10 @@
+fn main() -> i64 {
+entry:
+  %buf: ptr = alloca 128:i64
+  %v: f64x4 = splat.f64x4 2.0:f64
+  %q: ptr = ptradd.ptr %buf, 8:i64
+  store.f64x4 %q, %v
+  %x: f64 = load.f64 %q
+  %i: i64 = fptosi.i64 %x
+  ret %i
+}

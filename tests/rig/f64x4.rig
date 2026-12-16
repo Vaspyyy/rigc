@@ -767,6 +767,43 @@ entry:
   ret %e
 }
 
+fn t_edge() -> i64 {
+entry:
+  %ninf: f64 = bitcast.f64 -4503599627370496:i64
+  %pinf: f64 = bitcast.f64 9218868437227405312:i64
+  %snan: f64 = bitcast.f64 9218868437227405313:i64
+  %qnan: f64 = bitcast.f64 9221120237041090713:i64
+  %a: f64x4 = splat.f64x4 1e308:f64
+  %b: f64x4 = splat.f64x4 10.0:f64
+  %c: f64x4 = vec4.f64x4 %ninf, %pinf, 1.0:f64, -1e308:f64
+  %r: f64x4 = fma.f64x4 %a, %b, %c
+  call pv(%r)
+  %s0: f64 = fma.f64 1e308:f64, 10.0:f64, %ninf
+  %s1: f64 = fma.f64 1e308:f64, 10.0:f64, %pinf
+  %s2: f64 = fma.f64 1e308:f64, 10.0:f64, 1.0:f64
+  %s3: f64 = fma.f64 1e308:f64, 10.0:f64, -1e308:f64
+  %e1: i64 = call chk(%r, %s0, %s1, %s2, %s3)
+  %one: f64x4 = splat.f64x4 1.0:f64
+  %m: f64x4 = vec4.f64x4 %snan, -0.0:f64, 0.0:f64, %qnan
+  %mn: f64x4 = min.f64x4 %one, %m
+  call pv(%mn)
+  %t0: f64 = min.f64 1.0:f64, %snan
+  %t1: f64 = min.f64 1.0:f64, -0.0:f64
+  %t2: f64 = min.f64 1.0:f64, 0.0:f64
+  %t3: f64 = min.f64 1.0:f64, %qnan
+  %e2: i64 = call chk(%mn, %t0, %t1, %t2, %t3)
+  %mx: f64x4 = max.f64x4 %m, %one
+  call pv(%mx)
+  %u0: f64 = max.f64 %snan, 1.0:f64
+  %u1: f64 = max.f64 -0.0:f64, 1.0:f64
+  %u2: f64 = max.f64 0.0:f64, 1.0:f64
+  %u3: f64 = max.f64 %qnan, 1.0:f64
+  %e3: i64 = call chk(%mx, %u0, %u1, %u2, %u3)
+  %ea: i64 = add.i64 %e1, %e2
+  %eb: i64 = add.i64 %ea, %e3
+  ret %eb
+}
+
 fn main() -> i64 {
 entry:
   %da: ptr = data DA
@@ -845,5 +882,7 @@ entry:
   %acc34: i64 = add.i64 %acc33, %e34
   %e35: i64 = call t_calls(%da, %dc)
   %acc35: i64 = add.i64 %acc34, %e35
-  ret %acc35
+  %eedge: i64 = call t_edge()
+  %accedge: i64 = add.i64 %acc35, %eedge
+  ret %accedge
 }
