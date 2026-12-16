@@ -2715,6 +2715,7 @@ static void parse_def(void) {
     break;
   }
   case KW_ELEMPTR: {
+    if (UNLIKELY(o->t == TD4 && (w->kernel == 1 || w->kernel == 2))) kop_fail(os, oe);
     Opnd base = operand();
     comma(base);
     Opnd idx = operand();

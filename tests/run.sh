@@ -886,6 +886,7 @@ err f64x4_kernel_vec4 not_in_kernel
 err f64x4_kernel_sig kernel_sig
 err f64x4_kernel_helper not_in_kernel
 err f64x4_lane bad_literal
+err f64x4_kernel_elem_ptr not_in_kernel
 err shift_i32x4 bad_literal
 err redefined_const
 err undef_const

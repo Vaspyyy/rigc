@@ -1,0 +1,6 @@
+kernel fn k(%p: ptr) -> void {
+entry:
+  %q: ptr = elem_ptr.f64x4 %p, 1:i64
+  store.i64 %q, 7:i64
+  ret
+}
