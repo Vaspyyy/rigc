@@ -1442,7 +1442,7 @@ static __attribute__((noreturn, noinline)) void bad_lit_fail(u32 s, u32 ve, u8 t
   const char *h = 0;
   for (u32 i = s; i < ve; i++) if (src[i] == ',') { h = "put a space after comma between operands: '1:i64, 2:i64'"; break; }
   if (!h) {
-    if (t == TV8 || t == TU8 || t == TI8 || t == TV4 || t == TI4) h = "no vector literals; broadcast a scalar with splat.<vec_type>";
+    if (t == TV8 || t == TU8 || t == TI8 || t == TV4 || t == TI4 || t == TD4) h = "no vector literals; broadcast a scalar with splat.<vec_type>";
     else if (t == TB) h = "bool literals are only 0:bool or 1:bool";
     else if (t == TI32) h = "i32 literal must be in -2147483648..4294967295 (no leading zeros; use 0x... for hex)";
     else if (ve - s >= 2 && src[s] == '0' && src[s + 1] >= '0' && src[s + 1] <= '9') h = "no leading zeros on decimal integers (use 0x... for hex)";
