@@ -8888,11 +8888,14 @@ static void map_dontinline(Bw *b, u32 k, u32 *par, u32 *q) {
 }
 static void print_map(void) {
   u64 cap = 4096 + (u64)g.nkern * 600;
-  if (ngfn) cap += (u64)g.nkern * ngfn * 64;
+  u64 nni = 0, ln = 0;
+  for (u32 f = 0; f < ngfn; f++) { u32 nn; item_name(gfns[f].item, &nn); nni += gfns[f].noinl; if (nn > ln) ln = nn; }
+  for (u32 i = 0; i < g.nkern; i++) if (g.kfns[i].nn > ln) ln = g.kfns[i].nn;
+  cap += (u64)g.nkern * (16 + nni * ((ngfn + 1) * (ln + 3) + ln + 24));
   u32 *par = ngfn ? ra(&w->tmp, 4ull * ngfn, 4) : 0, *q = ngfn ? ra(&w->tmp, 8ull * ngfn, 4) : 0;
   for (u32 c = 0; c < g.nchunks; c++) cap += (u64)g.chunks[c].nfns * 600;
   cap += (u64)g.nsoas * 2400;
-  char *buf = ra(&w->tmp, cap, 1);
+  char *buf = (char *)map_anon(cap);
   Bw b = {buf, buf + cap};
   bs(&b, "{\"fns\":[");
   int first = 1;

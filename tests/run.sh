@@ -1303,6 +1303,12 @@ for fl in "" "--threads 3 --chunk 1"; do
   [ "$got" = "$mdw" ] && ok "map:dontinline:${fl:-default}" || bad "map:dontinline:${fl:-default}" "$got"
 done
 
+python3 -c 'N=300; nm=lambda i: "f_"+"x"*180+"_%d"%i
+for i in range(N): print("fn %s(%%x: i64) -> i64%s {\nentry:\n%s\n}\n" % (nm(i), " @noinline" if i in (N-1, N//2) else "", "  %%y: i64 = call %s(%%x)\n  ret %%y" % nm(i+1) if i+1<N else "  ret %x"))
+for k in range(5): print("kernel fn k%d(%%p: ptr) -> void {\nentry:\n  %%v: i64 = load.i64 %%p\n  %%w: i64 = call %s(%%v)\n  store.i64 %%p, %%w\n  ret\n}\n" % (k, nm(0)))
+print("fn main() -> i64 {\nentry:\n  ret 0:i64\n}")' > "$T/map_deep.rig"
+got=$($R "$T/map_deep.rig" --map 2>&1 | python3 -c 'import json,sys; m=json.load(sys.stdin); print(*[[len(d["path"]) for d in f["dontinline"]] for f in m["fns"] if f.get("kernel")])' 2>&1)
+[ "$got" = "[152, 301] [152, 301] [152, 301] [152, 301] [152, 301]" ] && ok map:dontinline:deep_paths || bad map:dontinline:deep_paths "$got"
 python3 tools/litcheck.py $R 4000 7 "$T/lits.txt" || fail=1
 
 for seed in 2 3; do
