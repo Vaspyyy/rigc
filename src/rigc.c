@@ -6846,8 +6846,8 @@ static int kernel_ok(const Ins *x) {
   }
 }
 
-typedef struct { u32 item, id, ftype; u64 sig; u8 np, ret; } GFn;
-typedef struct { u32 from, to, s, e; u64 sig; u8 na, ret; } GCall;
+typedef struct { u32 item, id, ftype; u64 sig; u8 np, ret, noinl; } GFn;
+typedef struct { u32 from, to, s, e; u64 sig; u8 na, ret; u32 kk; } GCall;
 static GFn *gfns;
 static GCall *gcalls;
 static u32 ngfn, ngc, cgc, *gfn_of_item, *fitem_ht, fitem_mask;
@@ -6887,7 +6887,7 @@ static u32 gfn_ref(const FCall *fc, u32 from) {
   if (g.items[it].kind == 3) fail("call_sig", fc->s, fc->e, "kernels run on the GPU via std/gpu.rig, not called");
   if (gfn_of_item[it] == NONE) { gfn_of_item[it] = ngfn; gfns[ngfn++] = (GFn){.item = it, .id = sid()}; }
   if (ngc == cgc) die("limit_exceeded", "kernel calls");
-  gcalls[ngc++] = (GCall){from, gfn_of_item[it], fc->s, fc->e, fc->sig, fc->na, fc->ret};
+  gcalls[ngc++] = (GCall){from, gfn_of_item[it], fc->s, fc->e, fc->sig, fc->na, fc->ret, from == NONE ? g.nkern : NONE};
   return gfns[gfn_of_item[it]].id;
 }
 static u32 fitem_find(u32 ns, u32 nn) {
@@ -8499,7 +8499,7 @@ static int emit_spirv_try(u32 gi) {
   sop(F0, 56, 1);
 #undef VOP
 #undef F0
-  if (helper) return 1;
+  if (helper) { gfns[gi].noinl = w->noinl; return 1; }
   g.kmeta[g.nkern] = (u64)w->wg[0] | (u64)w->wg[1] << 11 | (u64)w->wg[2] << 22 | (u64)w->lds_bytes << 33 | (u64)w->has_bar << 49;
   FnRec *K = &g.kfns[g.nkern++];
   memset(K, 0, sizeof *K);
@@ -8862,8 +8862,34 @@ static void map_eff(Bw *b, const FnRec *F) {
   bu(b, F->nens);
   bs(b, "}");
 }
+static void map_dontinline(Bw *b, u32 k, u32 *par, u32 *q) {
+  bs(b, ",\"dontinline\":[");
+  for (u32 f = 0; f < ngfn; f++) par[f] = NONE;
+  u32 qh = 0, qt = 0, nout = 0;
+  for (u32 i = 0; i < ngc; i++)
+    if (gcalls[i].from == NONE && gcalls[i].kk == k && par[gcalls[i].to] == NONE) { par[gcalls[i].to] = NONE - 1; q[qt++] = gcalls[i].to; }
+  while (qh < qt) {
+    u32 f = q[qh++];
+    if (gfns[f].noinl) {
+      bs(b, nout++ ? ",{\"fn\":" : "{\"fn\":");
+      u32 nn, s = item_name(gfns[f].item, &nn);
+      bj(b, src + s, nn);
+      bs(b, ",\"path\":[");
+      u32 d = 0;
+      for (u32 x = f; x < NONE - 1; x = par[x]) q[ngfn + d++] = x;
+      bj(b, src + g.kfns[k].ns, g.kfns[k].nn);
+      while (d) { s = item_name(gfns[q[ngfn + --d]].item, &nn); bs(b, ","); bj(b, src + s, nn); }
+      bs(b, "]}");
+    }
+    for (u32 i = 0; i < ngc; i++)
+      if (gcalls[i].from == f && par[gcalls[i].to] == NONE) { par[gcalls[i].to] = f; q[qt++] = gcalls[i].to; }
+  }
+  bs(b, "]");
+}
 static void print_map(void) {
   u64 cap = 4096 + (u64)g.nkern * 600;
+  if (ngfn) cap += (u64)g.nkern * ngfn * 64;
+  u32 *par = ngfn ? ra(&w->tmp, 4ull * ngfn, 4) : 0, *q = ngfn ? ra(&w->tmp, 8ull * ngfn, 4) : 0;
   for (u32 c = 0; c < g.nchunks; c++) cap += (u64)g.chunks[c].nfns * 600;
   cap += (u64)g.nsoas * 2400;
   char *buf = ra(&w->tmp, cap, 1);
@@ -8894,6 +8920,7 @@ static void print_map(void) {
     bs(&b, ",\"params\":[");
     for (u32 j = 0; j < F->np; j++) { bs(&b, j ? ",\"" : "\""); bs(&b, tname[(F->sig >> (4 * j)) & 15]); bs(&b, "\""); }
     bs(&b, "],\"ret\":\"void\",\"kernel\":true,\"addr\":0,\"size\":0");
+    map_dontinline(&b, i, par, q);
     map_eff(&b, F);
   }
   bs(&b, "],\"soa\":[");

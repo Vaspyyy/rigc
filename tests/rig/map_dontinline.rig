@@ -1,0 +1,80 @@
+fn leaf(%x: i64) -> i64 {
+entry:
+  %y: i64 = add.i64 %x, 1:i64
+  ret %y
+}
+
+fn deep(%x: i64) -> i64 @noinline {
+entry:
+  %y: i64 = call leaf(%x)
+  ret %y
+}
+
+fn big(%x: i64) -> i64
+@noinline {
+entry:
+  %y: i64 = call deep(%x)
+  %z: i64 = call leaf(%y)
+  ret %z
+}
+
+fn mid(%x: i64) -> i64 {
+entry:
+  %y: i64 = call big(%x)
+  ret %y
+}
+
+fn longway(%x: i64) -> i64 {
+entry:
+  %y: i64 = call mid(%x)
+  ret %y
+}
+
+fn cpu_only(%x: i64) -> i64 @noinline {
+entry:
+  %y: i64 = call leaf(%x)
+  ret %y
+}
+
+kernel fn k_none(%p: ptr) -> void {
+entry:
+  %v: i64 = load.i64 %p
+  %w: i64 = call leaf(%v)
+  store.i64 %p, %w
+  ret
+}
+
+kernel fn k_cold(%p: ptr, %n: i64) -> void {
+entry:
+  %c: bool = eq.i64 %n, 12345:i64
+  br %c, rare, done
+rare:
+  %v: i64 = load.i64 %p
+  %w: i64 = call longway(%v)
+  %w2: i64 = call mid(%w)
+  store.i64 %p, %w2
+  br done
+done:
+  ret
+}
+
+kernel fn k_direct(%p: ptr) -> void {
+entry:
+  %v: i64 = load.i64 %p
+  %w: i64 = call deep(%v)
+  store.i64 %p, %w
+  ret
+}
+
+kernel fn k_plain(%p: ptr) -> void {
+entry:
+  store.i64 %p, 0:i64
+  ret
+}
+
+fn main() -> i64 {
+entry:
+  %r: i64 = call cpu_only(1:i64)
+  %s: i64 = call longway(%r)
+  ret 0:i64
+}

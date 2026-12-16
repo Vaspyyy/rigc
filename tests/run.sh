@@ -1297,6 +1297,12 @@ echo "$map" | grep -q '"name":"fib","params":\["i64"\],"ret":"i64"' && ok map:fi
 map=$($R tests/rig/soa_fma.rig --map)
 echo "$map" | grep -q '"soa":\[{"name":"Bodies","cap":16,"size":128,"fields":\[{"name":"px","type":"f32","off":0,"bytes":64},{"name":"vx","type":"f32","off":64,"bytes":64}\]}\]' && ok map:soa || bad map:soa "$map"
 
+mdw='{"k_none":[],"k_cold":[{"fn":"big","path":["k_cold","mid","big"]},{"fn":"deep","path":["k_cold","mid","big","deep"]}],"k_direct":[{"fn":"deep","path":["k_direct","deep"]}],"k_plain":[]} []'
+for fl in "" "--threads 3 --chunk 1"; do
+  got=$($R tests/rig/map_dontinline.rig --map $fl 2>&1 | python3 -c 'import json,sys; m=json.load(sys.stdin); print(json.dumps({f["name"]: f["dontinline"] for f in m["fns"] if f.get("kernel")}, separators=(",",":")), [f["name"] for f in m["fns"] if "dontinline" in f and not f.get("kernel")])' 2>&1)
+  [ "$got" = "$mdw" ] && ok "map:dontinline:${fl:-default}" || bad "map:dontinline:${fl:-default}" "$got"
+done
+
 python3 tools/litcheck.py $R 4000 7 "$T/lits.txt" || fail=1
 
 for seed in 2 3; do
