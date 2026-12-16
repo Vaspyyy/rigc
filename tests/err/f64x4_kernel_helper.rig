@@ -1,0 +1,17 @@
+fn h(%x: f64) -> f64x4 {
+entry:
+  %v: f64x4 = splat.f64x4 %x
+  ret %v
+}
+
+kernel fn k(%p: ptr, %x: f64) -> void {
+entry:
+  %v: f64x4 = call h(%x)
+  store.f64 %p, %x
+  ret
+}
+
+fn main() -> i64 {
+entry:
+  ret 0:i64
+}

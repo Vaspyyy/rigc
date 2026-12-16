@@ -105,4 +105,4 @@ entry:
 
 ## When rig lacks something
 
-rig is young; missing pieces are listed as "Debt" under the slices in CLAUDE.md (for example f64x4, 256-bit shuffles, unsigned ints). If your app needs one, add it to rigc itself, with the oracle test its Rule 0 requires, pushed to rigc main, instead of a slow workaround. That is how `bswap.i64` arrived for yozora's MKV parser.
+rig is young; missing pieces are listed as "Debt" under the slices in CLAUDE.md (for example 256-bit shuffles, unsigned int types, f64x4 compares/select). If your app needs one, add it to rigc itself, with the oracle test its Rule 0 requires, pushed to rigc main, instead of a slow workaround. That is how `bswap.i64` arrived for yozora's MKV parser.

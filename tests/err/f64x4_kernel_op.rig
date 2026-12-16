@@ -1,0 +1,6 @@
+kernel fn k(%p: ptr) -> void {
+entry:
+  %v: f64x4 = load.f64x4 %p
+  store.f64x4 %p, %v
+  ret
+}

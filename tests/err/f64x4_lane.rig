@@ -1,0 +1,6 @@
+fn main() -> i64 {
+entry:
+  %v: f64x4 = splat.f64x4 1.0:f64
+  %x: f64 = extract.f64 %v, 4:i64
+  ret 0:i64
+}

@@ -571,4 +571,81 @@ def clampfp():
     print('\n'.join(out))
 
 
-{'clampfp': clampfp, 'half8': half8, 'wave3': wave3, 'half': half, 'i32x4': i32x4, 'u32ops': u32ops, 'vec4ops': vec4ops, 'tex': tex, 'f32x4': f32x4, 'i32': i32, 'fpops': fpops, 'vecfp': vecfp, 'vecshift': vecshift, 'scalarfp': scalarfp}[sys.argv[1]]()
+def f64x4():
+    from fractions import Fraction as Fr
+    def d(x): return struct.unpack('<Q', struct.pack('<d', x))[0]
+    def v(b): return struct.unpack('<d', struct.pack('<Q', b))[0]
+    def isn(b): return (b >> 52) & 0x7ff == 0x7ff and b & ((1 << 52) - 1)
+    DN = 0xfff8000000000000
+    q = lambda b: b | (1 << 51)
+    INF = 0x7ff0000000000000
+    A=[d(1.5),d(-2.0),d(1/3),d(-0.0),d(0.0),d(float('inf')),d(float('-inf')),0x7FF8000000000123,0x7FF0000000000001,0x1,0x000FFFFFFFFFFFFF,d(1e308),d(-1e-300),d(3.0),d(2.0**-1022),d(0.1)]
+    B=[d(2.5),d(-0.0),d(3.0),d(0.0),d(-0.0),d(0.0),d(5.0),d(1.0),d(2.0),0x1,d(-1.0),d(10.0),d(1e-300),0xFFF8000000000456,d(0.5),d(0.2)]
+    C=[d(1.0),d(7.0),d(-1/3),0x7FF8000000000789,d(-0.0),d(1.0),d(float('inf')),d(2.0),d(3.0),0x8000000000000001,d(1.0),d(-1e308),d(1e-300),d(4.0),d(-2.0**-1022),d(-0.02)]
+    def res(r): return DN if math.isnan(r) else d(r)
+    def bn(f):
+        def g(a, b):
+            if isn(a): return q(a)
+            if isn(b): return q(b)
+            return f(v(a), v(b))
+        return g
+    def div(x, y):
+        if y == 0:
+            if x == 0: return DN
+            return d(math.copysign(math.inf, x) * math.copysign(1.0, y))
+        return res(x / y)
+    def mn(a, b): return b if isn(a) or isn(b) else (a if v(a) < v(b) else b)
+    def mx(a, b): return b if isn(a) or isn(b) else (a if v(a) > v(b) else b)
+    def fma(a, b, c):
+        for x in (a, b, c):
+            if isn(x): return q(x)
+        x, y, z = v(a), v(b), v(c)
+        if (math.isinf(x) and y == 0) or (math.isinf(y) and x == 0): return DN
+        if math.isinf(x) or math.isinf(y) or math.isinf(z):
+            return res(x * y + z) if not (math.isinf(x * y) and math.isinf(z)) else res(x * y + z)
+        try: return d(math.fma(x, y, z))
+        except OverflowError:
+            e = Fr(x) * Fr(y) + Fr(z)
+            return INF | (1 << 63 if e < 0 else 0)
+    ops = [bn(lambda x, y: res(x + y)), bn(lambda x, y: res(x - y)), bn(lambda x, y: res(x * y)), bn(div), mn, mx]
+    out = []
+    for f in ops:
+        for j in range(4): out.append([f(A[4*j+k], B[4*j+k]) for k in range(4)])
+    for j in range(4): out.append([fma(A[4*j+k], B[4*j+k], C[4*j+k]) for k in range(4)])
+    for j in range(4): out.append([A[4*j+k] & ~(1 << 63) for k in range(4)])
+    out.append([A[3], A[2], A[1], A[0]])
+    out.append([d(9.5), A[3], A[0], d(-7.25)])
+    for l in out: print(' '.join('%016x' % x for x in l))
+    CO = [[0.0200833655642112, 0.0675, 0.2065720838261, 0.00094469], [0.0401667311284224, 0.135, 0.4131441676522, 0.00188938],
+          [0.0200833655642112, 0.0675, 0.2065720838261, 0.00094469], [-1.5610180758007182, -1.1429805025399, -0.3695273773512, -1.9111970674260],
+          [0.6413515380575631, 0.4127993206829, 0.1958157126558, 0.9149758348014]]
+    DC = [0.001, -0.0025, 0.0005, 0.0000125]
+    M = (1 << 64) - 1
+    s, h = 88172645463325252, 0xcbf29ce484222325
+    z1 = [0.0] * 4; z2 = [0.0] * 4
+    for blk in range(3):
+        xs = []
+        for i in range(960):
+            s ^= (s << 13) & M; s ^= s >> 7; s ^= (s << 17) & M
+            xs.append(float(s >> 11) * 2.0 ** -52 - 1.0)
+        ys = []
+        for i in range(240):
+            for k in range(4):
+                x = xs[4*i+k]
+                b0, b1, b2, a1, a2 = (CO[r][k] for r in range(5))
+                y = math.fma(b0, x, z1[k]); t1 = math.fma(b1, x, z2[k])
+                z1[k] = t1 - a1 * y; z2[k] = b2 * x - a2 * y
+                ys.append(y)
+        for y in ys + z1 + z2: h = ((h ^ d(y)) * 1099511628211) & M
+    print('%016x' % h)
+    for k in range(4): print(' '.join('%016x' % d(math.fma(DC[l], float(k), CO[0][l])) for l in range(4)))
+    def tw(p, qq, s): return bn(lambda x, y: res(x + y))(bn(lambda x, y: res(x * y))(p, d(s)), qq)
+    f = []
+    for k in range(4):
+        a, c = A[k], C[k]
+        r1 = tw(a, c, 2.0); r2 = tw(r1, d(0.75), -0.5); r3 = tw(a, r2, 3.0)
+        sm = bn(lambda x, y: res(x + y))(r3, d(0.75))
+        f.append(fma(sm, c, a))
+    print(' '.join('%016x' % x for x in f))
+
+{'f64x4': f64x4, 'clampfp': clampfp, 'half8': half8, 'wave3': wave3, 'half': half, 'i32x4': i32x4, 'u32ops': u32ops, 'vec4ops': vec4ops, 'tex': tex, 'f32x4': f32x4, 'i32': i32, 'fpops': fpops, 'vecfp': vecfp, 'vecshift': vecshift, 'scalarfp': scalarfp}[sys.argv[1]]()

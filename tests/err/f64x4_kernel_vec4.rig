@@ -1,0 +1,5 @@
+kernel fn k(%p: ptr, %x: f64) -> void {
+entry:
+  %v: f64x4 = vec4.f64x4 %x, %x, %x, %x
+  ret
+}

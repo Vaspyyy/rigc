@@ -1,0 +1,849 @@
+data DA: i64 [ 0x3ff8000000000000:i64, -4611686018427387904:i64, 0x3fd5555555555555:i64, -9223372036854775808:i64, 0x0:i64, 0x7ff0000000000000:i64, -4503599627370496:i64, 0x7ff8000000000123:i64, 0x7ff0000000000001:i64, 0x1:i64, 0xfffffffffffff:i64, 0x7fe1ccf385ebc8a0:i64, -9104749988965452967:i64, 0x4008000000000000:i64, 0x10000000000000:i64, 0x3fb999999999999a:i64 ]
+data DB: i64 [ 0x4004000000000000:i64, -9223372036854775808:i64, 0x4008000000000000:i64, 0x0:i64, -9223372036854775808:i64, 0x0:i64, 0x4014000000000000:i64, 0x3ff0000000000000:i64, 0x4000000000000000:i64, 0x1:i64, -4616189618054758400:i64, 0x4024000000000000:i64, 0x1a56e1fc2f8f359:i64, -2251799813684138:i64, 0x3fe0000000000000:i64, 0x3fc999999999999a:i64 ]
+data DC: i64 [ 0x3ff0000000000000:i64, 0x401c000000000000:i64, -4623695617433709227:i64, 0x7ff8000000000789:i64, -9223372036854775808:i64, 0x3ff0000000000000:i64, 0x7ff0000000000000:i64, 0x4000000000000000:i64, 0x4008000000000000:i64, -9223372036854775807:i64, 0x3ff0000000000000:i64, -8500377982089056:i64, 0x1a56e1fc2f8f359:i64, 0x4010000000000000:i64, -9218868437227405312:i64, -4641950207923317637:i64 ]
+fn hx(%v: i64, %end: i64) -> void {
+entry:
+  %buf: ptr = alloca 32:i64
+  br dig(0:i64)
+dig(%k: i64):
+  %r1: i64 = sub.i64 15:i64, %k
+  %sh: i64 = shl.i64 %r1, 2:i64
+  %s: i64 = shr.i64 %v, %sh
+  %d: i64 = and.i64 %s, 15:i64
+  %big: bool = gt.i64 %d, 9:i64
+  %adj: i64 = select.i64 %big, 87:i64, 48:i64
+  %c: i64 = add.i64 %d, %adj
+  %p: ptr = ptradd.ptr %buf, %k
+  store8.i64 %p, %c
+  %k2: i64 = add.i64 %k, 1:i64
+  %more: bool = lt.i64 %k2, 16:i64
+  br %more, dig(%k2), fin
+fin:
+  %pe: ptr = ptradd.ptr %buf, 16:i64
+  store8.i64 %pe, %end
+  %wr: i64 = syscall 1:i64, 1:i64, %buf, 17:i64
+  ret
+}
+
+fn pv(%v: f64x4) -> void {
+entry:
+  %m: ptr = alloca 32:i64
+  store.f64x4 %m, %v
+  %b0: i64 = load.i64 %m
+  call hx(%b0, 32:i64)
+  %m1: ptr = ptradd.ptr %m, 8:i64
+  %b1: i64 = load.i64 %m1
+  call hx(%b1, 32:i64)
+  %m2: ptr = ptradd.ptr %m, 16:i64
+  %b2: i64 = load.i64 %m2
+  call hx(%b2, 32:i64)
+  %m3: ptr = ptradd.ptr %m, 24:i64
+  %b3: i64 = load.i64 %m3
+  call hx(%b3, 10:i64)
+  ret
+}
+
+fn ne1(%m: ptr, %k: i64, %s: f64) -> i64 {
+entry:
+  %q: ptr = elem_ptr.i64 %m, %k
+  %vb: i64 = load.i64 %q
+  %sb: i64 = bitcast.i64 %s
+  %d: bool = ne.i64 %vb, %sb
+  %r: i64 = zext.i64 %d
+  ret %r
+}
+
+fn chk(%v: f64x4, %s0: f64, %s1: f64, %s2: f64, %s3: f64) -> i64 {
+entry:
+  %m: ptr = alloca 32:i64
+  store.f64x4 %m, %v
+  %e0: i64 = call ne1(%m, 0:i64, %s0)
+  %e1: i64 = call ne1(%m, 1:i64, %s1)
+  %e2: i64 = call ne1(%m, 2:i64, %s2)
+  %e3: i64 = call ne1(%m, 3:i64, %s3)
+  %t0: i64 = add.i64 %e0, %e1
+  %t1: i64 = add.i64 %e2, %e3
+  %t: i64 = add.i64 %t0, %t1
+  ret %t
+}
+
+fn t_add(%da: ptr, %db: ptr, %dc: ptr, %j: i64) -> i64 {
+entry:
+  %pa: ptr = elem_ptr.f64x4 %da, %j
+  %a: f64x4 = load.f64x4 %pa
+  %pb: ptr = elem_ptr.f64x4 %db, %j
+  %b: f64x4 = load.f64x4 %pb
+  %pc: ptr = elem_ptr.f64x4 %dc, %j
+  %c: f64x4 = load.f64x4 %pc
+  %r: f64x4 = add.f64x4 %a, %b
+  call pv(%r)
+  %i0: i64 = shl.i64 %j, 2:i64
+  %i1: i64 = add.i64 %i0, 0:i64
+  %qa0: ptr = elem_ptr.f64 %da, %i1
+  %a0: f64 = load.f64 %qa0
+  %qb0: ptr = elem_ptr.f64 %db, %i1
+  %b0: f64 = load.f64 %qb0
+  %qc0: ptr = elem_ptr.f64 %dc, %i1
+  %c0: f64 = load.f64 %qc0
+  %s0: f64 = add.f64 %a0, %b0
+  %i2: i64 = add.i64 %i0, 1:i64
+  %qa1: ptr = elem_ptr.f64 %da, %i2
+  %a1: f64 = load.f64 %qa1
+  %qb1: ptr = elem_ptr.f64 %db, %i2
+  %b1: f64 = load.f64 %qb1
+  %qc1: ptr = elem_ptr.f64 %dc, %i2
+  %c1: f64 = load.f64 %qc1
+  %s1: f64 = add.f64 %a1, %b1
+  %i3: i64 = add.i64 %i0, 2:i64
+  %qa2: ptr = elem_ptr.f64 %da, %i3
+  %a2: f64 = load.f64 %qa2
+  %qb2: ptr = elem_ptr.f64 %db, %i3
+  %b2: f64 = load.f64 %qb2
+  %qc2: ptr = elem_ptr.f64 %dc, %i3
+  %c2: f64 = load.f64 %qc2
+  %s2: f64 = add.f64 %a2, %b2
+  %i4: i64 = add.i64 %i0, 3:i64
+  %qa3: ptr = elem_ptr.f64 %da, %i4
+  %a3: f64 = load.f64 %qa3
+  %qb3: ptr = elem_ptr.f64 %db, %i4
+  %b3: f64 = load.f64 %qb3
+  %qc3: ptr = elem_ptr.f64 %dc, %i4
+  %c3: f64 = load.f64 %qc3
+  %s3: f64 = add.f64 %a3, %b3
+  %e: i64 = call chk(%r, %s0, %s1, %s2, %s3)
+  ret %e
+}
+
+fn t_sub(%da: ptr, %db: ptr, %dc: ptr, %j: i64) -> i64 {
+entry:
+  %pa: ptr = elem_ptr.f64x4 %da, %j
+  %a: f64x4 = load.f64x4 %pa
+  %pb: ptr = elem_ptr.f64x4 %db, %j
+  %b: f64x4 = load.f64x4 %pb
+  %pc: ptr = elem_ptr.f64x4 %dc, %j
+  %c: f64x4 = load.f64x4 %pc
+  %r: f64x4 = sub.f64x4 %a, %b
+  call pv(%r)
+  %i0: i64 = shl.i64 %j, 2:i64
+  %i1: i64 = add.i64 %i0, 0:i64
+  %qa0: ptr = elem_ptr.f64 %da, %i1
+  %a0: f64 = load.f64 %qa0
+  %qb0: ptr = elem_ptr.f64 %db, %i1
+  %b0: f64 = load.f64 %qb0
+  %qc0: ptr = elem_ptr.f64 %dc, %i1
+  %c0: f64 = load.f64 %qc0
+  %s0: f64 = sub.f64 %a0, %b0
+  %i2: i64 = add.i64 %i0, 1:i64
+  %qa1: ptr = elem_ptr.f64 %da, %i2
+  %a1: f64 = load.f64 %qa1
+  %qb1: ptr = elem_ptr.f64 %db, %i2
+  %b1: f64 = load.f64 %qb1
+  %qc1: ptr = elem_ptr.f64 %dc, %i2
+  %c1: f64 = load.f64 %qc1
+  %s1: f64 = sub.f64 %a1, %b1
+  %i3: i64 = add.i64 %i0, 2:i64
+  %qa2: ptr = elem_ptr.f64 %da, %i3
+  %a2: f64 = load.f64 %qa2
+  %qb2: ptr = elem_ptr.f64 %db, %i3
+  %b2: f64 = load.f64 %qb2
+  %qc2: ptr = elem_ptr.f64 %dc, %i3
+  %c2: f64 = load.f64 %qc2
+  %s2: f64 = sub.f64 %a2, %b2
+  %i4: i64 = add.i64 %i0, 3:i64
+  %qa3: ptr = elem_ptr.f64 %da, %i4
+  %a3: f64 = load.f64 %qa3
+  %qb3: ptr = elem_ptr.f64 %db, %i4
+  %b3: f64 = load.f64 %qb3
+  %qc3: ptr = elem_ptr.f64 %dc, %i4
+  %c3: f64 = load.f64 %qc3
+  %s3: f64 = sub.f64 %a3, %b3
+  %e: i64 = call chk(%r, %s0, %s1, %s2, %s3)
+  ret %e
+}
+
+fn t_mul(%da: ptr, %db: ptr, %dc: ptr, %j: i64) -> i64 {
+entry:
+  %pa: ptr = elem_ptr.f64x4 %da, %j
+  %a: f64x4 = load.f64x4 %pa
+  %pb: ptr = elem_ptr.f64x4 %db, %j
+  %b: f64x4 = load.f64x4 %pb
+  %pc: ptr = elem_ptr.f64x4 %dc, %j
+  %c: f64x4 = load.f64x4 %pc
+  %r: f64x4 = mul.f64x4 %a, %b
+  call pv(%r)
+  %i0: i64 = shl.i64 %j, 2:i64
+  %i1: i64 = add.i64 %i0, 0:i64
+  %qa0: ptr = elem_ptr.f64 %da, %i1
+  %a0: f64 = load.f64 %qa0
+  %qb0: ptr = elem_ptr.f64 %db, %i1
+  %b0: f64 = load.f64 %qb0
+  %qc0: ptr = elem_ptr.f64 %dc, %i1
+  %c0: f64 = load.f64 %qc0
+  %s0: f64 = mul.f64 %a0, %b0
+  %i2: i64 = add.i64 %i0, 1:i64
+  %qa1: ptr = elem_ptr.f64 %da, %i2
+  %a1: f64 = load.f64 %qa1
+  %qb1: ptr = elem_ptr.f64 %db, %i2
+  %b1: f64 = load.f64 %qb1
+  %qc1: ptr = elem_ptr.f64 %dc, %i2
+  %c1: f64 = load.f64 %qc1
+  %s1: f64 = mul.f64 %a1, %b1
+  %i3: i64 = add.i64 %i0, 2:i64
+  %qa2: ptr = elem_ptr.f64 %da, %i3
+  %a2: f64 = load.f64 %qa2
+  %qb2: ptr = elem_ptr.f64 %db, %i3
+  %b2: f64 = load.f64 %qb2
+  %qc2: ptr = elem_ptr.f64 %dc, %i3
+  %c2: f64 = load.f64 %qc2
+  %s2: f64 = mul.f64 %a2, %b2
+  %i4: i64 = add.i64 %i0, 3:i64
+  %qa3: ptr = elem_ptr.f64 %da, %i4
+  %a3: f64 = load.f64 %qa3
+  %qb3: ptr = elem_ptr.f64 %db, %i4
+  %b3: f64 = load.f64 %qb3
+  %qc3: ptr = elem_ptr.f64 %dc, %i4
+  %c3: f64 = load.f64 %qc3
+  %s3: f64 = mul.f64 %a3, %b3
+  %e: i64 = call chk(%r, %s0, %s1, %s2, %s3)
+  ret %e
+}
+
+fn t_div(%da: ptr, %db: ptr, %dc: ptr, %j: i64) -> i64 {
+entry:
+  %pa: ptr = elem_ptr.f64x4 %da, %j
+  %a: f64x4 = load.f64x4 %pa
+  %pb: ptr = elem_ptr.f64x4 %db, %j
+  %b: f64x4 = load.f64x4 %pb
+  %pc: ptr = elem_ptr.f64x4 %dc, %j
+  %c: f64x4 = load.f64x4 %pc
+  %r: f64x4 = div.f64x4 %a, %b
+  call pv(%r)
+  %i0: i64 = shl.i64 %j, 2:i64
+  %i1: i64 = add.i64 %i0, 0:i64
+  %qa0: ptr = elem_ptr.f64 %da, %i1
+  %a0: f64 = load.f64 %qa0
+  %qb0: ptr = elem_ptr.f64 %db, %i1
+  %b0: f64 = load.f64 %qb0
+  %qc0: ptr = elem_ptr.f64 %dc, %i1
+  %c0: f64 = load.f64 %qc0
+  %s0: f64 = div.f64 %a0, %b0
+  %i2: i64 = add.i64 %i0, 1:i64
+  %qa1: ptr = elem_ptr.f64 %da, %i2
+  %a1: f64 = load.f64 %qa1
+  %qb1: ptr = elem_ptr.f64 %db, %i2
+  %b1: f64 = load.f64 %qb1
+  %qc1: ptr = elem_ptr.f64 %dc, %i2
+  %c1: f64 = load.f64 %qc1
+  %s1: f64 = div.f64 %a1, %b1
+  %i3: i64 = add.i64 %i0, 2:i64
+  %qa2: ptr = elem_ptr.f64 %da, %i3
+  %a2: f64 = load.f64 %qa2
+  %qb2: ptr = elem_ptr.f64 %db, %i3
+  %b2: f64 = load.f64 %qb2
+  %qc2: ptr = elem_ptr.f64 %dc, %i3
+  %c2: f64 = load.f64 %qc2
+  %s2: f64 = div.f64 %a2, %b2
+  %i4: i64 = add.i64 %i0, 3:i64
+  %qa3: ptr = elem_ptr.f64 %da, %i4
+  %a3: f64 = load.f64 %qa3
+  %qb3: ptr = elem_ptr.f64 %db, %i4
+  %b3: f64 = load.f64 %qb3
+  %qc3: ptr = elem_ptr.f64 %dc, %i4
+  %c3: f64 = load.f64 %qc3
+  %s3: f64 = div.f64 %a3, %b3
+  %e: i64 = call chk(%r, %s0, %s1, %s2, %s3)
+  ret %e
+}
+
+fn t_min(%da: ptr, %db: ptr, %dc: ptr, %j: i64) -> i64 {
+entry:
+  %pa: ptr = elem_ptr.f64x4 %da, %j
+  %a: f64x4 = load.f64x4 %pa
+  %pb: ptr = elem_ptr.f64x4 %db, %j
+  %b: f64x4 = load.f64x4 %pb
+  %pc: ptr = elem_ptr.f64x4 %dc, %j
+  %c: f64x4 = load.f64x4 %pc
+  %r: f64x4 = min.f64x4 %a, %b
+  call pv(%r)
+  %i0: i64 = shl.i64 %j, 2:i64
+  %i1: i64 = add.i64 %i0, 0:i64
+  %qa0: ptr = elem_ptr.f64 %da, %i1
+  %a0: f64 = load.f64 %qa0
+  %qb0: ptr = elem_ptr.f64 %db, %i1
+  %b0: f64 = load.f64 %qb0
+  %qc0: ptr = elem_ptr.f64 %dc, %i1
+  %c0: f64 = load.f64 %qc0
+  %s0: f64 = min.f64 %a0, %b0
+  %i2: i64 = add.i64 %i0, 1:i64
+  %qa1: ptr = elem_ptr.f64 %da, %i2
+  %a1: f64 = load.f64 %qa1
+  %qb1: ptr = elem_ptr.f64 %db, %i2
+  %b1: f64 = load.f64 %qb1
+  %qc1: ptr = elem_ptr.f64 %dc, %i2
+  %c1: f64 = load.f64 %qc1
+  %s1: f64 = min.f64 %a1, %b1
+  %i3: i64 = add.i64 %i0, 2:i64
+  %qa2: ptr = elem_ptr.f64 %da, %i3
+  %a2: f64 = load.f64 %qa2
+  %qb2: ptr = elem_ptr.f64 %db, %i3
+  %b2: f64 = load.f64 %qb2
+  %qc2: ptr = elem_ptr.f64 %dc, %i3
+  %c2: f64 = load.f64 %qc2
+  %s2: f64 = min.f64 %a2, %b2
+  %i4: i64 = add.i64 %i0, 3:i64
+  %qa3: ptr = elem_ptr.f64 %da, %i4
+  %a3: f64 = load.f64 %qa3
+  %qb3: ptr = elem_ptr.f64 %db, %i4
+  %b3: f64 = load.f64 %qb3
+  %qc3: ptr = elem_ptr.f64 %dc, %i4
+  %c3: f64 = load.f64 %qc3
+  %s3: f64 = min.f64 %a3, %b3
+  %e: i64 = call chk(%r, %s0, %s1, %s2, %s3)
+  ret %e
+}
+
+fn t_max(%da: ptr, %db: ptr, %dc: ptr, %j: i64) -> i64 {
+entry:
+  %pa: ptr = elem_ptr.f64x4 %da, %j
+  %a: f64x4 = load.f64x4 %pa
+  %pb: ptr = elem_ptr.f64x4 %db, %j
+  %b: f64x4 = load.f64x4 %pb
+  %pc: ptr = elem_ptr.f64x4 %dc, %j
+  %c: f64x4 = load.f64x4 %pc
+  %r: f64x4 = max.f64x4 %a, %b
+  call pv(%r)
+  %i0: i64 = shl.i64 %j, 2:i64
+  %i1: i64 = add.i64 %i0, 0:i64
+  %qa0: ptr = elem_ptr.f64 %da, %i1
+  %a0: f64 = load.f64 %qa0
+  %qb0: ptr = elem_ptr.f64 %db, %i1
+  %b0: f64 = load.f64 %qb0
+  %qc0: ptr = elem_ptr.f64 %dc, %i1
+  %c0: f64 = load.f64 %qc0
+  %s0: f64 = max.f64 %a0, %b0
+  %i2: i64 = add.i64 %i0, 1:i64
+  %qa1: ptr = elem_ptr.f64 %da, %i2
+  %a1: f64 = load.f64 %qa1
+  %qb1: ptr = elem_ptr.f64 %db, %i2
+  %b1: f64 = load.f64 %qb1
+  %qc1: ptr = elem_ptr.f64 %dc, %i2
+  %c1: f64 = load.f64 %qc1
+  %s1: f64 = max.f64 %a1, %b1
+  %i3: i64 = add.i64 %i0, 2:i64
+  %qa2: ptr = elem_ptr.f64 %da, %i3
+  %a2: f64 = load.f64 %qa2
+  %qb2: ptr = elem_ptr.f64 %db, %i3
+  %b2: f64 = load.f64 %qb2
+  %qc2: ptr = elem_ptr.f64 %dc, %i3
+  %c2: f64 = load.f64 %qc2
+  %s2: f64 = max.f64 %a2, %b2
+  %i4: i64 = add.i64 %i0, 3:i64
+  %qa3: ptr = elem_ptr.f64 %da, %i4
+  %a3: f64 = load.f64 %qa3
+  %qb3: ptr = elem_ptr.f64 %db, %i4
+  %b3: f64 = load.f64 %qb3
+  %qc3: ptr = elem_ptr.f64 %dc, %i4
+  %c3: f64 = load.f64 %qc3
+  %s3: f64 = max.f64 %a3, %b3
+  %e: i64 = call chk(%r, %s0, %s1, %s2, %s3)
+  ret %e
+}
+
+fn t_fma(%da: ptr, %db: ptr, %dc: ptr, %j: i64) -> i64 {
+entry:
+  %pa: ptr = elem_ptr.f64x4 %da, %j
+  %a: f64x4 = load.f64x4 %pa
+  %pb: ptr = elem_ptr.f64x4 %db, %j
+  %b: f64x4 = load.f64x4 %pb
+  %pc: ptr = elem_ptr.f64x4 %dc, %j
+  %c: f64x4 = load.f64x4 %pc
+  %r: f64x4 = fma.f64x4 %a, %b, %c
+  call pv(%r)
+  %i0: i64 = shl.i64 %j, 2:i64
+  %i1: i64 = add.i64 %i0, 0:i64
+  %qa0: ptr = elem_ptr.f64 %da, %i1
+  %a0: f64 = load.f64 %qa0
+  %qb0: ptr = elem_ptr.f64 %db, %i1
+  %b0: f64 = load.f64 %qb0
+  %qc0: ptr = elem_ptr.f64 %dc, %i1
+  %c0: f64 = load.f64 %qc0
+  %s0: f64 = fma.f64 %a0, %b0, %c0
+  %i2: i64 = add.i64 %i0, 1:i64
+  %qa1: ptr = elem_ptr.f64 %da, %i2
+  %a1: f64 = load.f64 %qa1
+  %qb1: ptr = elem_ptr.f64 %db, %i2
+  %b1: f64 = load.f64 %qb1
+  %qc1: ptr = elem_ptr.f64 %dc, %i2
+  %c1: f64 = load.f64 %qc1
+  %s1: f64 = fma.f64 %a1, %b1, %c1
+  %i3: i64 = add.i64 %i0, 2:i64
+  %qa2: ptr = elem_ptr.f64 %da, %i3
+  %a2: f64 = load.f64 %qa2
+  %qb2: ptr = elem_ptr.f64 %db, %i3
+  %b2: f64 = load.f64 %qb2
+  %qc2: ptr = elem_ptr.f64 %dc, %i3
+  %c2: f64 = load.f64 %qc2
+  %s2: f64 = fma.f64 %a2, %b2, %c2
+  %i4: i64 = add.i64 %i0, 3:i64
+  %qa3: ptr = elem_ptr.f64 %da, %i4
+  %a3: f64 = load.f64 %qa3
+  %qb3: ptr = elem_ptr.f64 %db, %i4
+  %b3: f64 = load.f64 %qb3
+  %qc3: ptr = elem_ptr.f64 %dc, %i4
+  %c3: f64 = load.f64 %qc3
+  %s3: f64 = fma.f64 %a3, %b3, %c3
+  %e: i64 = call chk(%r, %s0, %s1, %s2, %s3)
+  ret %e
+}
+
+fn t_abs(%da: ptr, %db: ptr, %dc: ptr, %j: i64) -> i64 {
+entry:
+  %pa: ptr = elem_ptr.f64x4 %da, %j
+  %a: f64x4 = load.f64x4 %pa
+  %pb: ptr = elem_ptr.f64x4 %db, %j
+  %b: f64x4 = load.f64x4 %pb
+  %pc: ptr = elem_ptr.f64x4 %dc, %j
+  %c: f64x4 = load.f64x4 %pc
+  %r: f64x4 = abs.f64x4 %a
+  call pv(%r)
+  %i0: i64 = shl.i64 %j, 2:i64
+  %i1: i64 = add.i64 %i0, 0:i64
+  %qa0: ptr = elem_ptr.f64 %da, %i1
+  %a0: f64 = load.f64 %qa0
+  %qb0: ptr = elem_ptr.f64 %db, %i1
+  %b0: f64 = load.f64 %qb0
+  %qc0: ptr = elem_ptr.f64 %dc, %i1
+  %c0: f64 = load.f64 %qc0
+  %s0: f64 = abs.f64 %a0
+  %i2: i64 = add.i64 %i0, 1:i64
+  %qa1: ptr = elem_ptr.f64 %da, %i2
+  %a1: f64 = load.f64 %qa1
+  %qb1: ptr = elem_ptr.f64 %db, %i2
+  %b1: f64 = load.f64 %qb1
+  %qc1: ptr = elem_ptr.f64 %dc, %i2
+  %c1: f64 = load.f64 %qc1
+  %s1: f64 = abs.f64 %a1
+  %i3: i64 = add.i64 %i0, 2:i64
+  %qa2: ptr = elem_ptr.f64 %da, %i3
+  %a2: f64 = load.f64 %qa2
+  %qb2: ptr = elem_ptr.f64 %db, %i3
+  %b2: f64 = load.f64 %qb2
+  %qc2: ptr = elem_ptr.f64 %dc, %i3
+  %c2: f64 = load.f64 %qc2
+  %s2: f64 = abs.f64 %a2
+  %i4: i64 = add.i64 %i0, 3:i64
+  %qa3: ptr = elem_ptr.f64 %da, %i4
+  %a3: f64 = load.f64 %qa3
+  %qb3: ptr = elem_ptr.f64 %db, %i4
+  %b3: f64 = load.f64 %qb3
+  %qc3: ptr = elem_ptr.f64 %dc, %i4
+  %c3: f64 = load.f64 %qc3
+  %s3: f64 = abs.f64 %a3
+  %e: i64 = call chk(%r, %s0, %s1, %s2, %s3)
+  ret %e
+}
+
+fn t_lanes(%da: ptr, %db: ptr) -> i64 {
+entry:
+  %a: f64x4 = load.f64x4 %da
+  %x0: f64 = extract.f64 %a, 0:i64
+  %x1: f64 = extract.f64 %a, 1:i64
+  %x2: f64 = extract.f64 %a, 2:i64
+  %x3: f64 = extract.f64 %a, 3:i64
+  %q0: ptr = elem_ptr.f64 %da, 0:i64
+  %y0: f64 = load.f64 %q0
+  %q1: ptr = elem_ptr.f64 %da, 1:i64
+  %y1: f64 = load.f64 %q1
+  %q2: ptr = elem_ptr.f64 %da, 2:i64
+  %y2: f64 = load.f64 %q2
+  %q3: ptr = elem_ptr.f64 %da, 3:i64
+  %y3: f64 = load.f64 %q3
+  %e0: i64 = call chk(%a, %x0, %x1, %x2, %x3)
+  %v: f64x4 = vec4.f64x4 %y3, %y2, %y1, %y0
+  call pv(%v)
+  %e1: i64 = call chk(%v, %y3, %y2, %y1, %y0)
+  %s: f64x4 = splat.f64x4 %y1
+  %e2: i64 = call chk(%s, %y1, %y1, %y1, %y1)
+  %sl: f64x4 = splat.f64x4 -0.0:f64
+  %m0: f64 = bitcast.f64 -9223372036854775808:i64
+  %e3: i64 = call chk(%sl, %m0, %m0, %m0, %m0)
+  %i0: f64x4 = insert.f64x4 %a, 9.5:f64, 0:i64
+  %i1: f64x4 = insert.f64x4 %i0, %y3, 1:i64
+  %i2: f64x4 = insert.f64x4 %i1, %y0, 2:i64
+  %i3: f64x4 = insert.f64x4 %i2, -7.25:f64, 3:i64
+  call pv(%i3)
+  %e4: i64 = call chk(%i3, 9.5:f64, %y3, %y0, -7.25:f64)
+  %buf: ptr = alloca 96:i64
+  %u: ptr = ptradd.ptr %buf, 8:i64
+  storeu.f64x4 %u, %i3
+  %w: f64x4 = loadu.f64x4 %u
+  %e5: i64 = call chk(%w, 9.5:f64, %y3, %y0, -7.25:f64)
+  %u2: ptr = ptradd.ptr %buf, 32:i64
+  %w0: f64 = load.f64 %u2
+  %e6: i64 = call chk(%w, 9.5:f64, %y3, %y0, %w0)
+  %pb: ptr = elem_ptr.f64x4 %db, 3:i64
+  %b3: f64x4 = load.f64x4 %pb
+  %qb: ptr = elem_ptr.f64 %db, 12:i64
+  %z0: f64 = load.f64 %qb
+  %z1: f64 = extract.f64 %b3, 0:i64
+  %e7: i64 = call chk(%b3, %z0, %z1, %z1, %z1)
+  %t0: i64 = add.i64 %e0, %e1
+  %t1: i64 = add.i64 %e2, %e3
+  %t2: i64 = add.i64 %e4, %e5
+  %t3: i64 = add.i64 %t0, %t1
+  %t4: i64 = add.i64 %t2, %t3
+  %t5: i64 = add.i64 %t4, %e6
+  %ok7: bool = eq.i64 %e7, 0:i64
+  %bad7: i64 = select.i64 %ok7, 1:i64, 0:i64
+  %t6: i64 = add.i64 %t5, %bad7
+  ret %t6
+}
+
+
+data DCO: i64 [ 4581445857419388865:i64, 4589528308260725064:i64, 4596610563968490391:i64, 4561852450601067794:i64, 4585949457046759361:i64, 4594031907888095560:i64, 4601114163595860887:i64, 4566356050228438290:i64, 4581445857419388865:i64, 4589528308260725064:i64, 4596610563968490391:i64, 4561852450601067794:i64, -4613663017257634173:i64, -4615545691116798460:i64, -4623043603501101644:i64, -4612085951281437578:i64, 4603952000640895487:i64, 4601107951385131129:i64, 4596223024854935016:i64, 4606416589202605603:i64 ]
+
+fn bq4_block(%x: ptr, %y: ptr, %c: ptr, %st: ptr, %n: i64) -> void {
+entry:
+  %b0: f64x4 = load.f64x4 %c
+  %c1: ptr = ptradd.ptr %c, 32:i64
+  %b1: f64x4 = load.f64x4 %c1
+  %c2: ptr = ptradd.ptr %c, 64:i64
+  %b2: f64x4 = load.f64x4 %c2
+  %c3: ptr = ptradd.ptr %c, 96:i64
+  %a1: f64x4 = load.f64x4 %c3
+  %c4: ptr = ptradd.ptr %c, 128:i64
+  %a2: f64x4 = load.f64x4 %c4
+  %z1i: f64x4 = load.f64x4 %st
+  %s2: ptr = ptradd.ptr %st, 32:i64
+  %z2i: f64x4 = load.f64x4 %s2
+  br loop(0:i64, %z1i, %z2i)
+loop(%i: i64, %z1: f64x4, %z2: f64x4):
+  %px: ptr = elem_ptr.f64x4 %x, %i
+  %xv: f64x4 = load.f64x4 %px
+  %yv: f64x4 = fma.f64x4 %b0, %xv, %z1
+  %t1: f64x4 = fma.f64x4 %b1, %xv, %z2
+  %u1: f64x4 = mul.f64x4 %a1, %yv
+  %n1: f64x4 = sub.f64x4 %t1, %u1
+  %t2: f64x4 = mul.f64x4 %b2, %xv
+  %u2: f64x4 = mul.f64x4 %a2, %yv
+  %n2: f64x4 = sub.f64x4 %t2, %u2
+  %py: ptr = elem_ptr.f64x4 %y, %i
+  store.f64x4 %py, %yv
+  %i2: i64 = add.i64 %i, 1:i64
+  %more: bool = lt.i64 %i2, %n
+  br %more, loop(%i2, %n1, %n2), done(%n1, %n2)
+done(%e1: f64x4, %e2: f64x4):
+  store.f64x4 %st, %e1
+  store.f64x4 %s2, %e2
+  ret
+}
+
+fn bq1_block(%x: ptr, %y: ptr, %c: ptr, %st: ptr, %n: i64, %k: i64) -> void {
+entry:
+  %pb0: ptr = elem_ptr.f64 %c, %k
+  %b0: f64 = load.f64 %pb0
+  %k1: i64 = add.i64 %k, 4:i64
+  %pb1: ptr = elem_ptr.f64 %c, %k1
+  %b1: f64 = load.f64 %pb1
+  %k2: i64 = add.i64 %k, 8:i64
+  %pb2: ptr = elem_ptr.f64 %c, %k2
+  %b2: f64 = load.f64 %pb2
+  %k3: i64 = add.i64 %k, 12:i64
+  %pa1: ptr = elem_ptr.f64 %c, %k3
+  %a1: f64 = load.f64 %pa1
+  %k4: i64 = add.i64 %k, 16:i64
+  %pa2: ptr = elem_ptr.f64 %c, %k4
+  %a2: f64 = load.f64 %pa2
+  %ps1: ptr = elem_ptr.f64 %st, %k
+  %z1i: f64 = load.f64 %ps1
+  %ps2: ptr = elem_ptr.f64 %st, %k1
+  %z2i: f64 = load.f64 %ps2
+  br loop(0:i64, %z1i, %z2i)
+loop(%i: i64, %z1: f64, %z2: f64):
+  %i4: i64 = shl.i64 %i, 2:i64
+  %ix: i64 = add.i64 %i4, %k
+  %px: ptr = elem_ptr.f64 %x, %ix
+  %xv: f64 = load.f64 %px
+  %yv: f64 = fma.f64 %b0, %xv, %z1
+  %t1: f64 = fma.f64 %b1, %xv, %z2
+  %u1: f64 = mul.f64 %a1, %yv
+  %n1: f64 = sub.f64 %t1, %u1
+  %t2: f64 = mul.f64 %b2, %xv
+  %u2: f64 = mul.f64 %a2, %yv
+  %n2: f64 = sub.f64 %t2, %u2
+  %py: ptr = elem_ptr.f64 %y, %ix
+  store.f64 %py, %yv
+  %i2: i64 = add.i64 %i, 1:i64
+  %more: bool = lt.i64 %i2, %n
+  br %more, loop(%i2, %n1, %n2), done(%n1, %n2)
+done(%e1: f64, %e2: f64):
+  store.f64 %ps1, %e1
+  store.f64 %ps2, %e2
+  ret
+}
+
+fn gen_x(%x: ptr, %n: i64, %seed: i64) -> i64 {
+entry:
+  br loop(0:i64, %seed)
+loop(%i: i64, %s: i64):
+  %a: i64 = shl.i64 %s, 13:i64
+  %s1: i64 = xor.i64 %s, %a
+  %b: i64 = shr.i64 %s1, 7:i64
+  %s2: i64 = xor.i64 %s1, %b
+  %c: i64 = shl.i64 %s2, 17:i64
+  %s3: i64 = xor.i64 %s2, %c
+  %m: i64 = shr.i64 %s3, 11:i64
+  %f: f64 = sitofp.f64 %m
+  %g: f64 = mul.f64 %f, 0.0000000000000002220446049250313:f64
+  %v: f64 = sub.f64 %g, 1.0:f64
+  %p: ptr = elem_ptr.f64 %x, %i
+  store.f64 %p, %v
+  %i2: i64 = add.i64 %i, 1:i64
+  %more: bool = lt.i64 %i2, %n
+  br %more, loop(%i2, %s3), done
+done:
+  ret %s3
+}
+
+fn fnv(%h: i64, %p: ptr, %n: i64) -> i64 {
+entry:
+  br loop(0:i64, %h)
+loop(%i: i64, %acc: i64):
+  %q: ptr = elem_ptr.i64 %p, %i
+  %v: i64 = load.i64 %q
+  %x: i64 = xor.i64 %acc, %v
+  %m: i64 = mul.i64 %x, 1099511628211:i64
+  %i2: i64 = add.i64 %i, 1:i64
+  %more: bool = lt.i64 %i2, %n
+  br %more, loop(%i2, %m), done(%m)
+done(%r: i64):
+  ret %r
+}
+
+fn cmpn(%a: ptr, %b: ptr, %n: i64) -> i64 {
+entry:
+  br loop(0:i64, 0:i64)
+loop(%i: i64, %e: i64):
+  %qa: ptr = elem_ptr.i64 %a, %i
+  %va: i64 = load.i64 %qa
+  %qb: ptr = elem_ptr.i64 %b, %i
+  %vb: i64 = load.i64 %qb
+  %d: bool = ne.i64 %va, %vb
+  %dz: i64 = zext.i64 %d
+  %e2: i64 = add.i64 %e, %dz
+  %i2: i64 = add.i64 %i, 1:i64
+  %more: bool = lt.i64 %i2, %n
+  br %more, loop(%i2, %e2), done(%e2)
+done(%r: i64):
+  ret %r
+}
+
+fn t_biquad(%c: ptr) -> i64 {
+entry:
+  %x: ptr = alloca 7680:i64
+  %yv: ptr = alloca 7680:i64
+  %ys: ptr = alloca 7680:i64
+  %sv: ptr = alloca 64:i64
+  %ss: ptr = alloca 64:i64
+  %zz: f64x4 = splat.f64x4 0.0:f64
+  store.f64x4 %sv, %zz
+  %sv2: ptr = ptradd.ptr %sv, 32:i64
+  store.f64x4 %sv2, %zz
+  store.f64x4 %ss, %zz
+  %ss2: ptr = ptradd.ptr %ss, 32:i64
+  store.f64x4 %ss2, %zz
+  br blk(0:i64, 88172645463325252:i64, -3750763034362895579:i64, 0:i64)
+blk(%b: i64, %seed: i64, %h: i64, %err: i64):
+  %s2: i64 = call gen_x(%x, 960:i64, %seed)
+  call bq4_block(%x, %yv, %c, %sv, 240:i64)
+  call bq1_block(%x, %ys, %c, %ss, 240:i64, 0:i64)
+  call bq1_block(%x, %ys, %c, %ss, 240:i64, 1:i64)
+  call bq1_block(%x, %ys, %c, %ss, 240:i64, 2:i64)
+  call bq1_block(%x, %ys, %c, %ss, 240:i64, 3:i64)
+  %e1: i64 = call cmpn(%yv, %ys, 960:i64)
+  %e2: i64 = call cmpn(%sv, %ss, 8:i64)
+  %h1: i64 = call fnv(%h, %yv, 960:i64)
+  %h2: i64 = call fnv(%h1, %sv, 8:i64)
+  %er1: i64 = add.i64 %err, %e1
+  %er2: i64 = add.i64 %er1, %e2
+  %b2: i64 = add.i64 %b, 1:i64
+  %more: bool = lt.i64 %b2, 3:i64
+  br %more, blk(%b2, %s2, %h2, %er2), done(%h2, %er2)
+done(%hf: i64, %ef: i64):
+  call hx(%hf, 10:i64)
+  ret %ef
+}
+
+fn t_ramp(%c: ptr) -> i64 {
+entry:
+  %c0: f64x4 = load.f64x4 %c
+  %dc: f64x4 = vec4.f64x4 0.001:f64, -0.0025:f64, 0.0005:f64, 1.25e-05:f64
+  br loop(0:i64, 0:i64)
+loop(%k: i64, %e: i64):
+  %kf: f64 = sitofp.f64 %k
+  %ks: f64x4 = splat.f64x4 %kf
+  %cv: f64x4 = fma.f64x4 %dc, %ks, %c0
+  call pv(%cv)
+  %l0: f64 = extract.f64 %cv, 0:i64
+  %l1: f64 = extract.f64 %cv, 1:i64
+  %l2: f64 = extract.f64 %cv, 2:i64
+  %l3: f64 = extract.f64 %cv, 3:i64
+  %q0: ptr = elem_ptr.f64 %c, 0:i64
+  %o0: f64 = load.f64 %q0
+  %q1: ptr = elem_ptr.f64 %c, 1:i64
+  %o1: f64 = load.f64 %q1
+  %q2: ptr = elem_ptr.f64 %c, 2:i64
+  %o2: f64 = load.f64 %q2
+  %q3: ptr = elem_ptr.f64 %c, 3:i64
+  %o3: f64 = load.f64 %q3
+  %r0: f64 = fma.f64 0.001:f64, %kf, %o0
+  %r1: f64 = fma.f64 -0.0025:f64, %kf, %o1
+  %r2: f64 = fma.f64 0.0005:f64, %kf, %o2
+  %r3: f64 = fma.f64 1.25e-05:f64, %kf, %o3
+  %e1: i64 = call chk(%cv, %r0, %r1, %r2, %r3)
+  %e2: i64 = call chk(%cv, %l0, %l1, %l2, %l3)
+  %ea: i64 = add.i64 %e, %e1
+  %eb: i64 = add.i64 %ea, %e2
+  %k2: i64 = add.i64 %k, 1:i64
+  %more: bool = lt.i64 %k2, 4:i64
+  br %more, loop(%k2, %eb), done(%eb)
+done(%r: i64):
+  ret %r
+}
+
+fn twist(%p: f64x4, %q: f64x4, %s: f64) -> f64x4 {
+entry:
+  %sv: f64x4 = splat.f64x4 %s
+  %t: f64x4 = mul.f64x4 %p, %sv
+  %u: f64x4 = add.f64x4 %t, %q
+  ret %u
+}
+
+fn t_calls(%da: ptr, %dc: ptr) -> i64 {
+entry:
+  %pa: ptr = elem_ptr.f64x4 %da, 0:i64
+  %a: f64x4 = load.f64x4 %pa
+  %pc: ptr = elem_ptr.f64x4 %dc, 0:i64
+  %c: f64x4 = load.f64x4 %pc
+  %b: f64x4 = splat.f64x4 0.75:f64
+  %r1: f64x4 = call twist(%a, %c, 2.0:f64)
+  %r2: f64x4 = call twist(%r1, %b, -0.5:f64)
+  %r3: f64x4 = call twist(%a, %r2, 3.0:f64)
+  %s: f64x4 = add.f64x4 %r3, %b
+  %f: f64x4 = fma.f64x4 %s, %c, %a
+  call pv(%f)
+  %e: i64 = call t_calls_s(%da, %dc, %f)
+  ret %e
+}
+
+fn tw1(%p: f64, %q: f64, %s: f64) -> f64 {
+entry:
+  %t: f64 = mul.f64 %p, %s
+  %u: f64 = add.f64 %t, %q
+  ret %u
+}
+
+fn lane1(%da: ptr, %dc: ptr, %k: i64) -> f64 {
+entry:
+  %qa: ptr = elem_ptr.f64 %da, %k
+  %a: f64 = load.f64 %qa
+  %qc: ptr = elem_ptr.f64 %dc, %k
+  %c: f64 = load.f64 %qc
+  %r1: f64 = call tw1(%a, %c, 2.0:f64)
+  %r2: f64 = call tw1(%r1, 0.75:f64, -0.5:f64)
+  %r3: f64 = call tw1(%a, %r2, 3.0:f64)
+  %s: f64 = add.f64 %r3, 0.75:f64
+  %f: f64 = fma.f64 %s, %c, %a
+  ret %f
+}
+
+fn t_calls_s(%da: ptr, %dc: ptr, %f: f64x4) -> i64 {
+entry:
+  %s0: f64 = call lane1(%da, %dc, 0:i64)
+  %s1: f64 = call lane1(%da, %dc, 1:i64)
+  %s2: f64 = call lane1(%da, %dc, 2:i64)
+  %s3: f64 = call lane1(%da, %dc, 3:i64)
+  %e: i64 = call chk(%f, %s0, %s1, %s2, %s3)
+  ret %e
+}
+
+fn main() -> i64 {
+entry:
+  %da: ptr = data DA
+  %db: ptr = data DB
+  %dc: ptr = data DC
+  %co: ptr = data DCO
+  %e0: i64 = call t_add(%da, %db, %dc, 0:i64)
+  %acc0: i64 = add.i64 0:i64, %e0
+  %e1: i64 = call t_add(%da, %db, %dc, 1:i64)
+  %acc1: i64 = add.i64 %acc0, %e1
+  %e2: i64 = call t_add(%da, %db, %dc, 2:i64)
+  %acc2: i64 = add.i64 %acc1, %e2
+  %e3: i64 = call t_add(%da, %db, %dc, 3:i64)
+  %acc3: i64 = add.i64 %acc2, %e3
+  %e4: i64 = call t_sub(%da, %db, %dc, 0:i64)
+  %acc4: i64 = add.i64 %acc3, %e4
+  %e5: i64 = call t_sub(%da, %db, %dc, 1:i64)
+  %acc5: i64 = add.i64 %acc4, %e5
+  %e6: i64 = call t_sub(%da, %db, %dc, 2:i64)
+  %acc6: i64 = add.i64 %acc5, %e6
+  %e7: i64 = call t_sub(%da, %db, %dc, 3:i64)
+  %acc7: i64 = add.i64 %acc6, %e7
+  %e8: i64 = call t_mul(%da, %db, %dc, 0:i64)
+  %acc8: i64 = add.i64 %acc7, %e8
+  %e9: i64 = call t_mul(%da, %db, %dc, 1:i64)
+  %acc9: i64 = add.i64 %acc8, %e9
+  %e10: i64 = call t_mul(%da, %db, %dc, 2:i64)
+  %acc10: i64 = add.i64 %acc9, %e10
+  %e11: i64 = call t_mul(%da, %db, %dc, 3:i64)
+  %acc11: i64 = add.i64 %acc10, %e11
+  %e12: i64 = call t_div(%da, %db, %dc, 0:i64)
+  %acc12: i64 = add.i64 %acc11, %e12
+  %e13: i64 = call t_div(%da, %db, %dc, 1:i64)
+  %acc13: i64 = add.i64 %acc12, %e13
+  %e14: i64 = call t_div(%da, %db, %dc, 2:i64)
+  %acc14: i64 = add.i64 %acc13, %e14
+  %e15: i64 = call t_div(%da, %db, %dc, 3:i64)
+  %acc15: i64 = add.i64 %acc14, %e15
+  %e16: i64 = call t_min(%da, %db, %dc, 0:i64)
+  %acc16: i64 = add.i64 %acc15, %e16
+  %e17: i64 = call t_min(%da, %db, %dc, 1:i64)
+  %acc17: i64 = add.i64 %acc16, %e17
+  %e18: i64 = call t_min(%da, %db, %dc, 2:i64)
+  %acc18: i64 = add.i64 %acc17, %e18
+  %e19: i64 = call t_min(%da, %db, %dc, 3:i64)
+  %acc19: i64 = add.i64 %acc18, %e19
+  %e20: i64 = call t_max(%da, %db, %dc, 0:i64)
+  %acc20: i64 = add.i64 %acc19, %e20
+  %e21: i64 = call t_max(%da, %db, %dc, 1:i64)
+  %acc21: i64 = add.i64 %acc20, %e21
+  %e22: i64 = call t_max(%da, %db, %dc, 2:i64)
+  %acc22: i64 = add.i64 %acc21, %e22
+  %e23: i64 = call t_max(%da, %db, %dc, 3:i64)
+  %acc23: i64 = add.i64 %acc22, %e23
+  %e24: i64 = call t_fma(%da, %db, %dc, 0:i64)
+  %acc24: i64 = add.i64 %acc23, %e24
+  %e25: i64 = call t_fma(%da, %db, %dc, 1:i64)
+  %acc25: i64 = add.i64 %acc24, %e25
+  %e26: i64 = call t_fma(%da, %db, %dc, 2:i64)
+  %acc26: i64 = add.i64 %acc25, %e26
+  %e27: i64 = call t_fma(%da, %db, %dc, 3:i64)
+  %acc27: i64 = add.i64 %acc26, %e27
+  %e28: i64 = call t_abs(%da, %db, %dc, 0:i64)
+  %acc28: i64 = add.i64 %acc27, %e28
+  %e29: i64 = call t_abs(%da, %db, %dc, 1:i64)
+  %acc29: i64 = add.i64 %acc28, %e29
+  %e30: i64 = call t_abs(%da, %db, %dc, 2:i64)
+  %acc30: i64 = add.i64 %acc29, %e30
+  %e31: i64 = call t_abs(%da, %db, %dc, 3:i64)
+  %acc31: i64 = add.i64 %acc30, %e31
+  %e32: i64 = call t_lanes(%da, %db)
+  %acc32: i64 = add.i64 %acc31, %e32
+  %e33: i64 = call t_biquad(%co)
+  %acc33: i64 = add.i64 %acc32, %e33
+  %e34: i64 = call t_ramp(%co)
+  %acc34: i64 = add.i64 %acc33, %e34
+  %e35: i64 = call t_calls(%da, %dc)
+  %acc35: i64 = add.i64 %acc34, %e35
+  ret %acc35
+}

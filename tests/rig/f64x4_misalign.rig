@@ -1,0 +1,13 @@
+data DM: f64 [ 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0 ]
+
+fn main() -> i64 {
+entry:
+  %p: ptr = data DM
+  %w: f64x4 = load.f64x4 %p
+  %q: ptr = ptradd.ptr %p, 8:i64
+  %v: f64x4 = load.f64x4 %q
+  %r: f64x4 = add.f64x4 %w, %v
+  %x: f64 = extract.f64 %r, 0:i64
+  %i: i64 = fptosi.i64 %x
+  ret %i
+}

@@ -1,0 +1,4 @@
+kernel fn k(%v: f64x4) -> void {
+entry:
+  ret
+}

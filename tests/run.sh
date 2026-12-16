@@ -881,6 +881,11 @@ err bad_swizzle bad_literal
 err bad_shuffle bad_literal
 err vec4_type type_mismatch
 err kernel_sig_i32x4 kernel_sig
+err f64x4_kernel_op not_in_kernel
+err f64x4_kernel_vec4 not_in_kernel
+err f64x4_kernel_sig kernel_sig
+err f64x4_kernel_helper not_in_kernel
+err f64x4_lane bad_literal
 err shift_i32x4 bad_literal
 err redefined_const
 err undef_const
@@ -969,6 +974,16 @@ for want in 'vminps +ymm15,ymm15,YMMWORD PTR \[rsp\+0x[0-9a-f]+\]' 'vcmplt_oqps 
   'vblendvps +ymm15,ymm0,YMMWORD PTR \[rsp\+0x[0-9a-f]+\],ymm1'; do
   echo "$d" | grep -qE "$want" && ok "vecfp:regs0:op:$want" || bad "vecfp:regs0:op:$want" missing
 done
+run f64x4 0 "$(python3 tools/vecref.py f64x4)"
+ops f64x4 "vaddpd +$Y,$Y,$Y" "vsubpd +$Y,$Y,$Y" "vmulpd +$Y,$Y,$Y" "vdivpd +$Y,$Y,$Y" "vminpd +$Y,$Y,$Y" "vmaxpd +$Y,$Y,$Y" "vfmadd2[13]{2}pd +$Y,$Y,$Y" \
+  "vpsllq +$Y,$Y,0x1" "vpsrlq +$Y,$Y,0x1" "vbroadcastsd +$Y,xmm[0-9]+" "vbroadcastsd +$Y,QWORD PTR \[rip" "vblendpd +$Y,$Y,$Y,0x[1248]" \
+  "vextractf128 +xmm[0-9]+,$Y,0x1" "vpermilpd +xmm[0-9]+,xmm[0-9]+,0x1" "vmovaps +$Y,YMMWORD PTR \[r" "vmovups +YMMWORD PTR \[r[a-z0-9]+\+0x8\],$Y" "vmovups +$Y,YMMWORD PTR \[r[a-z0-9]+\+0x8\]"
+nops f64x4 '\s(add|sub|mul|div|min|max)pd\s' "$LEGACY_INT_SSE" '\s(add|sub|mul|div|min|max)pd +ymm[0-9]+,ymm[0-9]+,YMMWORD PTR \[(r[a-rt-z0-9]|rs[^p])'
+$R tests/rig/f64x4.rig -o "$T/f64x4_r0" --regs 0 && d=$(dis "$T/f64x4_r0")
+for want in 'vaddpd +ymm15,ymm15,YMMWORD PTR \[rsp' 'vdivpd +ymm15,ymm15,YMMWORD PTR \[rsp' 'vfmadd231pd +ymm15,ymm[0-9]+,YMMWORD PTR \[rsp' 'vbroadcastsd +ymm15,QWORD PTR \[rsp' 'vblendpd +ymm[0-9]+,ymm[0-9]+,ymm15,0x[1248]'; do
+  echo "$d" | grep -qE "$want" && ok "f64x4:regs0:op:$want" || bad "f64x4:regs0:op:$want" missing
+done
+run f64x4_misalign 139
 run vecshift 9 "$(python3 tools/vecref.py vecshift)"
 ops vecshift "vpslld +$Y,$Y,0x0\$" "vpslld +$Y,$Y,0x1f" "vpslld +$Y,$Y,0x20" "vpslld +$Y,$Y,0x21" "vpslld +$Y,$Y,0xff" "vpsrld +$Y,$Y,0x0\$" "vpsrld +$Y,$Y,0x1f" \
   "vpsrld +$Y,$Y,0x20" "vpsrld +$Y,$Y,0x21" "vpsrad +$Y,$Y,0x0\$" "vpsrad +$Y,$Y,0x1f" "vpsrad +$Y,$Y,0x20" "vpsrad +$Y,$Y,0x21" "vpsrad +$Y,$Y,0x4\$" "vpsrad +$Y,$Y,0xff" \
